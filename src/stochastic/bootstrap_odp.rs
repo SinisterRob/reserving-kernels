@@ -2916,18 +2916,38 @@ pub struct OdpCdrBootstrapResult {
 ///    to the observed triangle, re-estimate volume-weighted chain-ladder LDFs
 ///    on the extended 1-year-later triangle, and compute the updated reserve $R_i^{(1,b)}$.
 /// 4. Record $\text{CDR}_i^{(b)}(1) = R_i^{(0)} - (Y_{i, n-i}^{(b)} + R_i^{(1,b)})$.
+///
+/// Successful draws are returned in their original order. The default numerics
+/// reject runs that exceed the allowed fraction of failed iterations.
 pub fn bootstrap_odp_cdr(
     triangle: &TriangleView<'_>,
     tail: f64,
     options: OdpBootstrapOptions,
 ) -> Result<OdpCdrBootstrapResult, ReservingError> {
+    bootstrap_odp_cdr_with_numerics(triangle, tail, options, OdpNumerics::default())
+}
+
+/// Runs the one-year ODP CDR bootstrap with explicit numerical controls.
+///
+/// Set [`OdpNumerics::max_failed_fraction`] to zero when each returned draw
+/// must align with the corresponding trial from another model.
+pub fn bootstrap_odp_cdr_with_numerics(
+    triangle: &TriangleView<'_>,
+    tail: f64,
+    options: OdpBootstrapOptions,
+    numerics: OdpNumerics,
+) -> Result<OdpCdrBootstrapResult, ReservingError> {
     if options.iterations == 0 {
         return Err(ReservingError::InvalidIterations);
     }
 
-    let fit = fit_odp(triangle, tail, options.monotonicity_policy)?;
-    let (pool, _) =
-        build_adjusted_residual_pool(&fit, options.residual_adjustment, options.center_residuals)?;
+    let fit = fit_odp_with_numerics(triangle, tail, options.monotonicity_policy, numerics)?;
+    let (pool, _) = build_adjusted_residual_pool_with(
+        &fit,
+        options.residual_adjustment,
+        options.center_residuals,
+        numerics.exclude_zero_residuals,
+    )?;
 
     let n = fit.n_origins;
     let m = n.saturating_sub(1);
@@ -3042,6 +3062,7 @@ pub fn bootstrap_odp_cdr(
         }
     }
 
+    numerics.check_failures(failed_iterations, options.iterations)?;
     if simulated_total_cdr.is_empty() {
         return Err(ReservingError::NotFinite);
     }

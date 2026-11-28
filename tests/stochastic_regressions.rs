@@ -758,3 +758,42 @@ fn bootstrap_odp_first_draws_golden_seed_42069() {
     let want: Vec<u64> = golden.iter().map(|v| v.to_bits()).collect();
     assert_eq!(got, want, "draws: {:?}", boot.simulated_totals);
 }
+
+#[test]
+fn odp_cdr_obeys_the_failure_limit_for_aligned_trials() {
+    use reserving_kernels::prelude::{bootstrap_odp_cdr, bootstrap_odp_cdr_with_numerics};
+
+    let triangle = Triangle::try_from_upper_rows(&[
+        &[10.0, 40.0, 50.0, 51.0, 100.0],
+        &[18.0, 20.0, 90.0, 103.0],
+        &[3.0, 180.0, 181.0],
+        &[110.0, 112.0],
+        &[8.0],
+    ])
+    .unwrap();
+    let mut options = OdpBootstrapOptions::england_verrall(2000, 42);
+    options.monotonicity_policy = MonotonicityPolicy::AllowNegativeIncrements;
+    assert!(bootstrap_odp_cdr(&triangle.view(), 1.0, options).is_err());
+
+    let permissive = OdpNumerics {
+        max_failed_fraction: 1.0,
+        ..OdpNumerics::default()
+    };
+    let partial =
+        bootstrap_odp_cdr_with_numerics(&triangle.view(), 1.0, options, permissive).unwrap();
+    assert!(partial.failed_iterations > 0);
+    assert_eq!(
+        partial.simulated_total_cdr.len() + partial.failed_iterations,
+        options.iterations
+    );
+
+    let strict = OdpNumerics {
+        max_failed_fraction: 0.0,
+        ..OdpNumerics::default()
+    };
+    let raa = reserving_kernels::datasets::raa();
+    let aligned = bootstrap_odp_cdr_with_numerics(&raa.view(), 1.0, options, strict).unwrap();
+    assert_eq!(aligned.failed_iterations, 0);
+    assert_eq!(aligned.simulated_total_cdr.len(), options.iterations);
+    assert!(bootstrap_odp_cdr_with_numerics(&triangle.view(), 1.0, options, strict).is_err());
+}

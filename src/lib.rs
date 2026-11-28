@@ -127,7 +127,8 @@ pub mod prelude {
     pub use crate::stochastic::bootstrap_odp::{
         OdpBootstrapOptions, OdpBootstrapResult, OdpCdrBootstrapResult, OdpFit, OdpNumerics,
         ProcessDistribution, ResidualAdjustment, bootstrap_odp, bootstrap_odp_cdr,
-        bootstrap_odp_with_numerics, fit_odp, fit_odp_with_numerics,
+        bootstrap_odp_cdr_with_numerics, bootstrap_odp_with_numerics, fit_odp,
+        fit_odp_with_numerics,
     };
     pub use crate::stochastic::clark_mle::{
         ClarkCovariance, ClarkMleResult, ClarkOptions, GrowthCurve,
