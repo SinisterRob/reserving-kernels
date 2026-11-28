@@ -2891,9 +2891,21 @@ pub struct OdpCdrBootstrapResult {
     pub base_total_reserve: f64,
     /// Initial deterministic reserve $R_i^{(0)}$ per origin.
     pub base_origin_reserves: Vec<f64>,
+    /// Fitted deterministic expected next-calendar-year payments along the first
+    /// future diagonal ($i + j = n$, excluding tail).
+    #[serde(default)]
+    pub base_next_year_payments: f64,
     /// Simulated total 1-year CDR samples: $R^{(0)} - (Y_{\text{next}} + R^{(1)})$.
     /// Negative values represent adverse 1-year development.
     pub simulated_total_cdr: Vec<f64>,
+    /// Simulated total next-calendar-year incremental payments $\sum_{i=1}^{n-1} Y_{i, n-i}^{(b)}$
+    /// per trial, aligned with [`Self::simulated_total_cdr`].
+    #[serde(default)]
+    pub simulated_total_paid: Vec<f64>,
+    /// Simulated total updated end-of-year reserve $\sum_{i=0}^{n-1} R_i^{(1,b)}$
+    /// per trial, aligned with [`Self::simulated_total_cdr`].
+    #[serde(default)]
+    pub simulated_total_eoy_reserve: Vec<f64>,
     /// Simulated 1-year CDR samples per origin (`n_origins` vectors).
     pub simulated_cdr_by_origin: Vec<Vec<f64>>,
     /// Empirical summary statistics of total 1-year CDR.
@@ -2954,7 +2966,18 @@ pub fn bootstrap_odp_cdr_with_numerics(
     let mut rng = DeterministicRng::from_seed(options.seed);
     let mut sampler = FastIndexSampler::new(pool.len());
 
+    let d = fit.n_devs;
+    let base_next_year_payments: f64 = (1..fit.n_origins)
+        .filter_map(|i| {
+            let j = d.checked_sub(i)?;
+            fit.fitted_incremental.get(i * d + j).copied()
+        })
+        .filter(|v| v.is_finite())
+        .sum();
+
     let mut simulated_total_cdr = Vec::with_capacity(options.iterations);
+    let mut simulated_total_paid = Vec::with_capacity(options.iterations);
+    let mut simulated_total_eoy_reserve = Vec::with_capacity(options.iterations);
     let mut simulated_cdr_by_origin: Vec<Vec<f64>> = (0..n)
         .map(|_| Vec::with_capacity(options.iterations))
         .collect();
@@ -3036,6 +3059,8 @@ pub fn bootstrap_odp_cdr_with_numerics(
         }
         scratch.origin_reserves[0] = cdr0;
         let mut total_cdr = cdr0;
+        let mut total_paid = 0.0;
+        let mut total_eoy_reserve = r1_origin0;
         let mut ok = true;
         for i in 1..n {
             let j_next = n - i;
@@ -3048,12 +3073,20 @@ pub fn bootstrap_odp_cdr_with_numerics(
             }
             scratch.origin_reserves[i] = cdr_i;
             total_cdr += cdr_i;
+            total_paid += next_pay[i];
+            total_eoy_reserve += r1;
         }
-        if !ok || !total_cdr.is_finite() {
+        if !ok
+            || !total_cdr.is_finite()
+            || !total_paid.is_finite()
+            || !total_eoy_reserve.is_finite()
+        {
             failed_iterations += 1;
             continue;
         }
         simulated_total_cdr.push(total_cdr);
+        simulated_total_paid.push(total_paid);
+        simulated_total_eoy_reserve.push(total_eoy_reserve);
         for (origin_vec, &r) in simulated_cdr_by_origin
             .iter_mut()
             .zip(scratch.origin_reserves.iter())
@@ -3077,7 +3110,10 @@ pub fn bootstrap_odp_cdr_with_numerics(
     Ok(OdpCdrBootstrapResult {
         base_total_reserve: fit.total_reserve,
         base_origin_reserves: fit.origin_reserves,
+        base_next_year_payments,
         simulated_total_cdr,
+        simulated_total_paid,
+        simulated_total_eoy_reserve,
         simulated_cdr_by_origin,
         summary,
         origin_summaries,
