@@ -10,5 +10,3 @@ __pycache__/
 
 # Claude Code agent worktrees / local state
 .claude/
-
-.claude/

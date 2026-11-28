@@ -37,7 +37,7 @@ use crate::error::ReservingError;
 use crate::stochastic::mack::{self, Mack};
 use crate::types::TriangleView;
 use crate::validate::{
-    MonotonicityPolicy, validate_monotone_cumulative, validate_tail, validate_triangle,
+    MonotonicityPolicy, validate_monotone_cumulative, validate_tail_with_policy, validate_triangle,
 };
 
 /// Result of Braun (2004) / Merz & Wüthrich (2008) multivariate chain-ladder MSEP.
@@ -157,7 +157,7 @@ pub fn analyze_with_policy(
             "at least one triangle is required",
         ));
     }
-    validate_tail(tail)?;
+    validate_tail_with_policy(tail, policy)?;
 
     let n = triangles[0].n_origins;
     for t in triangles {

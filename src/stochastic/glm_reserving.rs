@@ -288,7 +288,7 @@ pub fn fit_glm(
         _ => false,
     };
 
-    if triangle.data.len() != triangle.n_origins * triangle.n_devs {
+    if triangle.n_origins.checked_mul(triangle.n_devs) != Some(triangle.data.len()) {
         return Err(ReservingError::ShapeMismatch);
     }
     if triangle.n_origins != triangle.n_devs {
@@ -327,7 +327,14 @@ pub fn fit_glm(
         }
         validate_positive_finite_slice(exp, "exposure")?;
     }
-    if options.max_iterations == 0 || !options.tolerance.is_finite() || options.tolerance <= 0.0 {
+    if options.max_iterations == 0
+        || !options.tolerance.is_finite()
+        || options.tolerance <= 0.0
+        || !options.eta_clamp.is_finite()
+        || options.eta_clamp <= 0.0
+        || !options.y_floor_relative.is_finite()
+        || options.y_floor_relative < 0.0
+    {
         return Err(ReservingError::InvalidParameter(
             "invalid IRLS convergence settings",
         ));
@@ -368,7 +375,7 @@ fn validate_triangle_single_pass_into(
     latest_out: &mut [f64],
     mut col_sum_out: Option<&mut [f64]>,
 ) -> Result<(), ReservingError> {
-    if t.data.len() != t.n_origins * t.n_devs {
+    if t.n_origins.checked_mul(t.n_devs) != Some(t.data.len()) {
         return Err(ReservingError::ShapeMismatch);
     }
     if t.n_origins != t.n_devs {

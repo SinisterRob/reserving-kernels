@@ -2133,6 +2133,18 @@ fn meyers_laplace_snis_internal(
     for w in &mut weights {
         *w /= w_sum;
     }
+    let w_sq_sum: f64 = weights.iter().map(|w| w * w).sum();
+    let actual_ess = if w_sq_sum > 0.0 && w_sq_sum.is_finite() {
+        1.0 / w_sq_sum
+    } else {
+        0.0
+    };
+    let min_ess = options.min_ess_fraction * options.n_samples as f64;
+    if !sample.laplace_fallback && actual_ess < min_ess {
+        return Err(ReservingError::InvalidParameter(
+            "meyers SNIS ESS below min_ess after box rejection",
+        ));
+    }
 
     let (rho_posterior_mean, _) = weighted_mean_sd(&weights, &draw_rhos);
     let (total_mean_reserve, total_sd_reserve) = weighted_mean_sd(&weights, &draw_totals);
@@ -2161,9 +2173,9 @@ fn meyers_laplace_snis_internal(
         origin_sd_reserves,
         total_mean_reserve,
         total_sd_reserve,
-        ess: sample.ess,
-        min_ess: options.min_ess_fraction * options.n_samples as f64,
-        low_ess_warning: sample.ess < 0.1 * options.n_samples as f64,
+        ess: actual_ess,
+        min_ess,
+        low_ess_warning: actual_ess < 0.1 * options.n_samples as f64,
         laplace_fallback: sample.laplace_fallback,
         map_log_posterior,
         converged: converged && !sample.laplace_fallback,

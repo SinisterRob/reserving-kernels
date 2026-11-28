@@ -22,6 +22,7 @@ exclude = [
     "deny.toml",
     "scripts/",
     "benches/baseline-*.json",
+    "rust-toolchain.toml",
 ]
 keywords = ["actuarial", "reserving", "chain-ladder", "bootstrap", "insurance"]
 categories = ["mathematics", "science", "simulation"]

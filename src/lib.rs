@@ -59,7 +59,9 @@ macro_rules! triangle {
 /// Convenient re-exports of the most commonly used reserving types and engines.
 pub mod prelude {
     pub use crate::capital::aggregate_loss::{
-        AggregateLossDistribution, FrequencyDistribution, fft_aggregate_loss, panjer_recursion,
+        AggregateLossDistribution, FftOptions, FrequencyDistribution, PanjerOptions,
+        fft_aggregate_loss, fft_aggregate_loss_with_options, panjer_recursion,
+        panjer_recursion_with_options,
     };
     pub use crate::capital::capital_allocation::{
         EulerAllocationResult, MyersReadAllocationResult, euler_rvar_allocation,
@@ -67,11 +69,12 @@ pub mod prelude {
         myers_read_from_default_ratio,
     };
     pub use crate::capital::dependence::{
-        CopulaSampleResult, CorrelationType, GumbelHac, GumbelHacCluster, ImanConoverResult,
-        apply_copula_reordering, clayton_copula_sample, clayton_lower_tail_dependence,
-        clayton_theta_from_tau, gumbel_copula_sample, gumbel_theta_from_tau,
-        gumbel_upper_tail_dependence, iman_conover, repair_correlation_matrix, student_t_cdf,
-        student_t_copula_sample, student_t_tail_dependence,
+        CopulaSampleResult, CorrelationRepair, CorrelationType, GumbelHac, GumbelHacCluster,
+        HighamOptions, ImanConoverResult, NearestCorrelationResult, apply_copula_reordering,
+        clayton_copula_sample, clayton_lower_tail_dependence, clayton_theta_from_tau,
+        gumbel_copula_sample, gumbel_theta_from_tau, gumbel_upper_tail_dependence, iman_conover,
+        nearest_correlation_matrix, repair_correlation_matrix, student_t_cdf,
+        student_t_copula_sample, student_t_copula_sample_with_repair, student_t_tail_dependence,
     };
     pub use crate::capital::reserve_distribution::{
         crps_empirical, interval_score, pit_empirical, rvar, tvar_coherent, var_least,

@@ -756,10 +756,16 @@ pub fn analyze_with_options(
             num += w * c_pow * (c1 / c0);
             den += w * c_pow;
         }
+        if !den.is_finite() || !num.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         if den <= 0.0 {
             return Err(ReservingError::DivideByZero("mack weighted denominator"));
         }
         let fk = num / den;
+        if !fk.is_finite() || fk <= 0.0 {
+            return Err(ReservingError::NotFinite);
+        }
         ldf[k] = fk;
         s_col[k] = den;
 
@@ -780,6 +786,9 @@ pub fn analyze_with_options(
             sse += w * c0.powf(alpha) * diff * diff;
         }
         if active >= 2 {
+            if !sse.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
             sigma_sq_obs[k] = Some((sse / (active - 1) as f64).max(0.0));
         }
     }

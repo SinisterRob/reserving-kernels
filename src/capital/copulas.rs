@@ -351,7 +351,14 @@ pub fn student_t_copula_sample_with_repair(
                 lx += lik * zk;
             }
             let x_i = scale * lx;
-            columns[i].push(student_t_cdf(x_i, nu));
+            let u = if scale.is_finite() && x_i.is_finite() {
+                student_t_cdf(x_i, nu)
+            } else if lx >= 0.0 {
+                1.0
+            } else {
+                0.0
+            };
+            columns[i].push(clamp_open_unit(u));
         }
     }
 
