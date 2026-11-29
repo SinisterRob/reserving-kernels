@@ -1,5 +1,5 @@
-//! Diagnostic kernels that audit triangles and factor behavior without
-//! crossing into product-level actuarial judgment.
+//! Diagnostic checks on triangles, link ratios, calendar effects, Mack assumptions,
+//! and paid/incurred consistency.
 
 pub mod actual_expected;
 pub mod calendar_effect;

@@ -326,7 +326,10 @@ pub fn pinto_gogol_power_scale(
     if ground_up_ldf.len() != leverage.len() {
         return Err(ReservingError::ShapeMismatch);
     }
-    if !excess_tail.is_finite() || excess_tail < 1.0 {
+    if !excess_tail.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
+    if excess_tail < 1.0 {
         return Err(ReservingError::InvalidTail { tail: excess_tail });
     }
     let m = ground_up_ldf.len();

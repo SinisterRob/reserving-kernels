@@ -372,7 +372,10 @@ pub fn ulae_kittel(
     }
     validate_finite_slice(paid_loss)?;
     validate_finite_slice(incurred_loss)?;
-    if !options.opening_weight.is_finite() || !(0.0..=1.0).contains(&options.opening_weight) {
+    if !options.opening_weight.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
+    if !(0.0..=1.0).contains(&options.opening_weight) {
         return Err(ReservingError::InvalidProbability {
             value: options.opening_weight,
         });

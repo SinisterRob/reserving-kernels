@@ -146,6 +146,9 @@ impl Default for OdpNumerics {
 
 impl OdpNumerics {
     pub(crate) fn validate(self) -> Result<(), ReservingError> {
+        if !self.max_failed_fraction.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         if !(0.0..=1.0).contains(&self.max_failed_fraction) {
             return Err(ReservingError::InvalidProbability {
                 value: self.max_failed_fraction,

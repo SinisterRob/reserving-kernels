@@ -1,6 +1,9 @@
-//! Deterministic loss development, point estimators, and operational reserving adjustments.
+//! Deterministic reserving: LDF selection, chain ladder, Bornhuetter–Ferguson, Cape Cod,
+//! frequency–severity, LAE, and operational adjustments.
 
+// Shared link-ratio averaging helpers used across deterministic engines.
 pub(crate) mod averaging;
+
 pub mod benktander;
 pub mod berquist_sherman;
 pub mod bf;

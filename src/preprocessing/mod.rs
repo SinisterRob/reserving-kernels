@@ -1,4 +1,5 @@
-//! Triangle transforms, ragged link helpers, large-loss capping, trending, on-leveling, backtesting, and exhibits.
+//! Triangle transforms, ragged-edge helpers, large-loss capping, trending, on-leveling,
+//! factor selection, rollforwards, and exhibits.
 
 pub mod aggregate;
 pub mod apriori;

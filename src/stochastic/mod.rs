@@ -1,4 +1,8 @@
-//! Stochastic reserving, 1-year Solvency II reserve run-off, GLMs, and individual-claim models.
+//! Stochastic reserving: Mack, bootstrap ODP, GLMs, Clark MLE, Bayesian/Meyers,
+//! multivariate models, 1-year reserve run-off, and micro-level models.
+
+// Shared tridiagonal ODP factor used by `bootstrap_odp` and `glm_reserving`.
+pub(crate) mod odp_tridiagonal;
 
 pub mod bayesian_reserving;
 pub mod bootstrap_odp;
@@ -12,7 +16,6 @@ pub mod merz_wuthrich;
 pub mod micro_reserving;
 pub mod multivariate_cl;
 pub mod multivariate_mack;
-pub(crate) mod odp_tridiagonal;
 pub mod paid_incurred_chain;
 pub mod ptf_regression;
 pub mod reserve_runoff;

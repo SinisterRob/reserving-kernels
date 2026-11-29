@@ -1,3 +1,6 @@
 # Manual review ledger, maintained by scripts/review.py. One row per reviewed file.
 # blob = git blob hash of the reviewed contents; commit = HEAD when marked.
 path	blob	reviewed_on	commit
+benches/common/mod.rs	b502bc5abc5ee9d4baf6bca7c77c9a8591e10776	2026-11-28	00a15f7214c7
+benches/kernels.rs	69c1368b0a7ac4b04bb293daa2e52e66f0a73891	2026-11-28	00a15f7214c7
+benches/triangle_algebra.rs	6a49683a90975a2b2bb1f3fe6652bb4160dc7967	2026-11-28	00a15f7214c7

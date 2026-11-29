@@ -1,7 +1,7 @@
-//! Sub-annual development (semiannual/quarterly/monthly), asymmetric grids,
+//! Sub-annual development (semiannual, quarterly, and monthly), asymmetric grids,
 //! and pre-12-month stub-period reserving kernels.
 //!
-//! Organizes five cohesive kernel groups:
+//! Organized into five kernel groups:
 //!
 //! 1. **Grid Geometry & Age Mapping** ([`grid`]):
 //!    * [`asymmetric_age_grid`] — Friedland (2010) non-square valuation age grid.

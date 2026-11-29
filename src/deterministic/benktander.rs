@@ -198,11 +198,12 @@ impl BenktanderEngine {
         for i in 0..n {
             let cdf = factors.cdfs[latest_dev[i]];
             let p = 1.0 / cdf;
+            if !p.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
             let valid_p = match policy {
-                MonotonicityPolicy::Strict => p.is_finite() && (0.0..=1.0).contains(&p),
-                MonotonicityPolicy::AllowNegativeIncrements => {
-                    p.is_finite() && (0.0..2.0).contains(&p)
-                }
+                MonotonicityPolicy::Strict => (0.0..=1.0).contains(&p),
+                MonotonicityPolicy::AllowNegativeIncrements => (0.0..2.0).contains(&p),
             };
             if !valid_p {
                 return Err(ReservingError::InvalidMaturity { index: i, value: p });

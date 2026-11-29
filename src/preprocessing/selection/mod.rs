@@ -1,9 +1,9 @@
-//! Selection and backtesting kernels for deterministic factor choices.
+//! LDF selector backtesting and holdout scoring for deterministic factor choices.
 
 pub mod backtest;
 pub mod scoring;
 
-/// Candidate LDF selector family for backtesting and scoring.
+/// Candidate LDF selector family for holdout backtesting and scoring.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CandidateSelector {
     /// Volume-weighted all-year link ratios.
@@ -14,10 +14,10 @@ pub enum CandidateSelector {
     Median,
     /// Ex-high-low trimmed-average all-year link ratios.
     ExHiLo,
-    /// Volume-weighted using the most recent `n` origins.
+    /// Volume-weighted link ratios using the most recent `n` origins.
     VolumeWeightedLastN(usize),
-    /// Simple-average using the most recent `n` origins.
+    /// Simple-average link ratios using the most recent `n` origins.
     SimpleAverageLastN(usize),
-    /// Caller-supplied factor vector.
+    /// Caller-supplied age-to-age factor vector (one per development period).
     Manual(Vec<f64>),
 }

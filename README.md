@@ -49,7 +49,7 @@ reserving-kernels = "0.5"
 Basic triangle reserving and aggregate loss convolution:
 
 ```rust
-use reserving_kernels::{prelude::*, triangle};
+use reserving_kernels::prelude::*;
 
 fn main() -> Result<(), ReservingError> {
     // Build from upper-triangle rows (no manual NaN padding needed)

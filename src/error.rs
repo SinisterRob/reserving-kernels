@@ -2,25 +2,40 @@
 
 use std::fmt;
 
-/// Convenience result alias using [`ReservingError`].
-pub type Result<T> = core::result::Result<T, ReservingError>;
+/// Convenience `Result` alias using [`ReservingError`].
+pub type Result<T> = std::result::Result<T, ReservingError>;
 
 /// Error modes for triangle validation and reserving kernels.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 #[non_exhaustive]
 pub enum ReservingError {
-    /// `data.len() != n_origins * n_devs`.
-    ShapeMismatch,
-    /// Triangle must be square (`n_origins == n_devs`) for the reserving
-    /// kernels as implemented here.
-    NotSquare,
-    /// An observed cell held a non-finite value other than `NaN`.
-    NotFinite,
-    /// An observed cell held a negative cumulative loss.
-    Negative,
     /// A required denominator was zero (column sum or observed-cell value).
     DivideByZero(&'static str),
-    /// An observed cumulative row decreased.
+    /// Simulation or bootstrap iteration count is zero.
+    InvalidIterations,
+    /// Maturity or credibility weight is outside `[0, 1]`.
+    InvalidMaturity {
+        /// Index of the invalid entry.
+        index: usize,
+        /// Supplied value.
+        value: f64,
+    },
+    /// Model or matrix specification is invalid or numerically singular.
+    InvalidParameter(&'static str),
+    /// Probability or confidence level is outside `[0, 1]`.
+    InvalidProbability {
+        /// Supplied probability value.
+        value: f64,
+    },
+    /// Tail factor is below the supported minimum (`>= 1.0` under strict monotonicity,
+    /// `> 0.0` otherwise).
+    InvalidTail {
+        /// Supplied tail factor.
+        tail: f64,
+    },
+    /// An input or observed cell held a negative value where a non-negative value is required.
+    Negative,
+    /// An observed cumulative row decreased between consecutive development ages.
     NonMonotoneCumulative {
         /// Origin row index.
         origin: usize,
@@ -31,42 +46,37 @@ pub enum ReservingError {
         /// Current cumulative value.
         value: f64,
     },
-    /// Tail factor is below the supported cumulative-development minimum.
-    InvalidTail {
-        /// Supplied tail factor.
-        tail: f64,
-    },
-    /// Maturity percentage is outside `[0, 1]`.
-    InvalidMaturity {
-        /// Maturity vector index.
-        index: usize,
-        /// Supplied maturity value.
-        value: f64,
-    },
-    /// Probability or confidence level is outside `[0, 1]`.
-    InvalidProbability {
-        /// Supplied probability value.
-        value: f64,
-    },
-    /// Simulation or bootstrap iteration count is zero.
-    InvalidIterations,
     /// A required strictly positive input was zero or negative.
     NonPositive(&'static str),
-    /// Model or matrix specification is invalid or numerically singular.
-    InvalidParameter(&'static str),
+    /// An input or observed cell held a `NaN` or infinite value.
+    NotFinite,
+    /// Triangle must be square (`n_origins == n_devs`) for the reserving kernels.
+    NotSquare,
+    /// Input dimensions or vector lengths do not match the expected shape.
+    ShapeMismatch,
 }
 
 impl fmt::Display for ReservingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ShapeMismatch => write!(f, "input dimensions do not match expected shape"),
-            Self::NotSquare => write!(f, "triangle must be square (n_origins == n_devs)"),
-            Self::NotFinite => write!(f, "input contains NaN or infinite values"),
+            Self::DivideByZero(ctx) => write!(f, "division by zero in {ctx}"),
+            Self::InvalidIterations => write!(f, "iteration count must be at least 1"),
+            Self::InvalidMaturity { index, value } => write!(
+                f,
+                "invalid maturity or credibility weight {value} at index {index} (must be in [0, 1])"
+            ),
+            Self::InvalidParameter(msg) => write!(f, "invalid parameter: {msg}"),
+            Self::InvalidProbability { value } => {
+                write!(f, "invalid probability {value} (must be in [0, 1])")
+            }
+            Self::InvalidTail { tail } => write!(
+                f,
+                "invalid tail factor {tail} (must be >= 1.0 under strict monotonicity, > 0.0 otherwise)"
+            ),
             Self::Negative => write!(
                 f,
                 "input contains negative values where non-negative required"
             ),
-            Self::DivideByZero(ctx) => write!(f, "division by zero in {ctx}"),
             Self::NonMonotoneCumulative {
                 origin,
                 dev,
@@ -76,21 +86,102 @@ impl fmt::Display for ReservingError {
                 f,
                 "non-monotone cumulative triangle at origin {origin}, dev {dev}: {value} < {previous}"
             ),
-            Self::InvalidTail { tail } => write!(
-                f,
-                "invalid tail factor {tail} (must be >= 1.0 under strict monotonicity, > 0.0 otherwise)"
-            ),
-            Self::InvalidMaturity { index, value } => {
-                write!(f, "invalid maturity/probability {value} at index {index}")
-            }
-            Self::InvalidProbability { value } => {
-                write!(f, "invalid probability {value} (must be in [0, 1])")
-            }
-            Self::InvalidIterations => write!(f, "iteration count must be at least 1"),
             Self::NonPositive(ctx) => write!(f, "{ctx} must be strictly positive"),
-            Self::InvalidParameter(msg) => write!(f, "invalid parameter: {msg}"),
+            Self::NotFinite => write!(f, "input contains NaN or infinite values"),
+            Self::NotSquare => write!(f, "triangle must be square (n_origins == n_devs)"),
+            Self::ShapeMismatch => write!(f, "input dimensions do not match expected shape"),
         }
     }
 }
 
 impl std::error::Error for ReservingError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_cases() -> [(ReservingError, &'static str); 12] {
+        [
+            (
+                ReservingError::DivideByZero("development denominator"),
+                "division by zero in development denominator",
+            ),
+            (
+                ReservingError::InvalidIterations,
+                "iteration count must be at least 1",
+            ),
+            (
+                ReservingError::InvalidMaturity {
+                    index: 2,
+                    value: 1.25,
+                },
+                "invalid maturity or credibility weight 1.25 at index 2 (must be in [0, 1])",
+            ),
+            (
+                ReservingError::InvalidParameter("singular matrix"),
+                "invalid parameter: singular matrix",
+            ),
+            (
+                ReservingError::InvalidProbability { value: -0.1 },
+                "invalid probability -0.1 (must be in [0, 1])",
+            ),
+            (
+                ReservingError::InvalidTail { tail: 0.95 },
+                "invalid tail factor 0.95 (must be >= 1.0 under strict monotonicity, > 0.0 otherwise)",
+            ),
+            (
+                ReservingError::Negative,
+                "input contains negative values where non-negative required",
+            ),
+            (
+                ReservingError::NonMonotoneCumulative {
+                    origin: 1,
+                    dev: 3,
+                    previous: 1500.0,
+                    value: 1400.0,
+                },
+                "non-monotone cumulative triangle at origin 1, dev 3: 1400 < 1500",
+            ),
+            (
+                ReservingError::NonPositive("premium"),
+                "premium must be strictly positive",
+            ),
+            (
+                ReservingError::NotFinite,
+                "input contains NaN or infinite values",
+            ),
+            (
+                ReservingError::NotSquare,
+                "triangle must be square (n_origins == n_devs)",
+            ),
+            (
+                ReservingError::ShapeMismatch,
+                "input dimensions do not match expected shape",
+            ),
+        ]
+    }
+
+    #[test]
+    fn display_formats_every_variant() {
+        for (err, want) in sample_cases() {
+            assert_eq!(err.to_string(), want);
+            // Verify `std::error::Error` trait object compatibility.
+            let dyn_err: &dyn std::error::Error = &err;
+            assert!(dyn_err.source().is_none());
+        }
+    }
+
+    #[test]
+    fn variants_serialize_to_json() {
+        for (err, _) in sample_cases() {
+            let json = serde_json::to_string(&err).expect("error should serialize");
+            assert_ne!(json, "");
+        }
+    }
+
+    #[test]
+    fn error_is_send_sync_static() {
+        fn assert_traits<T: std::error::Error + Send + Sync + 'static>() {}
+        assert_traits::<ReservingError>();
+    }
+}
