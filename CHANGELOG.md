@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased] — 0.5.0
 
 ### Fixed
+- **QR rank test (`linalg`):** Rank deficiency was judged by the smallest diagonal of `R` relative to the largest, so it depended on column units. An independent column scaled by `1e-12` was rejected, and a collinear column scaled by `1e6` was accepted and returned coefficients near `1e13`. Each `|R_kk|` is now compared with its own column norm (as `pricing-kernels` does since its QR rank fix). Column norms are scaled by their largest entry, so magnitudes from `1e-170` to `1e160` factor correctly.
+- **QR workspace reuse (`linalg`):** `qr_solve_stored_unit_into` and `qr_cov_and_leverages_from_factored` now error when the workspace was never factored, was factored for another shape, or (for the stored solve) no longer holds stored reflectors. Before, a stale workspace silently returned wrong coefficients.
+- **GLM reserving (log link):** A design column with no positive observed increment, such as a development period with zero total increment under ODP, has no finite MLE. It is now rejected up front as "not estimable". Before, it was rejected only by accident, through the old QR rank tolerance.
 - **Benchmarks:** Criterion keeps a group's `Throughput` for every later bench in that group, so the RAA 10×10 benches reported elements/s as if they processed the 40×40 triangle's 820 cells. Throughput is now set before each size change.
 - **CI:** The Miri job passed four positional test names to `cargo miri test`, which accepts a single `TESTNAME`, so the main CI run was red. It now passes them to libtest after `--` with `--exact`. Miri also runs the new WASM status-code regression test.
 - **WASM exports:** `n > rk_n_max()` used to be silently clamped to 20, returning results for a truncated triangle. It is now rejected with `0` (counts), `NaN` (scalars), or `-1` (`rk_ldf_*`), and stale output buffers are cleared to `NaN`.

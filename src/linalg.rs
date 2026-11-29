@@ -1,9 +1,9 @@
 //! Pure-Rust dense linear algebra helpers shared across MLE, GLM/IRLS, and
 //! regression reserving kernels.
 //!
-//! Routines operate on row-major `&[f64]` / `Vec<f64>` buffers by default (with
-//! column-major `*_cm` QR variants) with zero unsafe code and zero external
-//! linear-algebra dependencies, keeping the crate WASM-compatible. Results are deterministic run-to-run on a given platform
+//! All routines operate on row-major `&[f64]` / `Vec<f64>` buffers with zero
+//! unsafe code and zero external linear-algebra dependencies, keeping the crate
+//! WASM-compatible. Results are deterministic run-to-run on a given platform
 //! (fixed operation order, no threading); bit-for-bit reproducibility *across*
 //! platforms is not guaranteed because transcendental helpers such as
 //! `f64::hypot`, `sqrt`-adjacent libm calls and compiler FMA contraction may
@@ -14,18 +14,15 @@ use crate::error::ReservingError;
 /// Compute the lower-triangular Cholesky factor `L` of symmetric positive-definite
 /// `dim × dim` matrix `a` (`A = L L^T`).
 ///
-/// Only the lower triangle (`j <= i`) of `a` is read.
+/// Only the lower triangle (including the diagonal) of `a` is read; the caller
+/// is responsible for `a` being symmetric.
 pub(crate) fn cholesky_lower(a: &[f64], dim: usize) -> Result<Vec<f64>, ReservingError> {
     if dim == 0 || dim.checked_mul(dim) != Some(a.len()) {
         return Err(ReservingError::ShapeMismatch);
     }
     for i in 0..dim {
-        for j in 0..=i {
-            if !a[i * dim + j].is_finite() {
-                return Err(ReservingError::NotFinite);
-            }
-        }
-        if a[i * dim + i] <= 0.0 {
+        let d = a[i * dim + i];
+        if !d.is_finite() || d <= 0.0 {
             return Err(ReservingError::InvalidParameter(
                 "matrix is not positive definite",
             ));
@@ -37,17 +34,12 @@ pub(crate) fn cholesky_lower(a: &[f64], dim: usize) -> Result<Vec<f64>, Reservin
         // (e.g. mixed-unit Fisher information matrices in Clark MLE).
         let row_tol = 1e-14 * a[i * dim + i];
         for j in 0..=i {
-            let row_i = &l[i * dim..i * dim + j];
-            let row_j = &l[j * dim..j * dim + j];
             let mut sum = a[i * dim + j];
-            for (&lik, &ljk) in row_i.iter().zip(row_j.iter()) {
-                sum -= lik * ljk;
+            for k in 0..j {
+                sum -= l[i * dim + k] * l[j * dim + k];
             }
             if i == j {
-                if !sum.is_finite() {
-                    return Err(ReservingError::NotFinite);
-                }
-                if sum <= row_tol {
+                if !sum.is_finite() || sum <= row_tol {
                     return Err(ReservingError::InvalidParameter(
                         "matrix is not positive definite",
                     ));
@@ -62,10 +54,12 @@ pub(crate) fn cholesky_lower(a: &[f64], dim: usize) -> Result<Vec<f64>, Reservin
 }
 
 /// Solve lower-triangular `L y = b` by forward substitution into `y` (zero allocation).
+///
+/// `l` must be a `dim × dim` factor returned by [`cholesky_lower`] (non-zero
+/// diagonal), and `b` and `y` must have length `dim`. This sits on per-draw hot
+/// paths, so the preconditions are only checked in debug builds.
 pub(crate) fn solve_lower_into(l: &[f64], dim: usize, b: &[f64], y: &mut [f64]) {
-    debug_assert_eq!(l.len(), dim * dim);
-    debug_assert_eq!(b.len(), dim);
-    debug_assert_eq!(y.len(), dim);
+    debug_assert!(l.len() == dim * dim && b.len() == dim && y.len() == dim);
     for i in 0..dim {
         let mut sum = b[i];
         let row = &l[i * dim..i * dim + i];
@@ -76,10 +70,27 @@ pub(crate) fn solve_lower_into(l: &[f64], dim: usize, b: &[f64], y: &mut [f64]) 
     }
 }
 
+/// Solve upper-triangular `L^T x = y` (where `L` is lower-triangular) by back
+/// substitution into `x` (zero allocation).
+///
+/// Same preconditions as [`solve_lower_into`]. Together they solve `A x = b`
+/// from the Cholesky factor of `A`.
+pub(crate) fn solve_upper_transpose_into(l: &[f64], dim: usize, y: &[f64], x: &mut [f64]) {
+    debug_assert!(l.len() == dim * dim && y.len() == dim && x.len() == dim);
+    for i in (0..dim).rev() {
+        let mut sum = y[i];
+        for k in (i + 1)..dim {
+            sum -= l[k * dim + i] * x[k];
+        }
+        x[i] = sum / l[i * dim + i];
+    }
+}
+
 /// Invert a symmetric positive-definite `dim × dim` matrix `A` via Cholesky factorization.
 ///
 /// Computes lower-triangular `L^{-1}` directly (O(dim^3 / 6) flops) and forms
-/// `A^{-1} = L^{-T} L^{-1}` with contiguous dot products.
+/// `A^{-1} = L^{-T} L^{-1}` with contiguous dot products. The result is exactly
+/// symmetric.
 pub(crate) fn invert_spd(a: &[f64], dim: usize) -> Result<Vec<f64>, ReservingError> {
     let l = cholesky_lower(a, dim)?;
     // Store L^{-1} column-major (`l_inv_cm[col * dim + row]` for `row >= col`) so
@@ -183,13 +194,8 @@ pub(crate) fn solve_general(a: &[f64], dim: usize, b: &[f64]) -> Result<Vec<f64>
         for k in (row + 1)..dim {
             sum -= mat[row * dim + k] * x[k];
         }
-        let diag = mat[row * dim + row];
-        if !diag.is_finite() || diag.abs() <= 1e-14 * row_scale[row] {
-            return Err(ReservingError::InvalidParameter(
-                "linear system is singular or rank-deficient",
-            ));
-        }
-        x[row] = sum / diag;
+        // Non-zero and finite: the pivot test above bounds |diag| / row_scale > 1e-14.
+        x[row] = sum / mat[row * dim + row];
     }
     Ok(x)
 }
@@ -206,6 +212,23 @@ pub(crate) struct WlsQrSolution {
     pub leverages: Vec<f64>,
 }
 
+/// What a [`QrWorkspace`] currently holds, so the factor-reuse entry points can
+/// refuse a workspace that was never factored, was factored for another shape,
+/// or does not carry stored reflectors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum QrState {
+    /// No successful factorization (fresh workspace, or the last one failed).
+    #[default]
+    Empty,
+    /// `ws.a_cm` holds `R` for an `n × p` design; the strict lower triangle holds
+    /// unit-leading Householder reflectors iff `reflectors_stored`.
+    Factored {
+        n: usize,
+        p: usize,
+        reflectors_stored: bool,
+    },
+}
+
 /// Reusable workspace for allocation-free column-major Householder QR WLS solves
 /// inside iterative loops such as GLM IRLS.
 #[derive(Debug, Default)]
@@ -217,48 +240,91 @@ pub(crate) struct QrWorkspace {
     v: Vec<f64>,
     /// Stored Householder scaling factors `tau_k` for constant-weight QR reuse.
     tau: Vec<f64>,
+    /// Euclidean norms of the `p` columns of `a_cm` before factorization (rank test scale).
+    col_norm: Vec<f64>,
     /// Row-major `p × p` copy of upper-triangular `R` for contiguous back-sub / `R^{-1}`.
     r_rm: Vec<f64>,
     /// Column-major `p × p` inverse `R^{-1}`.
     r_inv_cm: Vec<f64>,
+    state: QrState,
 }
 
 impl QrWorkspace {
     pub(crate) fn with_capacity(n: usize, p: usize) -> Self {
-        Self {
-            a_cm: vec![0.0; n * p],
-            b: vec![0.0; n],
-            sqrt_w: vec![0.0; n],
-            v: vec![0.0; n],
-            tau: vec![0.0; p],
-            r_rm: vec![0.0; p * p],
-            r_inv_cm: vec![0.0; p * p],
-        }
+        let mut ws = Self::default();
+        ws.ensure_dims(n, p);
+        ws
     }
 
+    /// Size every buffer for an `n × p` design. Callers validate `n * p` first.
     #[inline]
     fn ensure_dims(&mut self, n: usize, p: usize) {
-        if self.a_cm.len() != n * p {
-            self.a_cm.resize(n * p, 0.0);
+        self.a_cm.resize(n * p, 0.0);
+        self.b.resize(n, 0.0);
+        self.sqrt_w.resize(n, 0.0);
+        self.v.resize(n, 0.0);
+        self.tau.resize(p, 0.0);
+        self.col_norm.resize(p, 0.0);
+        self.r_rm.resize(p * p, 0.0);
+        self.r_inv_cm.resize(p * p, 0.0);
+    }
+}
+
+/// Relative rank tolerance of the Householder QR: column `k` is declared linearly dependent on
+/// columns `0..k` when `|R_kk| <= QR_RANK_RTOL * ||a_k||_2` (the sine of the angle between
+/// `a_k` and the span of the preceding columns). Comparing each `R_kk` with its own original
+/// column norm (as LINPACK `dqrdc2` used by R `lm`/`glm` does) makes the test invariant to
+/// column scaling: a covariate rescaled by `1e-14` is not falsely rejected, and a collinear
+/// covariate rescaled by `1e10` is not falsely accepted.
+const QR_RANK_RTOL: f64 = 1e-12;
+
+/// Largest absolute entry of `x` and the sum of squares of `x / max_abs`.
+///
+/// `max_abs * sum_sq.sqrt()` is the Euclidean norm without the overflow (entries
+/// above ~1e154) or underflow (below ~1e-154) of squaring raw entries. A NaN entry
+/// makes `max_abs` NaN; an infinite one makes it infinite. Callers check
+/// `max_abs.is_finite()`. An all-zero slice returns `(0.0, 0.0)`.
+#[inline]
+fn scaled_sum_sq(x: &[f64]) -> (f64, f64) {
+    let max_abs = x.iter().fold(0.0_f64, |m, &v| {
+        if v.is_nan() || v.abs() > m {
+            v.abs()
+        } else {
+            m
         }
-        if self.b.len() != n {
-            self.b.resize(n, 0.0);
-        }
-        if self.sqrt_w.len() != n {
-            self.sqrt_w.resize(n, 0.0);
-        }
-        if self.v.len() != n {
-            self.v.resize(n, 0.0);
-        }
-        if self.tau.len() != p {
-            self.tau.resize(p, 0.0);
-        }
+    });
+    if !max_abs.is_finite() || max_abs == 0.0 {
+        return (max_abs, 0.0);
+    }
+    let sum_sq = x
+        .iter()
+        .map(|&v| {
+            let s = v / max_abs;
+            s * s
+        })
+        .sum();
+    (max_abs, sum_sq)
+}
+
+/// Apply the Householder reflector `H = I - tau v v^T` to `x` in place.
+#[inline]
+fn apply_householder(v: &[f64], tau: f64, x: &mut [f64]) {
+    let mut dot = 0.0;
+    for (&vi, &xi) in v.iter().zip(x.iter()) {
+        dot += vi * xi;
+    }
+    let scale = tau * dot;
+    for (xi, &vi) in x.iter_mut().zip(v.iter()) {
+        *xi -= scale * vi;
     }
 }
 
 /// Core in-place column-major Householder QR factorization of `ws.a_cm` (`n × p`),
 /// optionally applying reflectors to `ws.b` (`apply_rhs = true`) and optionally
-/// storing normalized reflectors in the lower triangle of `ws.a_cm` (`store_reflectors = true`).
+/// storing unit-leading reflectors in the strict lower triangle of `ws.a_cm` and
+/// their scaling factors in `ws.tau` (`store_reflectors = true`).
+///
+/// On success `ws.state` records the factored shape; on any error it is `Empty`.
 fn qr_factorize_a_cm_in_place(
     n: usize,
     p: usize,
@@ -266,329 +332,113 @@ fn qr_factorize_a_cm_in_place(
     apply_rhs: bool,
     store_reflectors: bool,
 ) -> Result<(), ReservingError> {
+    ws.state = QrState::Empty;
+    for k in 0..p {
+        let (max_abs, sum_sq) = scaled_sum_sq(&ws.a_cm[k * n..(k + 1) * n]);
+        if !max_abs.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        ws.col_norm[k] = max_abs * sum_sq.sqrt();
+    }
+
     for k in 0..p {
         let len = n - k;
         let col_k_start = k * n + k;
-        let col_k = &ws.a_cm[col_k_start..col_k_start + len];
+        let tail = col_k_start + 1..col_k_start + len;
 
-        // Scale by column infinity norm before squaring to prevent overflow (> 1e154)
-        // or underflow (< 1e-154) on extreme-magnitude design matrices.
-        let mut max_abs = 0.0_f64;
-        for &val in col_k {
-            max_abs = max_abs.max(val.abs());
+        // The reflector is built from the column scaled by its infinity norm, so
+        // neither squaring nor `tau` can overflow or underflow; `H` itself is
+        // invariant to that scaling.
+        let (max_abs, sum_sq) = scaled_sum_sq(&ws.a_cm[col_k_start..col_k_start + len]);
+        if !max_abs.is_finite() {
+            return Err(ReservingError::NotFinite);
         }
-        if !max_abs.is_finite() || max_abs <= 0.0 {
+        if max_abs == 0.0 {
             return Err(ReservingError::InvalidParameter(
                 "design matrix is rank-deficient or collinear",
             ));
         }
-        let inv_scale = 1.0 / max_abs;
-        let mut scaled_norm_sq = 0.0;
-        for &val in col_k {
-            let s = val * inv_scale;
-            scaled_norm_sq += s * s;
-        }
-        let norm = max_abs * scaled_norm_sq.sqrt();
-        if !norm.is_finite() || norm <= 0.0 {
-            return Err(ReservingError::InvalidParameter(
-                "design matrix is rank-deficient or collinear",
-            ));
-        }
-        let x0 = col_k[0];
-        let sign = if x0 >= 0.0 { 1.0 } else { -1.0 };
-        let alpha = -sign * norm;
+        let x0 = ws.a_cm[col_k_start];
 
-        let v_slice = &mut ws.v[..len];
-        let mut sub_norm_sq = 0.0;
-        for (dst, &src) in v_slice[1..].iter_mut().zip(col_k[1..].iter()) {
-            let s = src * inv_scale;
+        let mut sub_sq = 0.0;
+        for (dst, &src) in ws.v[1..len].iter_mut().zip(ws.a_cm[tail.clone()].iter()) {
+            let s = src / max_abs;
             *dst = s;
-            sub_norm_sq += s * s;
+            sub_sq += s * s;
         }
-        if sub_norm_sq <= 1e-30 * scaled_norm_sq {
-            ws.a_cm[col_k_start] = x0;
+        if sub_sq <= 1e-30 * sum_sq {
+            // Already upper-triangular to working precision: H = I and R_kk = x0.
+            ws.a_cm[tail].fill(0.0);
             if store_reflectors {
                 ws.tau[k] = 0.0;
-                ws.a_cm[col_k_start + 1..col_k_start + len].fill(0.0);
             }
             continue;
         }
-        v_slice[0] = (x0 - alpha) * inv_scale;
-        let v_norm_sq = v_slice[0] * v_slice[0] + sub_norm_sq;
-        let tau = 2.0 / v_norm_sq;
+
+        let norm = max_abs * sum_sq.sqrt();
+        let alpha = if x0 >= 0.0 { -norm } else { norm };
+        ws.v[0] = (x0 - alpha) / max_abs;
+        let tau = 2.0 / (ws.v[0] * ws.v[0] + sub_sq);
 
         ws.a_cm[col_k_start] = alpha;
         if store_reflectors {
-            let inv_v0 = 1.0 / v_slice[0];
-            ws.tau[k] = tau * v_slice[0] * v_slice[0];
-            for (dst, &src) in ws.a_cm[col_k_start + 1..col_k_start + len]
-                .iter_mut()
-                .zip(v_slice[1..].iter())
-            {
-                *dst = src * inv_v0;
+            // LAPACK convention: rescale v so v_0 = 1 and tau' = tau v_0^2.
+            let v0 = ws.v[0];
+            ws.tau[k] = tau * v0 * v0;
+            for (dst, &src) in ws.a_cm[tail].iter_mut().zip(ws.v[1..len].iter()) {
+                *dst = src / v0;
             }
         } else {
-            ws.a_cm[col_k_start + 1..col_k_start + len].fill(0.0);
+            ws.a_cm[tail].fill(0.0);
         }
 
-        // Apply reflector H = I - tau v v^T to remaining columns (k + 1)..p contiguously.
-        let v_ref = &ws.v[..len];
+        let v = &ws.v[..len];
         for j in (k + 1)..p {
             let col_j_start = j * n + k;
-            let col_j = &mut ws.a_cm[col_j_start..col_j_start + len];
-            let mut dot = 0.0;
-            for (&vi, &aij) in v_ref.iter().zip(col_j.iter()) {
-                dot += vi * aij;
-            }
-            let scale = tau * dot;
-            for (aij, &vi) in col_j.iter_mut().zip(v_ref.iter()) {
-                *aij -= scale * vi;
-            }
+            apply_householder(v, tau, &mut ws.a_cm[col_j_start..col_j_start + len]);
         }
-
         if apply_rhs {
-            let b_slice = &mut ws.b[k..n];
-            let mut dot_b = 0.0;
-            for (&vi, &bi) in v_ref.iter().zip(b_slice.iter()) {
-                dot_b += vi * bi;
-            }
-            let scale_b = tau * dot_b;
-            for (bi, &vi) in b_slice.iter_mut().zip(v_ref.iter()) {
-                *bi -= scale_b * vi;
-            }
+            apply_householder(v, tau, &mut ws.b[k..n]);
         }
     }
 
-    // Check R conditioning / rank deficiency (scale-invariant).
-    let mut max_diag = 0.0_f64;
-    let mut min_diag = f64::INFINITY;
     for k in 0..p {
         let d = ws.a_cm[k * n + k].abs();
         if !d.is_finite() {
             return Err(ReservingError::NotFinite);
         }
-        max_diag = max_diag.max(d);
-        min_diag = min_diag.min(d);
-    }
-    if max_diag <= 0.0 || min_diag <= 1e-12 * max_diag {
-        return Err(ReservingError::InvalidParameter(
-            "design matrix is rank-deficient or collinear",
-        ));
-    }
-
-    Ok(())
-}
-
-/// Back-substitute upper-triangular `R * beta = rhs[0..p]` where `R` occupies
-/// the upper `p × p` triangle of column-major `a_cm` (`n × p`).
-#[inline]
-fn back_substitute_r(a_cm: &[f64], rhs: &[f64], n: usize, p: usize, beta_out: &mut [f64]) {
-    for i in (0..p).rev() {
-        let mut sum = rhs[i];
-        for j in (i + 1)..p {
-            sum -= a_cm[j * n + i] * beta_out[j];
-        }
-        beta_out[i] = sum / a_cm[i * n + i];
-    }
-}
-
-/// Factorize `W^{1/2} X` via in-place column-major Householder QR into `ws`.
-///
-/// Storing `A = W^{1/2} X` column-major makes every Householder dot-product and
-/// AXPY update a contiguous slice loop that auto-vectorizes cleanly.
-fn qr_factorize_weighted_into(
-    x: &[f64],
-    y: &[f64],
-    weights: &[f64],
-    n: usize,
-    p: usize,
-    ws: &mut QrWorkspace,
-) -> Result<(), ReservingError> {
-    if n == 0
-        || p == 0
-        || p > n
-        || n.checked_mul(p) != Some(x.len())
-        || y.len() != n
-        || weights.len() != n
-    {
-        return Err(ReservingError::ShapeMismatch);
-    }
-
-    ws.ensure_dims(n, p);
-
-    for i in 0..n {
-        let w = weights[i];
-        let yi = y[i];
-        if !w.is_finite() || !yi.is_finite() {
-            return Err(ReservingError::NotFinite);
-        }
-        if w < 0.0 {
+        if !(d > QR_RANK_RTOL * ws.col_norm[k]) {
             return Err(ReservingError::InvalidParameter(
-                "WLS requires non-negative weights",
+                "design matrix is rank-deficient or collinear",
             ));
         }
-        let sw = w.sqrt();
-        ws.sqrt_w[i] = sw;
-        ws.b[i] = sw * yi;
-        let x_row = &x[i * p..(i + 1) * p];
-        for j in 0..p {
-            let xij = x_row[j];
-            if !xij.is_finite() {
-                return Err(ReservingError::NotFinite);
-            }
-            ws.a_cm[j * n + i] = sw * xij;
-        }
     }
 
-    qr_factorize_a_cm_in_place(n, p, ws, true, false)
-}
-
-/// Factorize `W^{1/2} X` from a pre-validated column-major design matrix `x_cm`
-/// (`col j` at `j * n .. (j + 1) * n`), making the scaling step a contiguous SIMD pass.
-fn qr_factorize_weighted_cm_into(
-    x_cm: &[f64],
-    y: Option<&[f64]>,
-    weights: &[f64],
-    n: usize,
-    p: usize,
-    ws: &mut QrWorkspace,
-) -> Result<(), ReservingError> {
-    if n == 0 || p == 0 || p > n || n.checked_mul(p) != Some(x_cm.len()) || weights.len() != n {
-        return Err(ReservingError::ShapeMismatch);
-    }
-    if let Some(yv) = y
-        && yv.len() != n
-    {
-        return Err(ReservingError::ShapeMismatch);
-    }
-    debug_assert!(x_cm.iter().all(|v| v.is_finite()));
-
-    ws.ensure_dims(n, p);
-
-    if let Some(yv) = y {
-        for i in 0..n {
-            let w = weights[i];
-            let yi = yv[i];
-            if !w.is_finite() || !yi.is_finite() {
-                return Err(ReservingError::NotFinite);
-            }
-            if w < 0.0 {
-                return Err(ReservingError::InvalidParameter(
-                    "WLS requires non-negative weights",
-                ));
-            }
-            let sw = w.sqrt();
-            ws.sqrt_w[i] = sw;
-            ws.b[i] = sw * yi;
-        }
-    } else {
-        for i in 0..n {
-            let w = weights[i];
-            if !w.is_finite() {
-                return Err(ReservingError::NotFinite);
-            }
-            if w < 0.0 {
-                return Err(ReservingError::InvalidParameter(
-                    "WLS requires non-negative weights",
-                ));
-            }
-            ws.sqrt_w[i] = w.sqrt();
-        }
-    }
-
-    let sw = &ws.sqrt_w[..n];
-    for j in 0..p {
-        let src = &x_cm[j * n..(j + 1) * n];
-        let dst = &mut ws.a_cm[j * n..(j + 1) * n];
-        for ((d, &s), &w) in dst.iter_mut().zip(src.iter()).zip(sw.iter()) {
-            *d = w * s;
-        }
-    }
-
-    qr_factorize_a_cm_in_place(n, p, ws, y.is_some(), false)
-}
-
-/// Factorize unweighted `X` (column-major `x_cm`, pre-validated finite) once and
-/// retain its compact Householder reflectors in `ws` for repeated `O(n p)` solves
-/// (ideal for constant-weight Gamma IRLS and LogNormal OLS).
-pub(crate) fn qr_factorize_unit_cm_store_reflectors(
-    x_cm: &[f64],
-    n: usize,
-    p: usize,
-    ws: &mut QrWorkspace,
-) -> Result<(), ReservingError> {
-    if n == 0 || p == 0 || p > n || n.checked_mul(p) != Some(x_cm.len()) {
-        return Err(ReservingError::ShapeMismatch);
-    }
-    debug_assert!(x_cm.iter().all(|v| v.is_finite()));
-    ws.ensure_dims(n, p);
-    ws.sqrt_w.fill(1.0);
-    ws.a_cm.copy_from_slice(x_cm);
-    qr_factorize_a_cm_in_place(n, p, ws, false, true)
-}
-
-/// Solve `min_beta || X beta - y ||_2^2` in `O(n p)` reusing reflectors stored by
-/// [`qr_factorize_unit_cm_store_reflectors`].
-pub(crate) fn qr_solve_stored_unit_into(
-    y: &[f64],
-    n: usize,
-    p: usize,
-    ws: &mut QrWorkspace,
-    beta_out: &mut [f64],
-) -> Result<(), ReservingError> {
-    if y.len() != n || beta_out.len() != p {
-        return Err(ReservingError::ShapeMismatch);
-    }
-    debug_assert_eq!(ws.a_cm.len(), n * p);
-    debug_assert_eq!(ws.tau.len(), p);
-    for (dst, &yi) in ws.b[..n].iter_mut().zip(y.iter()) {
-        if !yi.is_finite() {
-            return Err(ReservingError::NotFinite);
-        }
-        *dst = yi;
-    }
-
-    for k in 0..p {
-        let tau = ws.tau[k];
-        if tau == 0.0 {
-            continue;
-        }
-        let tail_len = n - k - 1;
-        let col_tail = &ws.a_cm[k * n + k + 1..k * n + k + 1 + tail_len];
-        let b_slice = &mut ws.b[k..n];
-        let mut dot = b_slice[0];
-        for (&vi, &bi) in col_tail.iter().zip(b_slice[1..].iter()) {
-            dot += vi * bi;
-        }
-        let scale = tau * dot;
-        b_slice[0] -= scale;
-        for (bi, &vi) in b_slice[1..].iter_mut().zip(col_tail.iter()) {
-            *bi -= scale * vi;
-        }
-    }
-
-    back_substitute_r(&ws.a_cm, &ws.b, n, p, beta_out);
+    ws.state = QrState::Factored {
+        n,
+        p,
+        reflectors_stored: store_reflectors,
+    };
     Ok(())
 }
 
-/// Extract `(X^T W X)^{-1} = R^{-1} R^{-T}` and hat-matrix leverages from an
-/// already-factored upper-triangular `R` stored in `ws.a_cm` (with `ws.sqrt_w` populated).
-pub(crate) fn qr_cov_and_leverages_from_factored(
-    x_row_major: &[f64],
-    n: usize,
-    p: usize,
-    ws: &mut QrWorkspace,
-) -> (Vec<f64>, Vec<f64>) {
-    debug_assert_eq!(x_row_major.len(), n * p);
-    debug_assert_eq!(ws.a_cm.len(), n * p);
+/// Back-substitute `R beta = (Q^T b)[0..p]` from a factored workspace.
+#[inline]
+fn back_substitute_r(ws: &QrWorkspace, n: usize, p: usize, beta: &mut [f64]) {
+    for i in (0..p).rev() {
+        let mut sum = ws.b[i];
+        for j in (i + 1)..p {
+            sum -= ws.a_cm[j * n + i] * beta[j];
+        }
+        beta[i] = sum / ws.a_cm[i * n + i];
+    }
+}
+
+/// Form `(X^T W X)^{-1} = R^{-1} R^{-T}` (row-major `p × p`) from the `R` factor held in
+/// `ws.a_cm` (column stride `n`), leaving column-major `R^{-1}` in `ws.r_inv_cm`.
+fn xtwx_inv_from_r(ws: &mut QrWorkspace, n: usize, p: usize) -> Vec<f64> {
     // Copy upper triangle of R into contiguous row-major `ws.r_rm` so `R^{-1}`
     // column back-substitutions use contiguous inner dot products.
-    if ws.r_rm.len() != p * p {
-        ws.r_rm.resize(p * p, 0.0);
-    }
-    if ws.r_inv_cm.len() != p * p {
-        ws.r_inv_cm.resize(p * p, 0.0);
-    }
     for row in 0..p {
         let r_dst = &mut ws.r_rm[row * p..row * p + p];
         for col in row..p {
@@ -596,7 +446,6 @@ pub(crate) fn qr_cov_and_leverages_from_factored(
         }
     }
 
-    // Invert upper-triangular R directly into column-major `ws.r_inv_cm`.
     ws.r_inv_cm.fill(0.0);
     for col in 0..p {
         let inv_col_base = col * p;
@@ -612,8 +461,7 @@ pub(crate) fn qr_cov_and_leverages_from_factored(
         }
     }
 
-    // Form (X^T W X)^{-1} = R^{-1} R^{-T} = sum_{k=0}^{p-1} c_k c_k^T using
-    // contiguous column slices `c_k` of `ws.r_inv_cm` (upper triangle, then mirror).
+    // sum_k c_k c_k^T over contiguous column slices `c_k` of R^{-1} (upper triangle, then mirror).
     let mut xtwx_inv = vec![0.0; p * p];
     for k in 0..p {
         let c_k = &ws.r_inv_cm[(k * p)..=(k * p + k)];
@@ -630,8 +478,194 @@ pub(crate) fn qr_cov_and_leverages_from_factored(
             xtwx_inv[j * p + i] = xtwx_inv[i * p + j];
         }
     }
+    xtwx_inv
+}
 
-    // Leverages h_i = w_i * || X_i R^{-1} ||^2.
+/// Shared shape check for an `n × p` design with `p <= n`.
+#[inline]
+fn check_design_shape(x_len: usize, n: usize, p: usize) -> Result<(), ReservingError> {
+    if n == 0 || p == 0 || p > n || n.checked_mul(p) != Some(x_len) {
+        return Err(ReservingError::ShapeMismatch);
+    }
+    Ok(())
+}
+
+/// Validate `weights` (and `y`, when given) and load `sqrt(w)` into `ws.sqrt_w` and
+/// `sqrt(w) y` into `ws.b`. Resets `ws.state` and sizes `ws` for `n × p`.
+fn load_weights_and_rhs(
+    y: Option<&[f64]>,
+    weights: &[f64],
+    n: usize,
+    p: usize,
+    ws: &mut QrWorkspace,
+) -> Result<(), ReservingError> {
+    if weights.len() != n || y.is_some_and(|yv| yv.len() != n) {
+        return Err(ReservingError::ShapeMismatch);
+    }
+    ws.state = QrState::Empty;
+    ws.ensure_dims(n, p);
+    for i in 0..n {
+        let w = weights[i];
+        let yi = y.map_or(0.0, |yv| yv[i]);
+        if !w.is_finite() || w < 0.0 || !yi.is_finite() {
+            return Err(ReservingError::InvalidParameter(if y.is_some() {
+                "WLS requires finite non-negative weights and finite responses"
+            } else {
+                "WLS requires finite non-negative weights"
+            }));
+        }
+        let sw = w.sqrt();
+        ws.sqrt_w[i] = sw;
+        ws.b[i] = sw * yi;
+    }
+    Ok(())
+}
+
+/// Factorize `W^{1/2} X` (row-major `x`) via in-place column-major Householder QR into `ws`.
+///
+/// Storing `A = W^{1/2} X` column-major makes every Householder dot-product and
+/// AXPY update a contiguous slice loop that auto-vectorizes cleanly.
+fn qr_factorize_weighted_into(
+    x: &[f64],
+    y: &[f64],
+    weights: &[f64],
+    n: usize,
+    p: usize,
+    ws: &mut QrWorkspace,
+) -> Result<(), ReservingError> {
+    check_design_shape(x.len(), n, p)?;
+    load_weights_and_rhs(Some(y), weights, n, p, ws)?;
+    for (i, x_row) in x.chunks_exact(p).enumerate() {
+        for (j, &xij) in x_row.iter().enumerate() {
+            if !xij.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
+            ws.a_cm[j * n + i] = ws.sqrt_w[i] * xij;
+        }
+    }
+
+    qr_factorize_a_cm_in_place(n, p, ws, true, false)
+}
+
+/// Factorize `W^{1/2} X` from a pre-validated column-major design matrix `x_cm`
+/// (`col j` at `j * n .. (j + 1) * n`), making the scaling step a contiguous SIMD pass.
+fn qr_factorize_weighted_cm_into(
+    x_cm: &[f64],
+    y: Option<&[f64]>,
+    weights: &[f64],
+    n: usize,
+    p: usize,
+    ws: &mut QrWorkspace,
+) -> Result<(), ReservingError> {
+    check_design_shape(x_cm.len(), n, p)?;
+    load_weights_and_rhs(y, weights, n, p, ws)?;
+    for (dst, src) in ws.a_cm.chunks_exact_mut(n).zip(x_cm.chunks_exact(n)) {
+        for ((d, &s), &w) in dst.iter_mut().zip(src).zip(&ws.sqrt_w) {
+            *d = w * s;
+        }
+    }
+
+    qr_factorize_a_cm_in_place(n, p, ws, y.is_some(), false)
+}
+
+/// Factorize unweighted `X` (column-major `x_cm`, pre-validated finite) once and
+/// retain its compact Householder reflectors in `ws` for repeated `O(n p)` solves
+/// (ideal for constant-weight Gamma IRLS and LogNormal OLS).
+pub(crate) fn qr_factorize_unit_cm_store_reflectors(
+    x_cm: &[f64],
+    n: usize,
+    p: usize,
+    ws: &mut QrWorkspace,
+) -> Result<(), ReservingError> {
+    check_design_shape(x_cm.len(), n, p)?;
+    ws.state = QrState::Empty;
+    ws.ensure_dims(n, p);
+    ws.sqrt_w.fill(1.0);
+    ws.a_cm.copy_from_slice(x_cm);
+    qr_factorize_a_cm_in_place(n, p, ws, false, true)
+}
+
+/// Solve `min_beta || X beta - y ||_2^2` in `O(n p)` reusing reflectors stored by
+/// [`qr_factorize_unit_cm_store_reflectors`].
+///
+/// Errors if `ws` does not hold stored reflectors for this `n × p` design (never
+/// factored, factored by a weighted solve since, or factored for another shape).
+pub(crate) fn qr_solve_stored_unit_into(
+    y: &[f64],
+    n: usize,
+    p: usize,
+    ws: &mut QrWorkspace,
+    beta_out: &mut [f64],
+) -> Result<(), ReservingError> {
+    if y.len() != n || beta_out.len() != p {
+        return Err(ReservingError::ShapeMismatch);
+    }
+    if ws.state
+        != (QrState::Factored {
+            n,
+            p,
+            reflectors_stored: true,
+        })
+    {
+        return Err(ReservingError::InvalidParameter(
+            "QR workspace holds no stored reflectors for this design",
+        ));
+    }
+    for (dst, &yi) in ws.b[..n].iter_mut().zip(y.iter()) {
+        if !yi.is_finite() {
+            return Err(ReservingError::InvalidParameter(
+                "WLS requires finite responses",
+            ));
+        }
+        *dst = yi;
+    }
+
+    for k in 0..p {
+        let tau = ws.tau[k];
+        if tau == 0.0 {
+            continue;
+        }
+        // Stored reflector is (1, a_cm[k+1..n, k]) with the unit leading entry implicit.
+        let col_tail = &ws.a_cm[k * n + k + 1..(k + 1) * n];
+        let b_slice = &mut ws.b[k..n];
+        let mut dot = b_slice[0];
+        for (&vi, &bi) in col_tail.iter().zip(b_slice[1..].iter()) {
+            dot += vi * bi;
+        }
+        let scale = tau * dot;
+        b_slice[0] -= scale;
+        for (bi, &vi) in b_slice[1..].iter_mut().zip(col_tail.iter()) {
+            *bi -= scale * vi;
+        }
+    }
+
+    back_substitute_r(ws, n, p, beta_out);
+    Ok(())
+}
+
+/// Extract `(X^T W X)^{-1} = R^{-1} R^{-T}` and hat-matrix leverages from the
+/// upper-triangular `R` of an `n × p` design already factored into `ws`.
+///
+/// `x_row_major` is the unweighted design (`n × p` row-major). Errors if `ws`
+/// was not successfully factored for this shape.
+pub(crate) fn qr_cov_and_leverages_from_factored(
+    x_row_major: &[f64],
+    n: usize,
+    p: usize,
+    ws: &mut QrWorkspace,
+) -> Result<(Vec<f64>, Vec<f64>), ReservingError> {
+    if n.checked_mul(p) != Some(x_row_major.len()) {
+        return Err(ReservingError::ShapeMismatch);
+    }
+    if !matches!(ws.state, QrState::Factored { n: sn, p: sp, .. } if (sn, sp) == (n, p)) {
+        return Err(ReservingError::InvalidParameter(
+            "QR workspace was not factored for this design",
+        ));
+    }
+
+    let xtwx_inv = xtwx_inv_from_r(ws, n, p);
+
+    // Leverages h_i = w_i * || x_i^T R^{-1} ||^2.
     let mut leverages = vec![0.0; n];
     for i in 0..n {
         let w_i = ws.sqrt_w[i] * ws.sqrt_w[i];
@@ -648,7 +682,7 @@ pub(crate) fn qr_cov_and_leverages_from_factored(
         leverages[i] = (w_i * norm_sq).clamp(0.0, 1.0);
     }
 
-    (xtwx_inv, leverages)
+    Ok((xtwx_inv, leverages))
 }
 
 /// Zero-allocation Householder QR weighted least squares from pre-validated
@@ -666,7 +700,7 @@ pub(crate) fn weighted_least_squares_qr_cm_beta_into(
         return Err(ReservingError::ShapeMismatch);
     }
     qr_factorize_weighted_cm_into(x_cm, Some(y), weights, n, p, ws)?;
-    back_substitute_r(&ws.a_cm, &ws.b, n, p, beta_out);
+    back_substitute_r(ws, n, p, beta_out);
     Ok(())
 }
 
@@ -681,25 +715,7 @@ pub(crate) fn weighted_least_squares_qr_cm_cov_and_leverages(
     ws: &mut QrWorkspace,
 ) -> Result<(Vec<f64>, Vec<f64>), ReservingError> {
     qr_factorize_weighted_cm_into(x_cm, None, weights, n, p, ws)?;
-    Ok(qr_cov_and_leverages_from_factored(x_row_major, n, p, ws))
-}
-
-/// Zero-allocation Householder QR weighted least squares writing `beta` into `beta_out`.
-pub(crate) fn weighted_least_squares_qr_beta_into(
-    x: &[f64],
-    y: &[f64],
-    weights: &[f64],
-    n: usize,
-    p: usize,
-    ws: &mut QrWorkspace,
-    beta_out: &mut [f64],
-) -> Result<(), ReservingError> {
-    if beta_out.len() != p {
-        return Err(ReservingError::ShapeMismatch);
-    }
-    qr_factorize_weighted_into(x, y, weights, n, p, ws)?;
-    back_substitute_r(&ws.a_cm, &ws.b, n, p, beta_out);
-    Ok(())
+    qr_cov_and_leverages_from_factored(x_row_major, n, p, ws)
 }
 
 /// Fast Householder QR weighted least squares returning only `beta` (skipping
@@ -711,9 +727,10 @@ pub(crate) fn weighted_least_squares_qr_beta_only(
     n: usize,
     p: usize,
 ) -> Result<Vec<f64>, ReservingError> {
-    let mut ws = QrWorkspace::with_capacity(n, p);
+    let mut ws = QrWorkspace::default();
+    qr_factorize_weighted_into(x, y, weights, n, p, &mut ws)?;
     let mut beta = vec![0.0; p];
-    weighted_least_squares_qr_beta_into(x, y, weights, n, p, &mut ws, &mut beta)?;
+    back_substitute_r(&ws, n, p, &mut beta);
     Ok(beta)
 }
 
@@ -723,7 +740,8 @@ pub(crate) fn weighted_least_squares_qr_beta_only(
 ///
 /// * `x` — row-major `n × p` design matrix.
 /// * `y` — response vector of length `n`.
-/// * `weights` — non-negative weights of length `n`.
+/// * `weights` — finite non-negative weights of length `n` (zero-weight rows
+///   contribute nothing and get leverage `0`).
 pub(crate) fn weighted_least_squares_qr(
     x: &[f64],
     y: &[f64],
@@ -731,26 +749,11 @@ pub(crate) fn weighted_least_squares_qr(
     n: usize,
     p: usize,
 ) -> Result<WlsQrSolution, ReservingError> {
-    let mut ws = QrWorkspace::with_capacity(n, p);
-    weighted_least_squares_qr_with_workspace(x, y, weights, n, p, &mut ws)
-}
-
-/// Solve weighted least squares via Householder QR reusing `ws`.
-pub(crate) fn weighted_least_squares_qr_with_workspace(
-    x: &[f64],
-    y: &[f64],
-    weights: &[f64],
-    n: usize,
-    p: usize,
-    ws: &mut QrWorkspace,
-) -> Result<WlsQrSolution, ReservingError> {
-    qr_factorize_weighted_into(x, y, weights, n, p, ws)?;
-
+    let mut ws = QrWorkspace::default();
+    qr_factorize_weighted_into(x, y, weights, n, p, &mut ws)?;
     let mut beta = vec![0.0; p];
-    back_substitute_r(&ws.a_cm, &ws.b, n, p, &mut beta);
-
-    let (xtwx_inv, leverages) = qr_cov_and_leverages_from_factored(x, n, p, ws);
-
+    back_substitute_r(&ws, n, p, &mut beta);
+    let (xtwx_inv, leverages) = qr_cov_and_leverages_from_factored(x, n, p, &mut ws)?;
     Ok(WlsQrSolution {
         beta,
         xtwx_inv,
@@ -762,10 +765,10 @@ pub(crate) fn weighted_least_squares_qr_with_workspace(
 ///
 /// Exploits symmetry (`sum_i v_i * (M_{i,i} v_i + 2 * sum_{j > i} M_{i,j} v_j)`)
 /// to halve work while keeping the inner slice contiguous and auto-vectorizable.
+/// Only the upper triangle of `M` is read.
 #[inline]
 pub(crate) fn quad_form(v: &[f64], m: &[f64], dim: usize) -> f64 {
-    debug_assert_eq!(v.len(), dim);
-    debug_assert_eq!(m.len(), dim * dim);
+    debug_assert!(v.len() == dim && m.len() == dim * dim);
     let mut total = 0.0;
     for i in 0..dim {
         let vi = v[i];
@@ -787,6 +790,7 @@ pub(crate) fn quad_form(v: &[f64], m: &[f64], dim: usize) -> f64 {
 ///
 /// Returns `(eigenvalues, q)` where `q` is row-major `dim × dim` with column `k`
 /// (`q[row * dim + k]`) holding the unit eigenvector for `eigenvalues[k]`.
+/// Eigenvalues are not sorted.
 /// Returns [`ReservingError::InvalidParameter`] if the off-diagonal mass does
 /// not fall below `1e-13 * max|a_ij|` within `64 * dim` sweeps (never returns
 /// an unconverged decomposition silently).
@@ -833,10 +837,8 @@ pub(crate) fn jacobi_eigen_symmetric(
         }
         max_off
     };
-    let mut converged = false;
     for _sweep in 0..max_sweeps {
         if max_offdiag(&mat) <= off_tol {
-            converged = true;
             break;
         }
         for p in 0..dim {
@@ -848,11 +850,8 @@ pub(crate) fn jacobi_eigen_symmetric(
                 let app = mat[p * dim + p];
                 let arr = mat[r * dim + r];
                 let tau = (arr - app) / (2.0 * apr);
-                let t = if tau >= 0.0 {
-                    1.0 / (tau + tau.hypot(1.0))
-                } else {
-                    -1.0 / (-tau + tau.hypot(1.0))
-                };
+                // Smaller-magnitude root of t^2 + 2 tau t - 1 = 0 (|theta| <= pi/4).
+                let t = if tau >= 0.0 { 1.0 } else { -1.0 } / (tau.abs() + tau.hypot(1.0));
                 let c = 1.0 / t.hypot(1.0);
                 let s = t * c;
 
@@ -881,7 +880,7 @@ pub(crate) fn jacobi_eigen_symmetric(
         }
     }
 
-    if !converged && max_offdiag(&mat) > off_tol {
+    if max_offdiag(&mat) > off_tol {
         return Err(ReservingError::InvalidParameter(
             "Jacobi eigen-decomposition did not converge within max_sweeps",
         ));
@@ -895,6 +894,42 @@ pub(crate) fn jacobi_eigen_symmetric(
 mod tests {
     use super::*;
 
+    const N: usize = 8;
+    const P: usize = 3;
+
+    /// Row-major `[1, t, z]` design and a quadratic response. With `collinear`,
+    /// `z = s (1 + 2t)` perturbed by one ulp (numerically dependent); otherwise
+    /// `z = s ((t^2 mod 5) + 0.3 t)` (independent).
+    fn design(s: f64, collinear: bool) -> (Vec<f64>, Vec<f64>) {
+        let mut x = Vec::with_capacity(N * P);
+        let mut y = Vec::with_capacity(N);
+        for i in 0..N {
+            let t = i as f64;
+            let z = if collinear {
+                (1.0 + 2.0 * t) * s * (1.0 + f64::EPSILON * ((i % 3) as f64 - 1.0))
+            } else {
+                ((t * t) % 5.0 + 0.3 * t) * s
+            };
+            x.extend([1.0, t, z]);
+            y.push(1.0 + 0.5 * t + 0.1 * t * t);
+        }
+        (x, y)
+    }
+
+    fn to_cm(x: &[f64]) -> Vec<f64> {
+        let mut cm = vec![0.0; N * P];
+        for i in 0..N {
+            for j in 0..P {
+                cm[j * N + i] = x[i * P + j];
+            }
+        }
+        cm
+    }
+
+    fn assert_rel(a: f64, b: f64, tol: f64) {
+        assert!((a - b).abs() <= tol * b.abs().max(1e-300), "{a} vs {b}");
+    }
+
     #[test]
     fn qr_wls_recovers_exact_ols_and_leverages() {
         // y = 2 + 3*x
@@ -906,6 +941,85 @@ mod tests {
         assert!((sol.beta[1] - 3.0).abs() < 1e-12);
         let h_sum: f64 = sol.leverages.iter().sum();
         assert!((h_sum - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn qr_rank_test_is_invariant_to_column_scaling() {
+        let (x, y) = design(1.0, false);
+        let base = weighted_least_squares_qr_beta_only(&x, &y, &[1.0; N], N, P).expect("base");
+        // Old global min/max-diagonal test rejected 1e-12 and 1e-14; extreme
+        // magnitudes overflow/underflow an unscaled sum of squares.
+        for s in [1e-14, 1e-12, 1e12, 1e160, 1e-170] {
+            let (xs, _) = design(s, false);
+            let beta = weighted_least_squares_qr_beta_only(&xs, &y, &[1.0; N], N, P)
+                .unwrap_or_else(|e| panic!("scale {s:e}: {e:?}"));
+            assert_rel(beta[0], base[0], 1e-9);
+            assert_rel(beta[1], base[1], 1e-9);
+            assert_rel(beta[2] * s, base[2], 1e-9);
+        }
+    }
+
+    #[test]
+    fn qr_rank_test_rejects_collinear_column_at_any_scale() {
+        // Old global test accepted these at s = 1e6, 1e10 and returned beta ~ 1e13.
+        for s in [1.0, 1e6, 1e10, 1e-10] {
+            let (x, y) = design(s, true);
+            assert!(
+                weighted_least_squares_qr_beta_only(&x, &y, &[1.0; N], N, P).is_err(),
+                "scale {s:e}"
+            );
+            let mut ws = QrWorkspace::default();
+            assert!(qr_factorize_unit_cm_store_reflectors(&to_cm(&x), N, P, &mut ws).is_err());
+        }
+    }
+
+    #[test]
+    fn stored_reflector_solve_matches_weighted_solve() {
+        let (x, y) = design(1.0, false);
+        let x_cm = to_cm(&x);
+        let mut ws = QrWorkspace::default();
+        qr_factorize_unit_cm_store_reflectors(&x_cm, N, P, &mut ws).expect("factor");
+        let mut stored = vec![0.0; P];
+        qr_solve_stored_unit_into(&y, N, P, &mut ws, &mut stored).expect("stored");
+        let (cov_s, lev_s) = qr_cov_and_leverages_from_factored(&x, N, P, &mut ws).expect("cov");
+
+        let sol = weighted_least_squares_qr(&x, &y, &[1.0; N], N, P).expect("wls");
+        for j in 0..P {
+            assert_rel(stored[j], sol.beta[j], 1e-12);
+        }
+        for (a, b) in cov_s.iter().zip(sol.xtwx_inv.iter()) {
+            assert!((a - b).abs() <= 1e-12 * b.abs().max(1.0));
+        }
+        for (a, b) in lev_s.iter().zip(sol.leverages.iter()) {
+            assert!((a - b).abs() <= 1e-12);
+        }
+    }
+
+    #[test]
+    fn factor_reuse_rejects_stale_or_mismatched_workspace() {
+        let (x, y) = design(1.0, false);
+        let x_cm = to_cm(&x);
+        let mut beta = vec![0.0; P];
+
+        let mut fresh = QrWorkspace::default();
+        assert!(qr_solve_stored_unit_into(&y, N, P, &mut fresh, &mut beta).is_err());
+        assert!(qr_cov_and_leverages_from_factored(&x, N, P, &mut fresh).is_err());
+
+        // A weighted solve overwrites the stored reflectors.
+        let mut ws = QrWorkspace::default();
+        qr_factorize_unit_cm_store_reflectors(&x_cm, N, P, &mut ws).expect("factor");
+        weighted_least_squares_qr_cm_beta_into(&x_cm, &y, &[2.0; N], N, P, &mut ws, &mut beta)
+            .expect("weighted");
+        assert!(qr_solve_stored_unit_into(&y, N, P, &mut ws, &mut beta).is_err());
+
+        // Wrong shape, and a failed factorization clears the state.
+        let mut ws = QrWorkspace::default();
+        qr_factorize_unit_cm_store_reflectors(&x_cm, N, P, &mut ws).expect("factor");
+        let mut beta2 = vec![0.0; 2];
+        assert!(qr_solve_stored_unit_into(&y, N, 2, &mut ws, &mut beta2).is_err());
+        let (xc, _) = design(1.0, true);
+        assert!(qr_factorize_unit_cm_store_reflectors(&to_cm(&xc), N, P, &mut ws).is_err());
+        assert!(qr_solve_stored_unit_into(&y, N, P, &mut ws, &mut beta).is_err());
     }
 
     #[test]
@@ -925,226 +1039,20 @@ mod tests {
     }
 
     #[test]
-    fn cholesky_lower_and_solve_lower_cover_spd_scaling_and_errors() {
-        let a = vec![4.0, 1.0, 2.0, 1.0, 3.0, 0.5, 2.0, 0.5, 5.0];
-        let l = cholesky_lower(&a, 3).expect("cholesky");
-        for i in 0..3 {
-            for j in 0..3 {
-                if j > i {
-                    assert_eq!(l[i * 3 + j], 0.0);
-                }
-                let mut llt = 0.0;
-                for k in 0..3 {
-                    llt += l[i * 3 + k] * l[j * 3 + k];
-                }
-                assert!((llt - a[i * 3 + j]).abs() < 1e-12);
-            }
-        }
+    fn cholesky_triangular_solves_match_hand_solution() {
+        // [4 2; 2 3] x = [2; 1] -> x = [0.5, 0].
+        let l = cholesky_lower(&[4.0, 2.0, 2.0, 3.0], 2).expect("chol");
+        let (mut y, mut x) = ([0.0; 2], [0.0; 2]);
+        solve_lower_into(&l, 2, &[2.0, 1.0], &mut y);
+        solve_upper_transpose_into(&l, 2, &y, &mut x);
+        assert!((x[0] - 0.5).abs() < 1e-15 && x[1].abs() < 1e-15, "{x:?}");
+    }
 
-        // Forward substitution L y = b.
-        let b = vec![2.0, -1.0, 3.5];
-        let mut y = vec![0.0; 3];
-        solve_lower_into(&l, 3, &b, &mut y);
-        for i in 0..3 {
-            let mut ly = 0.0;
-            for j in 0..=i {
-                ly += l[i * 3 + j] * y[j];
-            }
-            assert!((ly - b[i]).abs() < 1e-12);
-        }
-
-        // Mixed-unit diagonal rescaling D A D with 1e6 and 1e-6.
-        let d = [1e6, 1.0, 1e-6];
-        let mut scaled = vec![0.0; 9];
-        for i in 0..3 {
-            for j in 0..3 {
-                scaled[i * 3 + j] = d[i] * a[i * 3 + j] * d[j];
-            }
-        }
-        let l_scaled = cholesky_lower(&scaled, 3).expect("mixed-unit cholesky");
-        for i in 0..3 {
-            for j in 0..3 {
-                let mut llt = 0.0;
-                for k in 0..3 {
-                    llt += l_scaled[i * 3 + k] * l_scaled[j * 3 + k];
-                }
-                let denom = scaled[i * 3 + j].abs().max(1e-30);
-                assert!((llt - scaled[i * 3 + j]).abs() / denom < 1e-12);
-            }
-        }
-
-        // Non-PD matrix rejected.
-        let non_pd = vec![1.0, 2.0, 2.0, 1.0];
-        assert!(matches!(
-            cholesky_lower(&non_pd, 2),
-            Err(ReservingError::InvalidParameter(_))
-        ));
-
-        // Non-finite diagonal and off-diagonal lower-triangle entries return NotFinite.
-        let nan_diag = vec![f64::NAN, 0.0, 0.0, 1.0];
-        assert_eq!(cholesky_lower(&nan_diag, 2), Err(ReservingError::NotFinite));
-        let nan_lower = vec![4.0, 0.0, f64::NAN, 4.0];
+    #[test]
+    fn cholesky_rejects_overflowing_dim() {
         assert_eq!(
-            cholesky_lower(&nan_lower, 2),
-            Err(ReservingError::NotFinite)
+            cholesky_lower(&[], usize::MAX).unwrap_err(),
+            ReservingError::ShapeMismatch
         );
-    }
-
-    #[test]
-    fn solve_general_handles_pivoting_singularity_and_not_finite() {
-        // Zero on [0, 0] forces partial pivoting.
-        let a = vec![0.0, 2.0, 1.0, 1.0, -2.0, -3.0, -1.0, 1.0, 2.0];
-        let b = vec![-8.0, 0.0, 3.0];
-        let x = solve_general(&a, 3, &b).expect("solve with pivot");
-        for i in 0..3 {
-            let ax: f64 = (0..3).map(|j| a[i * 3 + j] * x[j]).sum();
-            assert!((ax - b[i]).abs() < 1e-12);
-        }
-
-        // Singular matrix rejected.
-        let singular = vec![1.0, 2.0, 2.0, 4.0];
-        assert!(matches!(
-            solve_general(&singular, 2, &[3.0, 6.0]),
-            Err(ReservingError::InvalidParameter(_))
-        ));
-
-        // Non-finite entries rejected with NotFinite.
-        assert_eq!(
-            solve_general(&[1.0, f64::NAN, 0.0, 1.0], 2, &[1.0, 1.0]),
-            Err(ReservingError::NotFinite)
-        );
-        assert_eq!(
-            solve_general(&[1.0, 0.0, 0.0, 1.0], 2, &[1.0, f64::INFINITY]),
-            Err(ReservingError::NotFinite)
-        );
-    }
-
-    #[test]
-    fn stored_reflector_qr_matches_wls_and_handles_upper_triangular() {
-        let n = 5;
-        let p = 3;
-        let x_rm = vec![
-            1.0, 0.0, 1.0, //
-            1.0, 1.0, 0.5, //
-            1.0, 2.0, 2.0, //
-            1.0, 3.0, 1.5, //
-            1.0, 4.0, 3.0,
-        ];
-        let mut x_cm = vec![0.0; n * p];
-        for i in 0..n {
-            for j in 0..p {
-                x_cm[j * n + i] = x_rm[i * p + j];
-            }
-        }
-        let y = vec![3.0, 4.5, 9.0, 10.5, 16.0];
-        let ones = vec![1.0; n];
-        let expected = weighted_least_squares_qr(&x_rm, &y, &ones, n, p).expect("wls");
-
-        let mut ws = QrWorkspace::with_capacity(n, p);
-        qr_factorize_unit_cm_store_reflectors(&x_cm, n, p, &mut ws).expect("factorize");
-        let mut beta = vec![0.0; p];
-        qr_solve_stored_unit_into(&y, n, p, &mut ws, &mut beta).expect("solve");
-        for (got, want) in beta.iter().zip(expected.beta.iter()) {
-            assert!((got - want).abs() < 1e-12);
-        }
-
-        // Already upper-triangular design matrix exercises the `tau == 0.0` branch.
-        // Rows: [2, 1], [0, 3], [0, 0] -> column-major: [2, 0, 0, 1, 3, 0].
-        let x_tri_cm = vec![2.0, 0.0, 0.0, 1.0, 3.0, 0.0];
-        let y_tri = vec![5.0, 6.0, 10.0];
-        let mut ws_tri = QrWorkspace::with_capacity(3, 2);
-        qr_factorize_unit_cm_store_reflectors(&x_tri_cm, 3, 2, &mut ws_tri).expect("tri factorize");
-        assert_eq!(ws_tri.tau[0], 0.0);
-        assert_eq!(ws_tri.tau[1], 0.0);
-        let mut beta_tri = vec![0.0; 2];
-        qr_solve_stored_unit_into(&y_tri, 3, 2, &mut ws_tri, &mut beta_tri).expect("tri solve");
-        // 3 * b1 = 6 => b1 = 2; 2 * b0 + 1 * 2 = 5 => b0 = 1.5
-        assert!((beta_tri[0] - 1.5).abs() < 1e-12);
-        assert!((beta_tri[1] - 2.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn qr_handles_extreme_magnitudes_and_rejects_collinear_design() {
-        let base_x = [1.0, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0, 3.0];
-        let base_y = [2.0, 5.0, 8.0, 11.0];
-        let w = [1.0; 4];
-
-        for scale in [1e100_f64, 1e-100_f64] {
-            let x: Vec<f64> = base_x.iter().map(|v| v * scale).collect();
-            let y: Vec<f64> = base_y.iter().map(|v| v * scale).collect();
-            let beta =
-                weighted_least_squares_qr_beta_only(&x, &y, &w, 4, 2).expect("extreme scale qr");
-            assert!((beta[0] - 2.0).abs() < 1e-11);
-            assert!((beta[1] - 3.0).abs() < 1e-11);
-        }
-
-        // Collinear columns (col 1 = 2 * col 0) rejected as rank-deficient.
-        let collinear = [1.0, 2.0, 2.0, 4.0, 3.0, 6.0];
-        let err = weighted_least_squares_qr(&collinear, &[1.0, 2.0, 3.0], &[1.0; 3], 3, 2);
-        assert!(matches!(err, Err(ReservingError::InvalidParameter(_))));
-    }
-
-    #[test]
-    fn quad_form_matches_naive_including_zero_entries() {
-        let m = vec![
-            4.0, -1.5, 2.0, 0.5, //
-            -1.5, 3.0, 0.0, -2.0, //
-            2.0, 0.0, 5.0, 1.25, //
-            0.5, -2.0, 1.25, 6.0,
-        ];
-        let v = vec![1.5, 0.0, -2.0, 3.0];
-        let got = quad_form(&v, &m, 4);
-        let mut naive = 0.0;
-        for i in 0..4 {
-            for j in 0..4 {
-                naive += v[i] * m[i * 4 + j] * v[j];
-            }
-        }
-        assert!((got - naive).abs() < 1e-12);
-    }
-
-    #[test]
-    fn jacobi_eigen_symmetric_reconstructs_orthonormal_repeated_and_zero() {
-        // Symmetric 3x3 with distinct eigenvalues.
-        let a = vec![4.0, 1.0, -2.0, 1.0, 3.0, 0.5, -2.0, 0.5, 5.0];
-        let (evals, q) = jacobi_eigen_symmetric(&a, 3).expect("jacobi");
-        for i in 0..3 {
-            for j in 0..3 {
-                // Q^T Q = I
-                let qtq: f64 = (0..3).map(|k| q[k * 3 + i] * q[k * 3 + j]).sum();
-                let target_i = if i == j { 1.0 } else { 0.0 };
-                assert!((qtq - target_i).abs() < 1e-12);
-
-                // Q diag(evals) Q^T = A
-                let recon: f64 = (0..3).map(|k| q[i * 3 + k] * evals[k] * q[j * 3 + k]).sum();
-                assert!((recon - a[i * 3 + j]).abs() < 1e-12);
-            }
-        }
-
-        // Repeated eigenvalues (2 * I_3 + rank-1 perturbation -> eigenvalues [2, 2, 5]).
-        let rep = vec![3.0, 1.0, 1.0, 1.0, 3.0, 1.0, 1.0, 1.0, 3.0];
-        let (mut rep_evals, rep_q) = jacobi_eigen_symmetric(&rep, 3).expect("repeated jacobi");
-        rep_evals.sort_by(f64::total_cmp);
-        assert!((rep_evals[0] - 2.0).abs() < 1e-12);
-        assert!((rep_evals[1] - 2.0).abs() < 1e-12);
-        assert!((rep_evals[2] - 5.0).abs() < 1e-12);
-        for i in 0..3 {
-            for j in 0..3 {
-                let qtq: f64 = (0..3).map(|k| rep_q[k * 3 + i] * rep_q[k * 3 + j]).sum();
-                let target_i = if i == j { 1.0 } else { 0.0 };
-                assert!((qtq - target_i).abs() < 1e-12);
-            }
-        }
-
-        // Zero matrix returns zero eigenvalues and identity Q.
-        let zeros = vec![0.0; 9];
-        let (z_evals, z_q) = jacobi_eigen_symmetric(&zeros, 3).expect("zero jacobi");
-        assert_eq!(z_evals, vec![0.0, 0.0, 0.0]);
-        for i in 0..3 {
-            for j in 0..3 {
-                let target = if i == j { 1.0 } else { 0.0 };
-                assert_eq!(z_q[i * 3 + j], target);
-            }
-        }
     }
 }

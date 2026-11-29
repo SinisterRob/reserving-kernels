@@ -1655,6 +1655,35 @@ fn try_fit_cross_classified_log_normal(
 // General Householder QR IRLS Solver (Hoerl, Calendar Splines, & Fallbacks)
 // ===========================================================================
 
+/// Reject a log-link Tweedie design whose MLE lies at `beta_c = -infinity`.
+///
+/// For a design column `c` with `x_ic >= 0`, the score equation
+/// `sum_i x_ic (y_i - mu_i) mu_i^{1-p} = 0` needs `sum_i x_ic y_i > 0`: with
+/// `sum_i x_ic y_i <= 0` no finite `mu > 0` solves it and IRLS drifts `beta_c`
+/// to `-infinity` (e.g. a development period with zero total observed increment
+/// under ODP). Exact for ODP, the only family that admits negative increments,
+/// and for every other power because their increments are non-negative.
+fn ensure_log_link_mle_exists(
+    x_cm: &[f64],
+    y_obs: &[f64],
+    n_obs: usize,
+    q: usize,
+) -> Result<(), ReservingError> {
+    for c in 0..q {
+        let col = &x_cm[c * n_obs..(c + 1) * n_obs];
+        if col.iter().any(|&x| x < 0.0) || col.iter().all(|&x| x == 0.0) {
+            continue;
+        }
+        let score_mass: f64 = col.iter().zip(y_obs).map(|(&x, &y)| x * y).sum();
+        if !(score_mass > 0.0) {
+            return Err(ReservingError::InvalidParameter(
+                "GLM coefficient is not estimable: a design column has no positive observed increment",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn fit_glm_general_qr(
     triangle: &TriangleView<'_>,
     options: &GlmOptions,
@@ -1729,6 +1758,8 @@ fn fit_glm_general_qr(
         ))?;
     let is_odp = (power - 1.0).abs() < 1e-12;
     let is_gamma = (power - 2.0).abs() < 1e-12;
+
+    ensure_log_link_mle_exists(&x_cm, &y_obs, n_obs, q)?;
 
     // Single-pass positive mean + precomputed ln(y) for ln-free IRLS objective checks.
     let mut pos_sum = 0.0;
@@ -1920,7 +1951,7 @@ fn fit_glm_general_qr(
 
     // Exact final (X^T W X)^{-1} and hat leverages once at converged mu (without discarding beta).
     let (mut cov, final_leverages) = if is_gamma {
-        qr_cov_and_leverages_from_factored(&x_obs, n_obs, q, &mut qr_ws)
+        qr_cov_and_leverages_from_factored(&x_obs, n_obs, q, &mut qr_ws)?
     } else {
         for k in 0..n_obs {
             let mk = mu[k];
