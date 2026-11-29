@@ -37,7 +37,6 @@ on:
 
 permissions:
   contents: write
-  pull-requests: write
 
 concurrency:
   group: benchmarks-theliomira
@@ -73,6 +72,9 @@ jobs:
           BENCH_WARM_UP_S: "1"
           BENCH_MEASUREMENT_S: "3"
         run: |
+          # Self-hosted runners keep target/ between runs; clear old Criterion results so the
+          # report only sees this run (renamed benches otherwise linger in the baseline).
+          rm -rf "${CARGO_TARGET_DIR:-target}/criterion"
           args=(--noplot --warm-up-time "$BENCH_WARM_UP_S" --measurement-time "$BENCH_MEASUREMENT_S")
           if [ -n "$BENCH_FILTER" ]; then
             cargo bench --bench kernels -- "${args[@]}" "$BENCH_FILTER"
@@ -101,6 +103,7 @@ jobs:
           if [ "$REFRESH_ASSETS" = "true" ] && [ -z "$BENCH_FILTER" ]; then
             ARGS+=(
               --update-baseline
+              --prune-baseline
               --render-svg assets/benchmarks.svg
               --update-readme README.md
             )
@@ -109,28 +112,31 @@ jobs:
           fi
           python3 scripts/bench-report.py "${ARGS[@]}"
 
-      - name: Open PR with refreshed benchmark assets
+      - name: Commit refreshed benchmark assets to main
         if: github.event_name == 'workflow_dispatch' && inputs.refresh_assets && inputs.filter == ''
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BRANCH: chore/bench-refresh-${{ github.run_id }}
         run: |
-          if git diff --quiet benches/baseline-i9-14900k.json assets/benchmarks.svg README.md; then
+          FILES=(benches/baseline-i9-14900k.json assets/benchmarks.svg README.md)
+          if git diff --quiet "${FILES[@]}"; then
             echo "No benchmark asset changes to commit."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$BRANCH"
-          git add benches/baseline-i9-14900k.json assets/benchmarks.svg README.md
-          git commit -m "chore(bench): refresh i9-14900K baseline, SVG chart, and README"
-          git push origin "HEAD:${BRANCH}"
-          gh pr create \
-            --base main \
-            --head "$BRANCH" \
-            --title "chore(bench): refresh i9-14900K baseline, SVG chart, and README" \
-            --body "Automated benchmark asset refresh from workflow run \`${{ github.run_id }}\` on \`theliomira\` (Intel Core i9-14900K)."
+          git add "${FILES[@]}"
+          git commit -m "chore(bench): refresh i9-14900K baseline, SVG chart, and README" \
+            -m "From workflow run ${{ github.run_id }} on theliomira (Intel Core i9-14900K)."
+          git pull --rebase origin main  # main may have moved during the ~5-minute run
+          # Pushing to main needs GitHub Actions on the "Protect main" ruleset bypass list.
+          # Without it, keep the results on a branch for a manual merge instead of failing.
+          if git push origin HEAD:main; then
+            echo "Pushed refreshed assets to main."
+          else
+            git push origin "HEAD:${BRANCH}"
+            echo "::warning::main is protected; pushed ${BRANCH} instead. Merge it, or add GitHub Actions to the ruleset bypass list."
+          fi
 
       - name: Upload benchmark report and SVG artifacts
         if: always()

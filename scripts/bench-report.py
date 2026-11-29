@@ -432,6 +432,14 @@ def main() -> int:
         help="Merge current Criterion measurements into --baseline JSON",
     )
     parser.add_argument(
+        "--prune-baseline",
+        action="store_true",
+        help=(
+            "With --update-baseline, replace the baseline's benchmark set with this run's, "
+            "dropping renamed or deleted benches. Use only for full (unfiltered) runs."
+        ),
+    )
+    parser.add_argument(
         "--render-svg",
         type=Path,
         default=None,
@@ -471,7 +479,18 @@ def main() -> int:
             )
 
         if args.update_baseline:
-            baseline["benchmarks"].update(current)
+            if args.prune_baseline:
+                # The README table and SVG read `comparison` ids, so every one must survive.
+                lost = [e["id"] for e in baseline["comparison"] if e["id"] not in current]
+                if lost:
+                    print(f"error: --prune-baseline would drop compared benches: {lost}", file=sys.stderr)
+                    return 1
+                dropped = sorted(set(baseline["benchmarks"]) - set(current))
+                baseline["benchmarks"] = dict(sorted(current.items()))
+                if dropped:
+                    print(f"Pruned {len(dropped)} stale baseline entries: {', '.join(dropped)}")
+            else:
+                baseline["benchmarks"].update(current)
             baseline["metadata"]["rustc"] = detect_rustc_version()
             baseline["metadata"]["commit"] = detect_git_sha()
             baseline["metadata"]["updated_at"] = dt.date.today().isoformat()
