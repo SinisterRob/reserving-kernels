@@ -36,6 +36,7 @@ use reserving_kernels::{
     validate::MonotonicityPolicy,
 };
 
+/// Fake n×n paid triangle with smooth, always-increasing rows, for benchmarks larger than the bundled 10×10 datasets.
 fn synthetic_cumulative_triangle(n: usize) -> Triangle {
     let mut data = vec![f64::NAN; n * n];
     for i in 0..n {
@@ -50,15 +51,18 @@ fn synthetic_cumulative_triangle(n: usize) -> Triangle {
 
 fn bench_ldf_and_deterministic(c: &mut Criterion) {
     let mut group = c.benchmark_group("deterministic");
+    // A 40×40 synthetic triangle stresses scaling; RAA 10×10 is the real-data reference size.
     let tri40 = synthetic_cumulative_triangle(40);
     let view40 = tri40.view();
-    let mut out40 = vec![0.0; 39];
+    let mut out40 = vec![0.0; 39]; // one LDF per development link (n - 1)
 
+    // Report throughput per observed cell: a 40×40 upper triangle has 40·41/2 of them.
     group.throughput(Throughput::Elements((40 * 41 / 2) as u64));
     group.bench_function("volume_weighted_ldfs_40x40", |b| {
         b.iter(|| ldf::volume_weighted_ldfs(black_box(tri40.data()), 40, 40, &mut out40));
     });
 
+    // RAA has downward revisions, so its runs must allow negative increments.
     let raa = raa_triangle();
     let raa_view = raa.view();
     group.bench_function("mack_raa_10x10", |b| {
