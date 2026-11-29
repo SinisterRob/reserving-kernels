@@ -10,6 +10,7 @@ on:
       - Cargo.toml
       - src/**
       - benches/**
+      - "!benches/baseline-*.json"  # a refresh commit must not re-trigger this workflow
       - scripts/bench-report.py
       - .github/workflows/benchmarks.yml
   workflow_dispatch:
@@ -53,6 +54,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          # BENCH_PUSH_TOKEN: fine-grained PAT of the repo admin (Contents: read & write on
+          # this repo only). Pushing as the admin lets a refresh bypass "Protect main", which
+          # personal-account repos can't grant to the GitHub Actions app. Unset → bot token.
+          token: ${{ secrets.BENCH_PUSH_TOKEN || github.token }}
 
       - name: Record host and toolchain info
         shell: bash
@@ -129,13 +135,13 @@ jobs:
           git commit -m "chore(bench): refresh i9-14900K baseline, SVG chart, and README" \
             -m "From workflow run ${{ github.run_id }} on theliomira (Intel Core i9-14900K)."
           git pull --rebase origin main  # main may have moved during the ~5-minute run
-          # Pushing to main needs GitHub Actions on the "Protect main" ruleset bypass list.
-          # Without it, keep the results on a branch for a manual merge instead of failing.
+          # Pushing to main needs BENCH_PUSH_TOKEN (see checkout). Without it the bot token
+          # can't bypass "Protect main", so keep the results on a branch instead of failing.
           if git push origin HEAD:main; then
             echo "Pushed refreshed assets to main."
           else
             git push origin "HEAD:${BRANCH}"
-            echo "::warning::main is protected; pushed ${BRANCH} instead. Merge it, or add GitHub Actions to the ruleset bypass list."
+            echo "::warning::main is protected; pushed ${BRANCH} instead. Merge it, or set the BENCH_PUSH_TOKEN secret."
           fi
 
       - name: Upload benchmark report and SVG artifacts
