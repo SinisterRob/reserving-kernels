@@ -67,11 +67,17 @@ jobs:
         shell: bash
         env:
           BENCH_FILTER: ${{ inputs.filter || '' }}
+          # Longer than the ~1-minute local config in benches/common: 750 ms windows gave
+          # ±13–18% confidence intervals on the noisiest benches, too wide for a 15% gate.
+          # 1 s warm-up + 3 s measurement roughly halves them; the full suite takes ~4 minutes.
+          BENCH_WARM_UP_S: "1"
+          BENCH_MEASUREMENT_S: "3"
         run: |
+          args=(--noplot --warm-up-time "$BENCH_WARM_UP_S" --measurement-time "$BENCH_MEASUREMENT_S")
           if [ -n "$BENCH_FILTER" ]; then
-            cargo bench --bench kernels -- --noplot "$BENCH_FILTER"
+            cargo bench --bench kernels -- "${args[@]}" "$BENCH_FILTER"
           else
-            cargo bench --bench kernels -- --noplot
+            cargo bench --bench kernels -- "${args[@]}"
           fi
 
       - name: Compare against i9-14900K baseline and render SVG
