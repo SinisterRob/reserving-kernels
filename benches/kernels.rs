@@ -177,37 +177,29 @@ fn bench_mle_and_glm(c: &mut Criterion) {
     let view = genins.view();
     group.throughput(Throughput::Elements(observed_cells(10))); // every bench here uses GenIns
 
-    let clark_opts = ClarkOptions::loglogistic();
-    group.bench_function("clark_loglogistic_genins", |b| {
-        b.iter(|| {
-            stochastic::clark_mle::fit_clark_ldf(black_box(&view), black_box(&clark_opts))
-                .expect("clark")
+    // Same kernel, different model family: only the options differ.
+    for (name, opts) in [
+        ("clark_loglogistic_genins", ClarkOptions::loglogistic()),
+        ("clark_weibull_genins", ClarkOptions::weibull()),
+    ] {
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                stochastic::clark_mle::fit_clark_ldf(black_box(&view), black_box(&opts))
+                    .expect(name)
+            });
         });
-    });
+    }
 
-    let clark_w = ClarkOptions::weibull();
-    group.bench_function("clark_weibull_genins", |b| {
-        b.iter(|| {
-            stochastic::clark_mle::fit_clark_ldf(black_box(&view), black_box(&clark_w))
-                .expect("clark weibull")
+    for (name, opts) in [
+        ("glm_odp_genins", GlmOptions::odp()),
+        ("glm_gamma_genins", GlmOptions::gamma()),
+    ] {
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                stochastic::glm_reserving::fit_glm(black_box(&view), black_box(&opts)).expect(name)
+            });
         });
-    });
-
-    let odp_opts = GlmOptions::odp();
-    group.bench_function("glm_odp_genins", |b| {
-        b.iter(|| {
-            stochastic::glm_reserving::fit_glm(black_box(&view), black_box(&odp_opts))
-                .expect("glm odp")
-        });
-    });
-
-    let gamma_opts = GlmOptions::gamma();
-    group.bench_function("glm_gamma_genins", |b| {
-        b.iter(|| {
-            stochastic::glm_reserving::fit_glm(black_box(&view), black_box(&gamma_opts))
-                .expect("glm gamma")
-        });
-    });
+    }
 
     group.bench_function("odp_fit_genins", |b| {
         b.iter(|| {
@@ -500,13 +492,14 @@ fn bench_single_line(c: &mut Criterion) {
 
     let genins_prior = vec![5_000_000.0; 10]; // flat prior ultimate per origin
     let genins_prior_se = vec![500_000.0; 10]; // 10% prior standard error
+    let mack_bf_opts = MackBfOptions::default(); // built outside the timed loop like the others
     group.bench_function("mack_bf_genins_10x10", |b| {
         b.iter(|| {
             stochastic::mack_bf::analyze_from_triangle(
                 black_box(&genins_view),
                 black_box(&genins_prior),
                 black_box(&genins_prior_se),
-                MackBfOptions::default(),
+                mack_bf_opts,
             )
             .expect("mack bf")
         });
