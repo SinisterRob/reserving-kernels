@@ -8,17 +8,18 @@ use crate::types::TriangleView;
 
 /// Policy controlling whether cumulative rows must be monotonically non-decreasing.
 ///
-/// Strict monotonicity (`Strict`) is appropriate for pure gross paid triangles
-/// without salvage/subrogation recoveries. Incurred triangles and reinsurance
-/// triangles (including Mack's 1993 RAA benchmark) legitimately exhibit downward
-/// case-reserve revisions and require [`MonotonicityPolicy::AllowNegativeIncrements`].
+/// Defaults to [`MonotonicityPolicy::AllowNegativeIncrements`] because incurred
+/// and reinsurance triangles (including Mack's 1993 RAA benchmark) legitimately
+/// exhibit downward case-reserve revisions and salvage/subrogation recoveries.
+/// Use [`MonotonicityPolicy::Strict`] when validating pure gross paid triangles
+/// that must never decrease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum MonotonicityPolicy {
     /// Reject any observed cumulative cell strictly lower than its predecessor.
-    #[default]
     Strict,
     /// Permit downward cumulative movements (case-reserve releases, recoveries)
     /// while still enforcing finite non-negative cumulative balances.
+    #[default]
     AllowNegativeIncrements,
 }
 
@@ -210,16 +211,6 @@ pub(crate) fn validate_latest_and_dev(
 }
 
 /// Validate rectangular/ragged cumulative triangle inputs keyed by per-origin
-/// observed counts under strict monotonicity (and strict `tail >= 1.0`).
-pub(crate) fn validate_observed_count_inputs(
-    t: &TriangleView<'_>,
-    observed_counts: &[usize],
-    tail: f64,
-) -> Result<(), ReservingError> {
-    validate_observed_count_inputs_with_policy(t, observed_counts, tail, MonotonicityPolicy::Strict)
-}
-
-/// Validate rectangular/ragged cumulative triangle inputs keyed by per-origin
 /// observed counts under an explicit [`MonotonicityPolicy`].
 ///
 /// Always enforces: flat shape, `observed_counts.len() == n_origins`,
@@ -364,7 +355,12 @@ mod tests {
         };
         let counts = [3, 2, 1];
         assert!(matches!(
-            validate_observed_count_inputs(&t, &counts, 1.0),
+            validate_observed_count_inputs_with_policy(
+                &t,
+                &counts,
+                1.0,
+                MonotonicityPolicy::Strict,
+            ),
             Err(ReservingError::NonMonotoneCumulative {
                 origin: 0,
                 dev: 1,

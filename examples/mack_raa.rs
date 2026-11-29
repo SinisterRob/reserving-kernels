@@ -37,7 +37,7 @@ fn main() -> Result<(), ReservingError> {
     // `mack()` defaults to `AllowNegativeIncrements` because incurred triangles
     // (including RAA origin 1982, dev 6 -> 7: 15,599 -> 15,496) can exhibit
     // minor negative development.
-    let mack = raa.mack(1.0)?;
+    let mack = raa.mack()?;
     let latest = latest_diagonal(&view);
 
     println!("Mack (1993) Chain-Ladder Worked Example — RAA (1991) 10x10 ($000s)");

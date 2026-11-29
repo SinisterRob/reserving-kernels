@@ -11,14 +11,16 @@ pub use crate::capital::capital_allocation::{
 };
 pub use crate::capital::dependence::{
     CopulaSampleResult, CorrelationRepair, CorrelationType, GumbelHac, GumbelHacCluster,
-    HighamOptions, ImanConoverResult, NearestCorrelationResult, apply_copula_reordering,
-    clayton_copula_sample, clayton_lower_tail_dependence, clayton_theta_from_tau,
-    gumbel_copula_sample, gumbel_theta_from_tau, gumbel_upper_tail_dependence, iman_conover,
-    nearest_correlation_matrix, repair_correlation_matrix, student_t_cdf, student_t_copula_sample,
+    HighamOptions, ImanConover, ImanConoverResult, NearestCorrelationResult, SynchronizedBootstrap,
+    SynchronizedBootstrapResult, apply_copula_reordering, clayton_copula_sample,
+    clayton_lower_tail_dependence, clayton_theta_from_tau, gumbel_copula_sample,
+    gumbel_theta_from_tau, gumbel_upper_tail_dependence, iman_conover, nearest_correlation_matrix,
+    repair_correlation_matrix, student_t_cdf, student_t_copula_sample,
     student_t_copula_sample_with_repair, student_t_tail_dependence,
 };
 pub use crate::capital::reserve_distribution::{
-    crps_empirical, interval_score, pit_empirical, rvar, tvar_coherent, var_least,
+    ReserveDistribution, crps_empirical, interval_score, pit_empirical, rvar, tvar_coherent,
+    var_least,
 };
 pub use crate::datasets::{
     BerquistShermanDataset, FriedlandAutoDataset, MultiLineAutoDataset, PaidIncurredDataset,
@@ -49,12 +51,16 @@ pub use crate::deterministic::lae::{
     alae_ratio_triangle, clark_alae_mle, expected_calendar_emergence, ulae_johnson_count_based,
     ulae_kittel, ulae_mango_allen, ulae_paid_to_paid,
 };
-pub use crate::deterministic::ldf::{DevelopmentFactorEngine, DevelopmentFactors};
+pub use crate::deterministic::ldf::{
+    DevelopmentFactorEngine, DevelopmentFactors, LdfSelectionMethod,
+};
+pub use crate::deterministic::munich_chain_ladder::MunichChainLadder;
 pub use crate::deterministic::murphy::{MurphyLinkFit, MurphyOptions, MurphyResult};
 pub use crate::deterministic::schnieper::SchnieperResult;
 pub use crate::deterministic::separation::{
     InflationProjection, SeparationMethod, SeparationResult,
 };
+pub use crate::deterministic::tail::{Tail, TailCurveKind, TailFit};
 pub use crate::diagnostics::triangle_diagnostics::TriangleDiagnostics;
 pub use crate::error::ReservingError;
 pub use crate::excess::excess_development::{
@@ -62,6 +68,12 @@ pub use crate::excess::excess_development::{
 };
 pub use crate::excess::excess_layers::LayerSpec;
 pub use crate::excess::severity::SeverityDistribution;
+pub use crate::preprocessing::aggregate::PortfolioSummary;
+pub use crate::preprocessing::apriori::APriori;
+pub use crate::preprocessing::reserve_rollforward::{ReserveRollForward, RollForwardReport};
+pub use crate::preprocessing::selection::{
+    CandidateSelector, backtest::BacktestScore, scoring::SelectorScore,
+};
 pub use crate::stochastic::bayesian_reserving::{
     BayesianOdpOptions, BayesianOdpResult, BivariateCclResult, MeyersModel, MeyersOptions,
     MeyersPriorFamily, MeyersPriors, MeyersResult, bayesian_odp_laplace, meyers_bivariate_ccl,
@@ -114,5 +126,9 @@ pub use crate::subannual::{
     subannual_product_parity,
 };
 pub use crate::triangle;
-pub use crate::types::{Triangle, TriangleView};
+pub use crate::triangle_ops::{
+    BacktestBuilder, BacktestReport, BrosiusBuilder, DiagnosticsSummary, MackBuilder,
+    MerzWuthrichBuilder, MunichChainLadderBuilder, OdpBootstrapBuilder, TriangleDiagnosticsFacade,
+};
+pub use crate::types::{ReserveResult, Triangle, TriangleView};
 pub use crate::validate::MonotonicityPolicy;

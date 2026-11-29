@@ -1490,7 +1490,10 @@ fn pure_reserving_extension_kernels_benchmarks() {
     assert!(q95 > q50);
 
     // 9. Pinto & Gogol (1987) / Siewert (1996) Excess Loss Development conservation identity.
-    let gu_cdfs = genins.ldfs(1.0).unwrap().cdfs;
+    let gu_cdfs = genins
+        .ldfs(reserving_kernels::deterministic::ldf::LdfSelectionMethod::VolumeWeighted)
+        .unwrap()
+        .cdfs;
     let dists: Vec<SeverityDistribution> = (0..10)
         .map(|j| SeverityDistribution::Lognormal {
             mu: 9.5 + 0.08 * f64::from(j),

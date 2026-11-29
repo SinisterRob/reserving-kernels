@@ -320,21 +320,18 @@ fn mack_checked_rejects_non_cumulative_triangle_under_strict_policy() {
 fn mack_and_mw_accept_raa_by_default_and_reject_2x2() {
     let raa = reserving_kernels::datasets::raa();
     let m = raa
-        .mack(1.0)
+        .mack()
         .expect("RAA should succeed with default Mack policy");
     assert!(m.total_standard_error > 0.0);
     let cdr = raa
         .merz_wuthrich()
         .expect("RAA should succeed with default MW policy");
     assert!(cdr.total_cdr_standard_error > 0.0);
-    assert!(
-        raa.merz_wuthrich_with_policy(reserving_kernels::validate::MonotonicityPolicy::Strict)
-            .is_err()
-    );
+    assert!(raa.merz_wuthrich_with().strict().run().is_err());
 
     let tiny = Triangle::try_from_upper_rows(&[&[100.0, 150.0], &[120.0]]).expect("2x2");
     assert!(matches!(
-        tiny.mack(1.0),
+        tiny.mack(),
         Err(ReservingError::InvalidParameter(_))
     ));
     let unchecked = mack::analyze_unchecked(&tiny.view(), 1.0);
@@ -426,14 +423,17 @@ fn ergonomic_triangle_constructors_and_fluent_methods() {
     assert!(from_upper.to_string().contains("205.00"));
     assert!(from_upper.to_string().contains('-'));
 
-    let cl = from_upper.chain_ladder(1.0).expect("cl");
-    let m = from_upper.mack(1.0).expect("mack");
+    let cl = from_upper.chain_ladder().expect("cl");
+    let m = from_upper.mack().expect("mack");
     let cdr = from_upper.merz_wuthrich().expect("mw");
     assert!(close(cl.total_reserve, m.total_reserve, 1e-9));
     assert!(cdr.total_cdr_standard_error <= m.total_standard_error + 1e-9);
 
     let prem = [400.0, 450.0, 500.0, 550.0];
-    let cc = from_upper.cape_cod(&prem, 1.0).expect("cape cod");
+    let factors = from_upper
+        .ldfs(reserving_kernels::deterministic::ldf::LdfSelectionMethod::VolumeWeighted)
+        .expect("ldfs");
+    let cc = from_upper.cape_cod(&factors, &prem).expect("cape cod");
     assert!(cc.bf_projection.total_reserve > 0.0);
 
     // Owned Vec<Vec<f64>> rows, origin_row, Display, fluent options, and compound shorthand.
@@ -558,7 +558,7 @@ fn regression_mack_zero_cell_and_mack_bf_unbiased_process_variance() {
     let zero_tri = Triangle::try_from_upper_rows(&[&[0.0, 50.0, 100.0], &[100.0, 150.0], &[120.0]])
         .expect("tri");
     assert!(matches!(
-        zero_tri.mack(1.0),
+        zero_tri.mack(),
         Err(ReservingError::DivideByZero(_))
     ));
 

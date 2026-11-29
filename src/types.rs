@@ -9,7 +9,42 @@
 use std::fmt;
 
 use crate::error::ReservingError;
-use crate::validate::validate_triangle;
+use crate::validate::{MonotonicityPolicy, validate_monotone_cumulative, validate_triangle};
+
+/// Common interface for reserving method outputs.
+///
+/// Implemented by core deterministic and stochastic projection types so
+/// downstream exhibits, comparison tables, roll-forwards, and portfolio
+/// summaries can consume any method uniformly.
+pub trait ReserveResult {
+    /// Projected ultimate loss by origin.
+    fn ultimates(&self) -> &[f64];
+    /// Unpaid reserve by origin (`ultimate - latest`).
+    fn reserves(&self) -> &[f64];
+    /// Total projected ultimate across origins.
+    fn total_ultimate(&self) -> f64;
+    /// Total unpaid reserve across origins.
+    fn total_reserve(&self) -> f64;
+}
+
+fn infer_observed_counts(n_origins: usize, n_devs: usize, data: &[f64]) -> Vec<usize> {
+    if n_devs == 0 {
+        return vec![0; n_origins];
+    }
+    (0..n_origins)
+        .map(|i| {
+            let start = i * n_devs;
+            let end = (start + n_devs).min(data.len());
+            if start >= end {
+                return 0;
+            }
+            data[start..end]
+                .iter()
+                .take_while(|v| v.is_finite())
+                .count()
+        })
+        .collect()
+}
 
 /// Deserialize a `Vec<f64>` where JSON `null` values map back to `f64::NAN`,
 /// enabling lossless `serde_json` round-trips for triangles containing `NaN`
@@ -42,19 +77,23 @@ impl TryFrom<RawTriangle> for Triangle {
 /// An `n_origins × n_devs` cumulative loss triangle in row-major layout.
 ///
 /// `data[i * n_devs + j]` is the cumulative loss for origin `i` at
-/// development age `j`. Unobserved cells are `NaN`. The kernels assume the
-/// triangle is *square* (`n_origins == n_devs`) and that cell `(i, j)` is
-/// observed for `i + j ≤ n - 1`.
+/// development age `j`. Unobserved cells are `NaN`. Supports both standard
+/// upper-triangular square geometry (`i + j ≤ n - 1`) and ragged/rectangular
+/// row widths via [`Self::observed_counts`].
 ///
 /// Equality (`PartialEq`) treats two `NaN` cells at the same position as equal
 /// so `tri == tri.clone()` holds for triangles with unobserved cells.
-/// Deserialization maps JSON `null` to `NaN` and validates via [`Self::try_new`].
+/// Deserialization maps JSON `null` to `NaN` and validates via [`Self::from_flat`].
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "RawTriangle")]
 pub struct Triangle {
     n_origins: usize,
     n_devs: usize,
     data: Vec<f64>,
+    #[serde(skip)]
+    observed_counts: Vec<usize>,
+    #[serde(skip)]
+    monotonicity: MonotonicityPolicy,
 }
 
 impl PartialEq for Triangle {
@@ -77,18 +116,25 @@ impl Triangle {
     #[must_use]
     pub(crate) fn new(n_origins: usize, n_devs: usize, data: Vec<f64>) -> Self {
         debug_assert_eq!(data.len(), n_origins * n_devs);
+        let observed_counts = if n_origins == n_devs {
+            (0..n_origins).map(|i| n_origins - i).collect()
+        } else {
+            infer_observed_counts(n_origins, n_devs, &data)
+        };
         Self {
             n_origins,
             n_devs,
             data,
+            observed_counts,
+            monotonicity: MonotonicityPolicy::default(),
         }
     }
 
     /// Construct and validate a square cumulative triangle.
     ///
     /// This enforces the same shape, finiteness, and non-negative observed-cell
-    /// contract used by the checked reserving engines. Row monotonicity is
-    /// still method-specific and is validated by those engines.
+    /// contract used by the checked reserving engines. For ragged or rectangular
+    /// triangles, use [`Self::from_flat`] or [`Self::from_rows`].
     pub fn try_new(
         n_origins: usize,
         n_devs: usize,
@@ -100,13 +146,195 @@ impl Triangle {
         if n_origins.checked_mul(n_devs) != Some(data.len()) {
             return Err(ReservingError::ShapeMismatch);
         }
+        let observed_counts = (0..n_origins)
+            .map(|i| n_origins.saturating_sub(i))
+            .collect();
         let triangle = Self {
             n_origins,
             n_devs,
             data,
+            observed_counts,
+            monotonicity: MonotonicityPolicy::default(),
         };
         validate_triangle(&triangle.view())?;
         Ok(triangle)
+    }
+
+    /// Construct a validated cumulative triangle from per-origin rows.
+    ///
+    /// Supports both standard upper-triangular square triangles and
+    /// ragged/rectangular triangles. Shorter rows are padded with `NaN`.
+    /// Each row must contain at least one cell, and all cells must be finite
+    /// and non-negative.
+    pub fn from_rows<R: AsRef<[f64]>>(rows: &[R]) -> Result<Self, ReservingError> {
+        if rows.is_empty() {
+            return Err(ReservingError::ShapeMismatch);
+        }
+        let n_origins = rows.len();
+        let mut n_devs = 0usize;
+        let mut observed_counts = Vec::with_capacity(n_origins);
+        for row in rows {
+            let slice = row.as_ref();
+            if slice.is_empty() {
+                return Err(ReservingError::ShapeMismatch);
+            }
+            n_devs = n_devs.max(slice.len());
+            observed_counts.push(slice.len());
+        }
+        let total = n_origins
+            .checked_mul(n_devs)
+            .ok_or(ReservingError::ShapeMismatch)?;
+        let mut data = vec![f64::NAN; total];
+        for (i, row) in rows.iter().enumerate() {
+            for (j, &value) in row.as_ref().iter().enumerate() {
+                if !value.is_finite() {
+                    return Err(ReservingError::NotFinite);
+                }
+                if value < 0.0 {
+                    return Err(ReservingError::Negative);
+                }
+                data[i * n_devs + j] = value;
+            }
+        }
+        Ok(Self {
+            n_origins,
+            n_devs,
+            data,
+            observed_counts,
+            monotonicity: MonotonicityPolicy::default(),
+        })
+    }
+
+    /// Construct a validated cumulative triangle from per-origin incremental rows.
+    ///
+    /// Supports both square and ragged/rectangular triangles. Incremental cells
+    /// may be negative (e.g., salvage/subrogation or case-reserve releases),
+    /// provided every cell is finite and each cumulative balance is non-negative.
+    pub fn from_incremental_rows<R: AsRef<[f64]>>(rows: &[R]) -> Result<Self, ReservingError> {
+        if rows.is_empty() {
+            return Err(ReservingError::ShapeMismatch);
+        }
+        let n_origins = rows.len();
+        let mut n_devs = 0usize;
+        let mut observed_counts = Vec::with_capacity(n_origins);
+        for row in rows {
+            let slice = row.as_ref();
+            if slice.is_empty() {
+                return Err(ReservingError::ShapeMismatch);
+            }
+            n_devs = n_devs.max(slice.len());
+            observed_counts.push(slice.len());
+        }
+        let total = n_origins
+            .checked_mul(n_devs)
+            .ok_or(ReservingError::ShapeMismatch)?;
+        let mut data = vec![f64::NAN; total];
+        for (i, row) in rows.iter().enumerate() {
+            let mut acc = 0.0_f64;
+            for (j, &inc) in row.as_ref().iter().enumerate() {
+                if !inc.is_finite() {
+                    return Err(ReservingError::NotFinite);
+                }
+                acc += inc;
+                if !acc.is_finite() {
+                    return Err(ReservingError::NotFinite);
+                }
+                if acc < 0.0 {
+                    return Err(ReservingError::Negative);
+                }
+                data[i * n_devs + j] = acc;
+            }
+        }
+        Ok(Self {
+            n_origins,
+            n_devs,
+            data,
+            observed_counts,
+            monotonicity: MonotonicityPolicy::default(),
+        })
+    }
+
+    /// Construct a validated cumulative triangle from a flat row-major buffer.
+    ///
+    /// Supports both square and ragged/rectangular triangles. Each row must
+    /// begin with one or more finite, non-negative observed cells; once `NaN`
+    /// appears in a row, all remaining cells in that row must also be `NaN`.
+    pub fn from_flat(
+        n_origins: usize,
+        n_devs: usize,
+        data: Vec<f64>,
+    ) -> Result<Self, ReservingError> {
+        if n_origins == 0 || n_devs == 0 || n_origins.checked_mul(n_devs) != Some(data.len()) {
+            return Err(ReservingError::ShapeMismatch);
+        }
+        let mut observed_counts = Vec::with_capacity(n_origins);
+        for i in 0..n_origins {
+            let row = &data[i * n_devs..(i + 1) * n_devs];
+            let mut count = 0usize;
+            let mut seen_nan = false;
+            for &value in row {
+                if value.is_nan() {
+                    seen_nan = true;
+                } else if !value.is_finite() || seen_nan {
+                    return Err(ReservingError::NotFinite);
+                } else {
+                    if value < 0.0 {
+                        return Err(ReservingError::Negative);
+                    }
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                return Err(ReservingError::ShapeMismatch);
+            }
+            observed_counts.push(count);
+        }
+        Ok(Self {
+            n_origins,
+            n_devs,
+            data,
+            observed_counts,
+            monotonicity: MonotonicityPolicy::default(),
+        })
+    }
+
+    /// Set the [`MonotonicityPolicy`] associated with this triangle.
+    #[inline]
+    #[must_use]
+    pub fn with_monotonicity(mut self, policy: MonotonicityPolicy) -> Self {
+        self.monotonicity = policy;
+        self
+    }
+
+    /// Return the [`MonotonicityPolicy`] associated with this triangle.
+    #[inline]
+    pub fn monotonicity(&self) -> MonotonicityPolicy {
+        self.monotonicity
+    }
+
+    /// Number of observed development periods for each origin row.
+    #[inline]
+    pub fn observed_counts(&self) -> &[usize] {
+        &self.observed_counts
+    }
+
+    /// `true` iff this triangle deviates from standard square upper-triangular
+    /// geometry (`n_origins == n_devs` and `observed_counts[i] == n - i`).
+    #[inline]
+    pub fn is_ragged(&self) -> bool {
+        if self.n_origins != self.n_devs {
+            return true;
+        }
+        let n = self.n_origins;
+        self.observed_counts
+            .iter()
+            .enumerate()
+            .any(|(i, &count)| count != n - i)
+    }
+
+    /// Validate that observed cumulative rows are monotonically non-decreasing.
+    pub fn validate_monotonicity(&self) -> Result<(), ReservingError> {
+        validate_monotone_cumulative(&self.view())
     }
 
     /// Construct and validate a square cumulative triangle directly from

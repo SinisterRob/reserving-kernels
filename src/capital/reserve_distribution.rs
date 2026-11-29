@@ -21,6 +21,93 @@
 use crate::error::ReservingError;
 use crate::validate::validate_finite_slice;
 
+/// Borrowed view over an empirical reserve-distribution sample vector with
+/// direct coherent risk-measure and proper-scoring methods (CAS Monograph No. 15).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReserveDistribution<'a> {
+    samples: &'a [f64],
+}
+
+impl<'a> ReserveDistribution<'a> {
+    /// Wrap a slice of simulated reserve samples.
+    #[inline]
+    pub const fn new(samples: &'a [f64]) -> Self {
+        Self { samples }
+    }
+
+    /// Underlying sample slice.
+    #[inline]
+    pub const fn samples(&self) -> &'a [f64] {
+        self.samples
+    }
+
+    /// Sample arithmetic mean.
+    #[inline]
+    pub fn mean(&self) -> Result<f64, ReservingError> {
+        mean(self.samples)
+    }
+
+    /// Unbiased sample variance.
+    #[inline]
+    pub fn variance(&self) -> Result<f64, ReservingError> {
+        variance(self.samples)
+    }
+
+    /// Unbiased sample standard deviation.
+    #[inline]
+    pub fn std_dev(&self) -> Result<f64, ReservingError> {
+        std_dev(self.samples)
+    }
+
+    /// Empirical quantile at probability `p in [0, 1]`.
+    #[inline]
+    pub fn quantile(&self, p: f64) -> Result<f64, ReservingError> {
+        quantile(self.samples, p)
+    }
+
+    /// Least-quantile Value at Risk at level `p in [0, 1]` (CAS Monograph 15, Alg. 3.4.2).
+    #[inline]
+    pub fn var(&self, p: f64) -> Result<f64, ReservingError> {
+        var_least(self.samples, p)
+    }
+
+    /// Exact subadditive coherent Tail Value at Risk at level `p in [0, 1]` (CAS Monograph 15, Alg. 3.4.3).
+    #[inline]
+    pub fn tvar(&self, p: f64) -> Result<f64, ReservingError> {
+        tvar_coherent(self.samples, p)
+    }
+
+    /// Range Value at Risk over `[p_low, p_high]` (CAS Monograph 15).
+    #[inline]
+    pub fn rvar(&self, p_low: f64, p_high: f64) -> Result<f64, ReservingError> {
+        rvar(self.samples, p_low, p_high)
+    }
+
+    /// Empirical exceedance probability `P(X > threshold)`.
+    #[inline]
+    pub fn prob_exceeding(&self, threshold: f64) -> Result<f64, ReservingError> {
+        probability_exceeding(self.samples, threshold)
+    }
+
+    /// Exact empirical Continuous Ranked Probability Score against realized `actual`.
+    #[inline]
+    pub fn crps(&self, actual: f64) -> Result<f64, ReservingError> {
+        crps_empirical(self.samples, actual)
+    }
+
+    /// Empirical Probability Integral Transform `F_n(actual)`.
+    #[inline]
+    pub fn pit(&self, actual: f64) -> Result<f64, ReservingError> {
+        pit_empirical(self.samples, actual)
+    }
+
+    /// Full summary of moments, quantiles, and coherent risk measures.
+    #[inline]
+    pub fn summary(&self) -> Result<ReserveDistributionSummary, ReservingError> {
+        summarize(self.samples)
+    }
+}
+
 /// Summary statistics for a reserve sample distribution.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ReserveDistributionSummary {

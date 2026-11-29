@@ -1,7 +1,18 @@
 //! Reserve roll-forward kernels.
 
+use crate::deterministic::chain_ladder::latest_observed_by_origin_observed_counts;
 use crate::error::ReservingError;
+use crate::types::{ReserveResult, Triangle};
 use crate::validate::validate_nonnegative_finite_vector;
+
+/// Paired per-origin and aggregate reserve roll-forward report between two valuations.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RollForwardReport {
+    /// Origin-by-origin reserve movement decomposition.
+    pub by_origin: Vec<ReserveRollForward>,
+    /// Portfolio-level aggregate reserve movement.
+    pub total: ReserveRollForward,
+}
 
 /// Basic reserve movement decomposition.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,6 +36,48 @@ pub struct ReserveRollForward {
     pub new_reserve: f64,
     /// Change in reserve, `new_reserve - old_reserve`.
     pub change_in_reserve: f64,
+}
+
+impl ReserveRollForward {
+    /// Decompose reserve movement between a `prior` and `current` valuation
+    /// using their respective [`Triangle`] latest diagonals and [`ReserveResult`] ultimates.
+    pub fn between(
+        prior_triangle: &Triangle,
+        prior: &impl ReserveResult,
+        current_triangle: &Triangle,
+        current: &impl ReserveResult,
+    ) -> Result<RollForwardReport, ReservingError> {
+        let mut old_latest = vec![0.0; prior_triangle.n_origins()];
+        let mut old_dev = vec![0usize; prior_triangle.n_origins()];
+        latest_observed_by_origin_observed_counts(
+            prior_triangle.data(),
+            prior_triangle.n_origins(),
+            prior_triangle.n_devs(),
+            prior_triangle.observed_counts(),
+            &mut old_latest,
+            &mut old_dev,
+        )?;
+
+        let mut new_latest = vec![0.0; current_triangle.n_origins()];
+        let mut new_dev = vec![0usize; current_triangle.n_origins()];
+        latest_observed_by_origin_observed_counts(
+            current_triangle.data(),
+            current_triangle.n_origins(),
+            current_triangle.n_devs(),
+            current_triangle.observed_counts(),
+            &mut new_latest,
+            &mut new_dev,
+        )?;
+
+        let by_origin = rollforward_by_origin(
+            prior.ultimates(),
+            current.ultimates(),
+            &old_latest,
+            &new_latest,
+        )?;
+        let total = aggregate_rollforward(&by_origin)?;
+        Ok(RollForwardReport { by_origin, total })
+    }
 }
 
 fn validate_scalar(value: f64) -> Result<(), ReservingError> {

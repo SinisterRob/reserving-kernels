@@ -15,6 +15,7 @@ pub mod error;
 pub mod excess;
 pub mod prelude;
 pub mod preprocessing;
+pub mod raw;
 pub mod stochastic;
 pub mod subannual;
 pub mod types;
@@ -29,13 +30,27 @@ mod triangle_ops;
 #[doc(hidden)]
 pub mod wasm_exports;
 
+pub use capital::dependence::{
+    ImanConover, ImanConoverResult, SynchronizedBootstrap, SynchronizedBootstrapResult,
+};
+pub use capital::reserve_distribution::ReserveDistribution;
+pub use deterministic::tail::Tail;
 pub use error::{ReservingError, Result};
-pub use types::{Triangle, TriangleView};
+pub use preprocessing::aggregate::PortfolioSummary;
+pub use preprocessing::apriori::APriori;
+pub use preprocessing::reserve_rollforward::{ReserveRollForward, RollForwardReport};
+pub use preprocessing::selection::CandidateSelector;
+pub use triangle_ops::{
+    BacktestBuilder, BacktestReport, BrosiusBuilder, DiagnosticsSummary, MackBuilder,
+    MerzWuthrichBuilder, MunichChainLadderBuilder, OdpBootstrapBuilder, TriangleDiagnosticsFacade,
+};
+pub use types::{ReserveResult, Triangle, TriangleView};
 
-/// Declarative constructor for a validated square cumulative [`Triangle`] from
-/// upper-triangle rows (coercing integer or float literals to `f64`).
+/// Declarative constructor for a validated cumulative [`Triangle`] from row
+/// literals (coercing integer or float literals to `f64`).
 ///
-/// Returns `Result<Triangle, ReservingError>`.
+/// Supports both standard square upper-triangular inputs and ragged/rectangular
+/// row widths. Returns `Result<Triangle, ReservingError>`.
 ///
 /// # Example
 /// ```rust
@@ -54,7 +69,7 @@ pub use types::{Triangle, TriangleView};
 #[macro_export]
 macro_rules! triangle {
     ( $( [ $( $val:expr ),+ $(,)? ] ),+ $(,)? ) => {{
-        $crate::types::Triangle::try_from_upper_rows(&[
+        $crate::types::Triangle::from_rows(&[
             $( &[ $( ($val) as f64 ),+ ] as &[f64] ),+
         ])
     }};

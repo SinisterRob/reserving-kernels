@@ -3,6 +3,74 @@
 use crate::error::ReservingError;
 use crate::validate::{validate_nonnegative_finite_slice, validate_nonnegative_finite_vector};
 
+/// Self-contained a priori expected-ultimate specification for BF and Benktander methods.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum APriori<'a> {
+    /// Expected ultimate loss supplied directly by origin.
+    Ultimates(&'a [f64]),
+    /// Earned premium by origin multiplied by a single scalar ELR.
+    ScalarElr {
+        /// Earned premium by origin.
+        premium: &'a [f64],
+        /// Constant expected loss ratio applied to every origin.
+        elr: f64,
+    },
+    /// Earned premium by origin multiplied by an origin-specific ELR vector.
+    ElrByOrigin {
+        /// Earned premium by origin.
+        premium: &'a [f64],
+        /// Expected loss ratio by origin.
+        elr: &'a [f64],
+    },
+    /// Exposure vector multiplied by a scalar pure premium.
+    PurePremium {
+        /// Exposure units by origin.
+        exposures: &'a [f64],
+        /// Scalar pure premium per exposure unit.
+        pure_premium: f64,
+    },
+    /// Exposure × frequency × severity by origin.
+    FrequencySeverity {
+        /// Exposure units by origin.
+        exposures: &'a [f64],
+        /// Expected claim frequency by origin.
+        frequency: &'a [f64],
+        /// Expected claim severity by origin.
+        severity: &'a [f64],
+    },
+}
+
+impl APriori<'_> {
+    /// Validate and resolve this a priori specification into an expected-ultimate vector of length `n_origins`.
+    pub fn resolve(self, n_origins: usize) -> Result<Vec<f64>, ReservingError> {
+        match self {
+            Self::Ultimates(ultimates) => {
+                validate_nonnegative_finite_vector(ultimates, n_origins)?;
+                Ok(ultimates.to_vec())
+            }
+            Self::ScalarElr { premium, elr } => {
+                validate_nonnegative_finite_vector(premium, n_origins)?;
+                validate_scalar_nonnegative(elr)?;
+                Ok(premium.iter().map(|&p| p * elr).collect())
+            }
+            Self::ElrByOrigin { premium, elr } => multiply_two(premium, elr, n_origins),
+            Self::PurePremium {
+                exposures,
+                pure_premium,
+            } => {
+                validate_nonnegative_finite_vector(exposures, n_origins)?;
+                validate_scalar_nonnegative(pure_premium)?;
+                Ok(exposures.iter().map(|&e| e * pure_premium).collect())
+            }
+            Self::FrequencySeverity {
+                exposures,
+                frequency,
+                severity,
+            } => multiply_three(exposures, frequency, severity, n_origins),
+        }
+    }
+}
+
 /// Provenance for a built a priori vector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AprioriSource {

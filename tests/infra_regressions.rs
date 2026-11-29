@@ -60,9 +60,9 @@ fn assert_triangle_invariants(tri: &Triangle, context: &str) {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         assert_eq!(tri.latest_diagonal().len(), n);
         assert_eq!(tri.to_incremental().data().len(), n * n);
-        let _ = tri.diagnostics();
-        let _ = tri.chain_ladder(1.0);
-        let _ = tri.mack(1.0);
+        let _ = tri.diagnostics().health();
+        let _ = tri.chain_ladder();
+        let _ = tri.mack();
     }));
     assert!(outcome.is_ok(), "{context}: accessor panicked");
 }

@@ -163,9 +163,18 @@ pub fn mack_reserve_cv(t: &TriangleView<'_>, tail: f64) -> Result<Vec<f64>, Rese
     Ok(mack::analyze(t, tail)?.cv)
 }
 
-/// Full Mack variance decomposition diagnostics.
+/// Full Mack variance decomposition diagnostics (strict monotonicity).
 pub fn diagnose(t: &TriangleView<'_>, tail: f64) -> Result<MackDiagnostics, ReservingError> {
-    let result = mack::analyze(t, tail)?;
+    diagnose_with_policy(t, tail, crate::validate::MonotonicityPolicy::Strict)
+}
+
+/// Full Mack variance decomposition diagnostics under an explicit [`crate::validate::MonotonicityPolicy`].
+pub fn diagnose_with_policy(
+    t: &TriangleView<'_>,
+    tail: f64,
+    policy: crate::validate::MonotonicityPolicy,
+) -> Result<MackDiagnostics, ReservingError> {
+    let result = mack::analyze_with_policy(t, tail, policy)?;
     let origin_variance = decompose_origin_variance(t, &result);
     let total_process_variance = origin_variance.iter().map(|row| row.process_variance).sum();
     let total_parameter_variance = origin_variance

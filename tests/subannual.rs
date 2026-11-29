@@ -100,7 +100,7 @@ fn calendar_diagonal_index_pinpoints_shock_on_quarterly_asymmetric_grid() {
 #[test]
 fn all_seven_interpolators_preserve_knots_and_parity_detects_breakage_on_friedland_auto() {
     let auto = friedland_us_industry_auto();
-    let factors = auto.paid.ldfs(1.0).unwrap();
+    let factors = auto.paid.ldfs(LdfSelectionMethod::VolumeWeighted).unwrap();
     let n = factors.cdfs.len();
     let annual_ages: Vec<f64> = (1..=n).map(|y| (y * 12) as f64).collect();
     let quarterly_ages: Vec<f64> = (4..=(n * 4)).map(|q| (q * 3) as f64).collect();
@@ -268,7 +268,7 @@ fn asymmetric_chain_ladder_matches_square_chain_ladder_on_genins() {
     let n = tri.n();
     let grid = asymmetric_age_grid(n, n, 12.0, 12.0, 12.0, None).unwrap();
 
-    let sq = tri.chain_ladder(1.0).unwrap();
+    let sq = tri.chain_ladder().unwrap();
     let asym = asymmetric_chain_ladder(
         tri.data(),
         &grid,

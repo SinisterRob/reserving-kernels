@@ -77,12 +77,43 @@ pub struct DevelopmentFactors {
 }
 
 impl DevelopmentFactors {
+    /// Construct validated [`DevelopmentFactors`] directly from caller-selected LDFs
+    /// with no tail (`tail = 1.0`). Chain [`.with_tail(...)`](Self::with_tail) to
+    /// apply a fixed or fitted tail factor.
+    pub fn from_ldfs(ldfs: Vec<f64>) -> Result<Self, ReservingError> {
+        if ldfs.is_empty() {
+            return Err(ReservingError::ShapeMismatch);
+        }
+        crate::validate::validate_positive_finite_slice(&ldfs, "LDF")?;
+        let cdfs = cdf_from_ldf(&ldfs, 1.0);
+        Ok(Self {
+            ldfs,
+            cdfs,
+            tail: 1.0,
+        })
+    }
+
     /// Percent mature/reported at each development age, `1 / cdf[j]`.
     pub fn maturity_percentages(&self) -> Vec<f64> {
         self.cdfs
             .iter()
             .map(|&cdf| if cdf > 0.0 { 1.0 / cdf } else { f64::NAN })
             .collect()
+    }
+
+    /// Apply a fixed or parametric [`crate::deterministic::tail::Tail`] and recompute CDFs.
+    ///
+    /// Supports `Tail::None`, `Tail::Fixed(f64)` (or a bare `f64`), `Tail::Bondy`,
+    /// `Tail::GeneralizedBondy`, `Tail::Exponential`, `Tail::InversePower`, and
+    /// `Tail::Weibull`.
+    pub fn with_tail(
+        mut self,
+        tail: impl Into<crate::deterministic::tail::Tail>,
+    ) -> Result<Self, ReservingError> {
+        let resolved_tail = tail.into().resolve(&self.ldfs)?;
+        self.tail = resolved_tail;
+        self.cdfs = cdf_from_ldf(&self.ldfs, resolved_tail);
+        Ok(self)
     }
 }
 

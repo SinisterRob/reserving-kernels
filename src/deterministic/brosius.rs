@@ -36,8 +36,8 @@
 use crate::error::ReservingError;
 use crate::types::TriangleView;
 use crate::validate::{
-    MonotonicityPolicy, validate_finite_slice, validate_monotone_cumulative,
-    validate_observed_count_inputs, validate_tail, validate_triangle,
+    MonotonicityPolicy, validate_finite_slice, validate_monotone_cumulative, validate_tail,
+    validate_triangle,
 };
 
 /// Fallback rule applied to a single development link.
@@ -320,7 +320,18 @@ pub fn project_observed_counts(
     observed_counts: &[usize],
     tail: f64,
 ) -> Result<Brosius, ReservingError> {
-    validate_observed_count_inputs(t, observed_counts, tail)?;
+    project_observed_counts_with_policy(t, observed_counts, tail, MonotonicityPolicy::Strict)
+}
+
+/// Fit Brosius parameters per link and project ultimates from observed row widths
+/// under an explicit [`MonotonicityPolicy`].
+pub fn project_observed_counts_with_policy(
+    t: &TriangleView<'_>,
+    observed_counts: &[usize],
+    tail: f64,
+    policy: MonotonicityPolicy,
+) -> Result<Brosius, ReservingError> {
+    crate::validate::validate_observed_count_inputs_with_policy(t, observed_counts, tail, policy)?;
     let projection = fit_and_project(
         t,
         t.n_devs,

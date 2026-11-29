@@ -19,7 +19,64 @@
 
 use crate::error::ReservingError;
 use crate::stochastic::mack::MackTailSpec;
-use crate::validate::validate_positive_finite_slice;
+use crate::validate::{validate_positive_finite_slice, validate_tail};
+
+/// Tail-factor specification for extending development factors to ultimate.
+///
+/// Pass to [`crate::deterministic::ldf::DevelopmentFactors::with_tail`] to apply
+/// a fixed factor or fit a parametric tail curve directly to the selected LDFs.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Tail {
+    /// No tail beyond the last observed development period (`1.0`).
+    #[default]
+    None,
+    /// Fixed multiplicative tail factor (`>= 1.0`).
+    Fixed(f64),
+    /// Classic Bondy (1966) tail: repeats the final observed LDF.
+    Bondy,
+    /// Generalized Bondy geometric decay in log-LDF space (`fit_start = 0`, 100 periods).
+    GeneralizedBondy,
+    /// Exponential decay `f_t = 1 + exp(a + b · t)` (`fit_start = 0`, 100 periods).
+    Exponential,
+    /// Sherman (1984) inverse power curve `f_t = 1 + a · t^(-b)` (`fit_start = 0`, 100 periods).
+    InversePower,
+    /// Weibull tail curve (`fit_start = 0`, 100 periods).
+    Weibull,
+}
+
+impl From<f64> for Tail {
+    #[inline]
+    fn from(tail_factor: f64) -> Self {
+        Self::Fixed(tail_factor)
+    }
+}
+
+impl Tail {
+    /// Default number of extrapolated development periods for parametric tail curves.
+    pub const DEFAULT_EXTRAP_PERIODS: usize = 100;
+
+    /// Resolve this tail specification into a validated multiplicative tail factor (`>= 1.0`).
+    pub fn resolve(self, ldfs: &[f64]) -> Result<f64, ReservingError> {
+        match self {
+            Self::None => Ok(1.0),
+            Self::Fixed(tail) => {
+                validate_tail(tail)?;
+                Ok(tail)
+            }
+            Self::Bondy => Ok(bondy(ldfs)?.tail_factor),
+            Self::GeneralizedBondy => {
+                Ok(generalized_bondy(ldfs, 0, Self::DEFAULT_EXTRAP_PERIODS)?.tail_factor)
+            }
+            Self::Exponential => {
+                Ok(fit_exponential_decay(ldfs, 0, Self::DEFAULT_EXTRAP_PERIODS)?.tail_factor)
+            }
+            Self::InversePower => {
+                Ok(fit_inverse_power(ldfs, 0, Self::DEFAULT_EXTRAP_PERIODS)?.tail_factor)
+            }
+            Self::Weibull => Ok(fit_weibull(ldfs, 0, Self::DEFAULT_EXTRAP_PERIODS)?.tail_factor),
+        }
+    }
+}
 
 /// Tail curve family fitted to empirical development factors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -361,6 +361,27 @@ pub struct OdpBootstrapResult {
     pub residual_pool_mean_before_centering: f64,
 }
 
+impl OdpBootstrapResult {
+    /// Borrow the simulated aggregate reserve samples as a [`crate::capital::reserve_distribution::ReserveDistribution`].
+    #[inline]
+    pub fn total_distribution(
+        &self,
+    ) -> crate::capital::reserve_distribution::ReserveDistribution<'_> {
+        crate::capital::reserve_distribution::ReserveDistribution::new(&self.simulated_totals)
+    }
+
+    /// Borrow the simulated reserve samples for a single origin period, if in bounds.
+    #[inline]
+    pub fn origin_distribution(
+        &self,
+        origin: usize,
+    ) -> Option<crate::capital::reserve_distribution::ReserveDistribution<'_>> {
+        self.simulated_by_origin
+            .get(origin)
+            .map(|samples| crate::capital::reserve_distribution::ReserveDistribution::new(samples))
+    }
+}
+
 // ===========================================================================
 // 256-Strip Ziggurat Tables for Standard Normal N(0, 1)
 // (Marsaglia & Tsang 2000; Doornik 2005; exact equal-area strips to ~2e-15)

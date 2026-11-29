@@ -554,9 +554,9 @@ fn serde_deserialization_fuzz_never_panics_on_malformed_json() {
     ];
     for raw in payloads {
         if let Ok(tri) = serde_json::from_str::<Triangle>(raw) {
-            let _ = tri.chain_ladder(1.0);
-            let _ = tri.mack(1.0);
-            let _ = tri.diagnostics();
+            let _ = tri.chain_ladder();
+            let _ = tri.mack();
+            let _ = tri.diagnostics().health();
         }
         if let Ok(grid) =
             serde_json::from_str::<reserving_kernels::subannual::AsymmetricAgeGrid>(raw)

@@ -22,14 +22,18 @@ use crate::capital::correlation::{
     PreparedCorrelation, correlation_matrix, prepare_latent_correlation, rank_match_reorder,
     validate_and_convert_correlation_matrix,
 };
-use crate::capital::reserve_distribution::{ReserveDistributionSummary, summarize_with_scratch};
+use crate::capital::reserve_distribution::{
+    ReserveDistribution, ReserveDistributionSummary, summarize_with_scratch,
+};
 use crate::error::ReservingError;
 use crate::linalg::solve_upper_transpose_into;
 use crate::stochastic::bootstrap_odp::{
-    DeterministicRng, OdpBootstrapOptions, OdpBootstrapScratch, OdpFit, ResidualAdjustment,
-    build_adjusted_residual_pool, cholesky_lower, fit_odp, run_odp_iteration_with_scratch,
+    DeterministicRng, OdpBootstrapOptions, OdpBootstrapScratch, OdpFit, ProcessDistribution,
+    ResidualAdjustment, build_adjusted_residual_pool, cholesky_lower, fit_odp,
+    run_odp_iteration_with_scratch,
 };
-use crate::types::TriangleView;
+use crate::types::{Triangle, TriangleView};
+use crate::validate::MonotonicityPolicy;
 
 pub use crate::capital::copulas::{
     CopulaSampleResult, GumbelHac, GumbelHacCluster, apply_copula_reordering,
@@ -67,6 +71,39 @@ pub struct ImanConoverResult {
     pub repair_frobenius_distance: Option<f64>,
 }
 
+impl ImanConoverResult {
+    /// Borrow reordered scenario samples for variable `index` as a [`ReserveDistribution`].
+    #[inline]
+    pub fn line_distribution(&self, index: usize) -> Option<ReserveDistribution<'_>> {
+        self.reordered_columns
+            .get(index)
+            .map(|col| ReserveDistribution::new(col))
+    }
+
+    /// Compute the row-wise portfolio aggregate across all correlated variables (`Σ_k col[k][row]`).
+    pub fn aggregate_totals(&self) -> Vec<f64> {
+        let mut totals = vec![0.0; self.n_scenarios];
+        for col in &self.reordered_columns {
+            for (dst, &val) in totals.iter_mut().zip(col.iter()) {
+                *dst += val;
+            }
+        }
+        totals
+    }
+
+    /// Achieved empirical Spearman rank correlation between variables `i` and `j`.
+    #[inline]
+    pub fn achieved_spearman_at(&self, i: usize, j: usize) -> f64 {
+        self.achieved_spearman[i * self.n_variables + j]
+    }
+
+    /// Achieved empirical Pearson correlation between variables `i` and `j`.
+    #[inline]
+    pub fn achieved_pearson_at(&self, i: usize, j: usize) -> f64 {
+        self.achieved_pearson[i * self.n_variables + j]
+    }
+}
+
 /// Output of [`synchronized_odp_bootstrap`] across `K` aligned lines of business.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SynchronizedBootstrapResult {
@@ -89,6 +126,246 @@ pub struct SynchronizedBootstrapResult {
     pub achieved_pearson: Vec<f64>,
     /// Count of rejected joint iterations (any line failing refit rejects the joint draw).
     pub failed_iterations: usize,
+}
+
+impl SynchronizedBootstrapResult {
+    /// Borrow the correlated portfolio aggregate reserve distribution.
+    #[inline]
+    pub fn aggregate_distribution(&self) -> ReserveDistribution<'_> {
+        ReserveDistribution::new(&self.aggregate_totals)
+    }
+
+    /// Borrow the standalone simulated reserve distribution for line `index`.
+    #[inline]
+    pub fn line_distribution(&self, index: usize) -> Option<ReserveDistribution<'_>> {
+        self.line_totals
+            .get(index)
+            .map(|col| ReserveDistribution::new(col))
+    }
+
+    /// Coherent TVaR diversification benefit at level `p in [0, 1]`:
+    /// `Σ_k TVaR_p(line_k) - TVaR_p(aggregate)` (`>= 0` by TVaR subadditivity).
+    pub fn tvar_diversification_benefit(&self, p: f64) -> Result<f64, ReservingError> {
+        let mut standalone_sum = 0.0;
+        for line in &self.line_totals {
+            standalone_sum += ReserveDistribution::new(line).tvar(p)?;
+        }
+        let aggregate_tvar = self.aggregate_distribution().tvar(p)?;
+        Ok(standalone_sum - aggregate_tvar)
+    }
+
+    /// Achieved empirical Spearman rank correlation between lines `i` and `j`.
+    #[inline]
+    pub fn achieved_spearman_at(&self, i: usize, j: usize) -> f64 {
+        let k = self.line_totals.len();
+        self.achieved_spearman[i * k + j]
+    }
+
+    /// Achieved empirical Pearson correlation between lines `i` and `j`.
+    #[inline]
+    pub fn achieved_pearson_at(&self, i: usize, j: usize) -> f64 {
+        let k = self.line_totals.len();
+        self.achieved_pearson[i * k + j]
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum TargetCorrelation<'a> {
+    None,
+    Matrix(&'a [f64]),
+    Equicorrelated(f64),
+}
+
+/// Ergonomic builder for Mildenhall (2006) / Iman–Conover (1982) whole-scenario rank reordering.
+#[derive(Debug, Clone, Copy)]
+pub struct ImanConover<'a> {
+    columns: &'a [&'a [f64]],
+    target: TargetCorrelation<'a>,
+    corr_type: CorrelationType,
+    seed: u64,
+}
+
+impl<'a> ImanConover<'a> {
+    /// Start configuring an Iman–Conover rank reordering over `columns` (`K >= 2`).
+    #[inline]
+    pub const fn new(columns: &'a [&'a [f64]]) -> Self {
+        Self {
+            columns,
+            target: TargetCorrelation::None,
+            corr_type: CorrelationType::LatentGaussian,
+            seed: 42,
+        }
+    }
+
+    /// Set an explicit row-major `K × K` target correlation matrix.
+    #[inline]
+    pub const fn correlation_matrix(mut self, matrix: &'a [f64]) -> Self {
+        self.target = TargetCorrelation::Matrix(matrix);
+        self
+    }
+
+    /// Set an equicorrelated `K × K` target matrix (`1.0` on diagonal, `rho` off-diagonal).
+    #[inline]
+    pub const fn equicorrelated(mut self, rho: f64) -> Self {
+        self.target = TargetCorrelation::Equicorrelated(rho);
+        self
+    }
+
+    /// Set how target correlations are interpreted (`LatentGaussian` | `SpearmanTarget` | `KendallTarget`).
+    #[inline]
+    pub const fn correlation_type(mut self, corr_type: CorrelationType) -> Self {
+        self.corr_type = corr_type;
+        self
+    }
+
+    /// Set the deterministic PRNG seed for tie-breaking / van der Waerden shuffling.
+    #[inline]
+    pub const fn seed(mut self, seed: u64) -> Self {
+        self.seed = seed;
+        self
+    }
+
+    /// Execute the Iman–Conover rank reordering.
+    pub fn run(self) -> Result<ImanConoverResult, ReservingError> {
+        let k = self.columns.len();
+        match self.target {
+            TargetCorrelation::None => Err(ReservingError::InvalidParameter(
+                "ImanConover requires .correlation_matrix(...) or .equicorrelated(...)",
+            )),
+            TargetCorrelation::Matrix(matrix) => {
+                iman_conover(self.columns, matrix, self.corr_type, self.seed)
+            }
+            TargetCorrelation::Equicorrelated(rho) => {
+                let mut matrix = vec![rho; k * k];
+                for i in 0..k {
+                    matrix[i * k + i] = 1.0;
+                }
+                iman_conover(self.columns, &matrix, self.corr_type, self.seed)
+            }
+        }
+    }
+}
+
+/// Ergonomic builder for Kirschner–Kerley–Isaacs (2002) synchronized multi-line ODP bootstrapping.
+#[derive(Debug, Clone, Copy)]
+pub struct SynchronizedBootstrap<'a> {
+    triangles: &'a [&'a Triangle],
+    tails: Option<&'a [f64]>,
+    options: OdpBootstrapOptions,
+}
+
+impl<'a> SynchronizedBootstrap<'a> {
+    /// Start configuring a synchronized multi-line ODP bootstrap across `triangles` (`K >= 2`).
+    ///
+    /// Defaults to `tail = 1.0` for every line, England & Verrall options (`1000`
+    /// iterations), and `MonotonicityPolicy::AllowNegativeIncrements`.
+    #[inline]
+    pub fn new(triangles: &'a [&'a Triangle]) -> Self {
+        let options = OdpBootstrapOptions {
+            monotonicity_policy: MonotonicityPolicy::default(),
+            ..OdpBootstrapOptions::default()
+        };
+        Self {
+            triangles,
+            tails: None,
+            options,
+        }
+    }
+
+    /// Set per-line tail factors (length must match `triangles.len()`; defaults to `1.0` per line).
+    #[inline]
+    pub const fn tails(mut self, tails: &'a [f64]) -> Self {
+        self.tails = Some(tails);
+        self
+    }
+
+    /// Use the England & Verrall (1999, 2002) preset (`DegreesOfFreedom`, `Gamma`, uncentered).
+    #[inline]
+    pub fn england_verrall(mut self) -> Self {
+        let policy = self.options.monotonicity_policy;
+        self.options =
+            OdpBootstrapOptions::england_verrall(self.options.iterations, self.options.seed);
+        self.options.monotonicity_policy = policy;
+        self
+    }
+
+    /// Use the Shapland (2016, CAS Monograph 4) preset (`HatMatrixLeverage`, `Gamma`, centered).
+    #[inline]
+    pub fn shapland(mut self) -> Self {
+        let policy = self.options.monotonicity_policy;
+        self.options = OdpBootstrapOptions::shapland(self.options.iterations, self.options.seed);
+        self.options.monotonicity_policy = policy;
+        self
+    }
+
+    /// Number of joint bootstrap simulation iterations.
+    #[inline]
+    pub fn iterations(mut self, iterations: usize) -> Self {
+        self.options.iterations = iterations;
+        self
+    }
+
+    /// Deterministic PRNG seed.
+    #[inline]
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.options.seed = seed;
+        self
+    }
+
+    /// Residual scaling convention (`DegreesOfFreedom` | `HatMatrixLeverage`).
+    #[inline]
+    pub fn residual_adjustment(mut self, adjustment: ResidualAdjustment) -> Self {
+        self.options.residual_adjustment = adjustment;
+        self
+    }
+
+    /// Process-variance distribution (`Gamma` | `ScaledOdp` | `None`).
+    #[inline]
+    pub fn process(mut self, distribution: ProcessDistribution) -> Self {
+        self.options.process_distribution = distribution;
+        self
+    }
+
+    /// Whether to center eligible adjusted residuals to zero mean before resampling.
+    #[inline]
+    pub fn center_residuals(mut self, center: bool) -> Self {
+        self.options.center_residuals = center;
+        self
+    }
+
+    /// Override the [`MonotonicityPolicy`] for all lines.
+    #[inline]
+    pub fn monotonicity(mut self, policy: MonotonicityPolicy) -> Self {
+        self.options.monotonicity_policy = policy;
+        self
+    }
+
+    /// Allow downward cumulative movements.
+    #[inline]
+    pub fn allow_negative_increments(mut self) -> Self {
+        self.options.monotonicity_policy = MonotonicityPolicy::AllowNegativeIncrements;
+        self
+    }
+
+    /// Enforce strict non-decreasing cumulative rows.
+    #[inline]
+    pub fn strict(mut self) -> Self {
+        self.options.monotonicity_policy = MonotonicityPolicy::Strict;
+        self
+    }
+
+    /// Execute the synchronized multi-line ODP bootstrap.
+    pub fn run(self) -> Result<SynchronizedBootstrapResult, ReservingError> {
+        let views: Vec<TriangleView<'_>> = self.triangles.iter().map(|t| t.view()).collect();
+        let default_tails;
+        let tails = if let Some(t) = self.tails {
+            t
+        } else {
+            default_tails = vec![1.0; views.len()];
+            &default_tails
+        };
+        synchronized_odp_bootstrap(&views, tails, self.options)
+    }
 }
 
 // ===========================================================================

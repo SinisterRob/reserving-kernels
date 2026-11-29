@@ -52,8 +52,14 @@ fn main() -> Result<(), ReservingError> {
         [150],
     ]?;
 
-    // Mack ultimate reserve & standard error
-    let mack = triangle.mack(1.0)?;
+    // Composable LDF selection + tail fitting
+    let factors = triangle
+        .ldfs(LdfSelectionMethod::LastNVolumeWeighted { last_n: 3 })? // VolumeWeighted | SimpleAverage | Median | ExHiLo | Geometric | LastN*
+        .with_tail(Tail::Fixed(1.02))?;                               // None | Fixed(f64) | Bondy | GeneralizedBondy | Exponential | InversePower | Weibull
+    let cl = triangle.chain_ladder_with(&factors)?;
+
+    // Mack ultimate reserve & standard error (zero-arg default or builder)
+    let mack = triangle.mack()?; // or triangle.mack_with().tail(1.02).strict().run()?
     println!(
         "Mack reserve: {:.2} (SE: {:.2}, CV: {:.1}%)",
         mack.total_reserve,
@@ -67,6 +73,7 @@ fn main() -> Result<(), ReservingError> {
     println!("1-yr CDR SE:  {:.2}", cdr.total_cdr_standard_error);
     // => 1-yr CDR SE:  3.38
     assert!(cdr.total_cdr_standard_error <= mack.total_standard_error);
+    assert!(cl.total_reserve().is_finite());
 
     Ok(())
 }
