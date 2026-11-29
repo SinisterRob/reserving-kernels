@@ -1,0 +1,31 @@
+# Manual line-by-line review tracking for reserving-kernels.
+# Used by scripts/review.py; the ledger itself is .review/ledger.tsv.
+#
+# Patterns are fnmatch globs against repo-relative paths. `*` also matches `/`,
+# so "src/*" covers every file under src/. A file is in scope when it matches
+# an include pattern and no exclude pattern.
+
+ledger = ".review/ledger.tsv"
+
+# Display timezone for review dates (storage is the calendar date in this zone).
+timezone = "America/Chicago"
+
+include = [
+    "src/*",
+    "tests/*",
+    "benches/*.rs",
+    "benches/common/*",
+    "examples/*",
+    "scripts/*",
+    "bindings/*",
+    "Cargo.toml",
+    "build.rs",
+]
+
+exclude = [
+    "*/__pycache__/*",
+    "*.pyc",
+    "*.json",       # benchmark baselines and fixtures are data, not code
+    "*.svg",
+    "*/target/*",
+]

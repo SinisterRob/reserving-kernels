@@ -77,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Benchmarks:** a `scaling` group (Mack, ODP fit and ODP bootstrap at n = 10, 20, 40, 80, reported per observed cell) and a `bayesian_selection` group (Meyers LCL and CCL on GenIns, Tweedie power selection over 5 powers).
+- **Review tracking:** `scripts/review.py` with `.review/config.toml` and `.review/ledger.tsv` records the git blob of each manually reviewed file. `status` lists files changed since review or never reviewed, with line counts; `mark` records reviewed files at HEAD; `diff` shows only the lines changed since the last review. Excluded from the crate package.
 - `tests/infra_regressions.rs` adds a seeded (seed `42069`) mutation fuzz over `Triangle` JSON. It covers truncation, byte flips, NaN/null/huge/negative values, shape and overflow mismatches, and structural damage, and checks that nothing panics and that every accepted triangle meets the invariants. The file also tests the `Triangle` construction invariants and the WASM status codes.
 - `wasm_exports::RK_STATUS_ERR` constant. `scripts/wasm-smoke.mjs` now covers the status convention.
 - Unit test asserting every bundled dataset passes `Triangle::try_new`.

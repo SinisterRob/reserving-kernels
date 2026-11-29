@@ -1,0 +1,3 @@
+# Manual review ledger, maintained by scripts/review.py. One row per reviewed file.
+# blob = git blob hash of the reviewed contents; commit = HEAD when marked.
+path	blob	reviewed_on	commit
