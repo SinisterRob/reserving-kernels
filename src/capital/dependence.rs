@@ -24,6 +24,7 @@ use crate::capital::correlation::{
 };
 use crate::capital::reserve_distribution::{ReserveDistributionSummary, summarize_with_scratch};
 use crate::error::ReservingError;
+use crate::linalg::solve_upper_transpose_into;
 use crate::stochastic::bootstrap_odp::{
     DeterministicRng, OdpBootstrapOptions, OdpBootstrapScratch, OdpFit, ResidualAdjustment,
     build_adjusted_residual_pool, cholesky_lower, fit_odp, run_odp_iteration_with_scratch,
@@ -142,21 +143,6 @@ pub(crate) fn inv_normal_cdf(p: f64) -> f64 {
         -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
             / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
     }
-}
-
-/// Solve `U * x = b` where `U` is upper-triangular (represented as `L^T` from
-/// lower-triangular `l` of size `dim × dim`).
-fn solve_upper_from_lower_transpose(l: &[f64], dim: usize, b: &[f64]) -> Vec<f64> {
-    let mut x = vec![0.0; dim];
-    for i in (0..dim).rev() {
-        let mut sum = b[i];
-        for j in (i + 1)..dim {
-            // U[i, j] = L[j, i].
-            sum -= l[j * dim + i] * x[j];
-        }
-        x[i] = sum / l[i * dim + i];
-    }
-    x
 }
 
 // ===========================================================================
@@ -280,7 +266,9 @@ pub fn iman_conover_with_repair(
             // C[row_i, col_j] = L_S[col_j, row_i].
             c_col[row_i] = l_s[col_j * k + row_i];
         }
-        a_cols.push(solve_upper_from_lower_transpose(&l_e, k, &c_col));
+        let mut a_col = vec![0.0; k];
+        solve_upper_transpose_into(&l_e, k, &c_col, &mut a_col);
+        a_cols.push(a_col);
     }
 
     // Form T = M * A and reorder each input column to match the rank order of T[:, col].

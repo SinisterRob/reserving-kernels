@@ -26,8 +26,8 @@
 use crate::deterministic::ldf::{cdfs_from_ldfs, volume_weighted_ldfs};
 use crate::error::ReservingError;
 use crate::linalg::{
-    cholesky_lower, invert_spd, jacobi_eigen_symmetric, quad_form, solve_lower_into,
-    solve_upper_transpose_into,
+    cholesky_lower, cholesky_solve, invert_spd, jacobi_eigen_symmetric, quad_form,
+    solve_lower_into, solve_upper_transpose_into,
 };
 use crate::stochastic::bootstrap_odp::DeterministicRng;
 use crate::types::TriangleView;
@@ -95,15 +95,6 @@ pub struct BayesianOdpResult {
     pub log_marginal_likelihood: f64,
     /// Whether Newton–Raphson converged within tolerance.
     pub converged: bool,
-}
-
-fn solve_spd_system(a: &[f64], b: &[f64], dim: usize) -> Result<Vec<f64>, ReservingError> {
-    let l = cholesky_lower(a, dim)?;
-    let mut y = vec![0.0; dim];
-    solve_lower_into(&l, dim, b, &mut y);
-    let mut x = vec![0.0; dim];
-    solve_upper_transpose_into(&l, dim, &y, &mut x);
-    Ok(x)
 }
 
 struct OdpMapFit {
@@ -181,7 +172,7 @@ fn fit_odp_map(
             break;
         }
 
-        let step = if let Ok(s) = solve_spd_system(&neg_hess, &grad, p) {
+        let step = if let Ok(s) = cholesky_solve(&neg_hess, p, &grad) {
             s
         } else {
             // Damping fallback for near-singular Hessian.
@@ -189,7 +180,7 @@ fn fit_odp_map(
             for k in 0..p {
                 damped[k * p + k] += 1e-6;
             }
-            solve_spd_system(&damped, &grad, p)?
+            cholesky_solve(&damped, p, &grad)?
         };
 
         let f0 = eval_log_post(&theta);
@@ -1800,13 +1791,7 @@ impl LinearBlock {
     fn sample_into(&self, rng: &mut DeterministicRng, out: &mut [f64]) {
         let dim = self.mean.len();
         let z: Vec<f64> = (0..dim).map(|_| rng.next_standard_normal()).collect();
-        for i in (0..dim).rev() {
-            let mut sum = z[i];
-            for j in (i + 1)..dim {
-                sum -= self.chol[j * dim + i] * out[j];
-            }
-            out[i] = sum / self.chol[i * dim + i];
-        }
+        solve_upper_transpose_into(&self.chol, dim, &z, out);
         for (o, m) in out.iter_mut().zip(&self.mean) {
             *o += m;
         }

@@ -86,6 +86,20 @@ pub(crate) fn solve_upper_transpose_into(l: &[f64], dim: usize, y: &[f64], x: &m
     }
 }
 
+/// Solve `A x = b` for symmetric positive-definite row-major `dim × dim` matrix `A`
+/// via its Cholesky factor (`L y = b`, then `L^T x = y`).
+pub(crate) fn cholesky_solve(a: &[f64], dim: usize, b: &[f64]) -> Result<Vec<f64>, ReservingError> {
+    let l = cholesky_lower(a, dim)?;
+    if b.len() != dim {
+        return Err(ReservingError::ShapeMismatch);
+    }
+    let mut y = vec![0.0; dim];
+    let mut x = vec![0.0; dim];
+    solve_lower_into(&l, dim, b, &mut y);
+    solve_upper_transpose_into(&l, dim, &y, &mut x);
+    Ok(x)
+}
+
 /// Invert a symmetric positive-definite `dim × dim` matrix `A` via Cholesky factorization.
 ///
 /// Computes lower-triangular `L^{-1}` directly (O(dim^3 / 6) flops) and forms
@@ -1039,13 +1053,14 @@ mod tests {
     }
 
     #[test]
-    fn cholesky_triangular_solves_match_hand_solution() {
+    fn cholesky_solve_matches_hand_solution() {
         // [4 2; 2 3] x = [2; 1] -> x = [0.5, 0].
-        let l = cholesky_lower(&[4.0, 2.0, 2.0, 3.0], 2).expect("chol");
-        let (mut y, mut x) = ([0.0; 2], [0.0; 2]);
-        solve_lower_into(&l, 2, &[2.0, 1.0], &mut y);
-        solve_upper_transpose_into(&l, 2, &y, &mut x);
+        let x = cholesky_solve(&[4.0, 2.0, 2.0, 3.0], 2, &[2.0, 1.0]).expect("solve");
         assert!((x[0] - 0.5).abs() < 1e-15 && x[1].abs() < 1e-15, "{x:?}");
+        assert_eq!(
+            cholesky_solve(&[4.0, 2.0, 2.0, 3.0], 2, &[1.0]).unwrap_err(),
+            ReservingError::ShapeMismatch
+        );
     }
 
     #[test]

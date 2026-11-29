@@ -12,7 +12,9 @@
 //!   a Hoerl curve in midpoint operational time plus calendar-year inflation.
 
 use crate::error::ReservingError;
-use crate::linalg::{cholesky_lower, solve_general, solve_lower_into};
+use crate::linalg::{
+    cholesky_lower, cholesky_solve, solve_general, solve_lower_into, solve_upper_transpose_into,
+};
 use crate::types::TriangleView;
 use crate::validate::validate_triangle;
 
@@ -395,21 +397,7 @@ pub struct WrightOperationalTimeResult {
 }
 
 fn solve_symmetric_system(a: &[f64], b: &[f64], dim: usize) -> Result<Vec<f64>, ReservingError> {
-    if let Ok(l) = cholesky_lower(a, dim) {
-        let mut y = vec![0.0; dim];
-        solve_lower_into(&l, dim, b, &mut y);
-        let mut x = vec![0.0; dim];
-        for i in (0..dim).rev() {
-            let mut sum = y[i];
-            for j in (i + 1)..dim {
-                sum -= l[j * dim + i] * x[j];
-            }
-            x[i] = sum / l[i * dim + i];
-        }
-        Ok(x)
-    } else {
-        solve_general(a, dim, b)
-    }
+    cholesky_solve(a, dim, b).or_else(|_| solve_general(a, dim, b))
 }
 
 /// Wright's (1990) operational-time Gamma GLM reserving kernel.
@@ -504,25 +492,13 @@ pub fn wright_operational_time_reserve(
     }
 
     // Factor constant X^T W X once before IRLS iterations.
-    let chol = crate::linalg::cholesky_lower(&xtwx, p).ok();
+    let chol = cholesky_lower(&xtwx, p).ok();
     let solve_with_xtwx = |rhs_vec: &[f64]| -> Result<Vec<f64>, ReservingError> {
         if let Some(ref l) = chol {
             let mut y = vec![0.0; p];
-            for i in 0..p {
-                let mut sum = rhs_vec[i];
-                for j in 0..i {
-                    sum -= l[i * p + j] * y[j];
-                }
-                y[i] = sum / l[i * p + i];
-            }
             let mut x = vec![0.0; p];
-            for i in (0..p).rev() {
-                let mut sum = y[i];
-                for j in (i + 1)..p {
-                    sum -= l[j * p + i] * x[j];
-                }
-                x[i] = sum / l[i * p + i];
-            }
+            solve_lower_into(l, p, rhs_vec, &mut y);
+            solve_upper_transpose_into(l, p, &y, &mut x);
             Ok(x)
         } else {
             solve_symmetric_system(&xtwx, rhs_vec, p)
