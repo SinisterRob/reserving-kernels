@@ -784,4 +784,32 @@ impl SeverityDistribution {
         let layer = self.layer_expected_loss(attachment, limit)?;
         Ok((layer / mean).clamp(0.0, 1.0))
     }
+
+    /// Shorthand for [`Self::limited_expected_value`] (`E[X ∧ limit]`).
+    #[inline]
+    pub fn lev(&self, limit: f64) -> Result<f64, ReservingError> {
+        self.limited_expected_value(limit)
+    }
+
+    /// Shorthand for [`Self::layer_expected_loss_spec`] (`E[min(max(X - a, 0), L)]`).
+    #[inline]
+    pub fn layer(
+        &self,
+        spec: crate::excess::excess_layers::LayerSpec,
+    ) -> Result<f64, ReservingError> {
+        self.layer_expected_loss_spec(spec)
+    }
+
+    /// Increased Limit Factor `ILF(limit, basic_limit) = E[X ∧ limit] / E[X ∧ basic_limit]`.
+    pub fn ilf(&self, limit: f64, basic_limit: f64) -> Result<f64, ReservingError> {
+        if !basic_limit.is_finite() || basic_limit <= 0.0 {
+            return Err(ReservingError::InvalidParameter("basic_limit must be > 0"));
+        }
+        let num = self.limited_expected_value(limit)?;
+        let den = self.limited_expected_value(basic_limit)?;
+        if den <= 0.0 || !den.is_finite() {
+            return Err(ReservingError::DivideByZero("basic limit LEV"));
+        }
+        Ok(num / den)
+    }
 }

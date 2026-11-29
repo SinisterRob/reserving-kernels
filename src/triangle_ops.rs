@@ -9,18 +9,23 @@ use crate::deterministic::bf::{
 };
 use crate::deterministic::brosius::{self, Brosius};
 use crate::deterministic::cape_cod::{CapeCodEngine, CapeCodProjection};
+use crate::deterministic::case_outstanding::CaseOutstandingProjection;
 use crate::deterministic::chain_ladder::{
     ChainLadderEngine, ChainLadderProjection, latest_observed_by_origin_observed_counts,
     project_ultimates, reserves,
 };
+use crate::deterministic::credibility_cl::CredibilityClResult;
 use crate::deterministic::generalized_cape_cod::{
     GeneralizedCapeCodEngine, GeneralizedCapeCodProjection,
 };
+use crate::deterministic::incremental_additive::IncrementalAdditiveProjection;
 use crate::deterministic::ldf::{
     DevelopmentFactorEngine, DevelopmentFactors, LdfSelectionMethod, cdf_from_ldf,
     volume_weighted_ldfs_observed_counts,
 };
 use crate::deterministic::munich_chain_ladder::{self, MunichChainLadder};
+use crate::deterministic::murphy::{self, MurphyOptions, MurphyResult};
+use crate::deterministic::separation::SeparationResult;
 use crate::deterministic::tail::Tail;
 use crate::diagnostics::{
     actual_expected::{self, CellResidual},
@@ -34,8 +39,10 @@ use crate::diagnostics::{
     triangle_diagnostics::{self, TriangleDiagnostics},
 };
 use crate::error::ReservingError;
+use crate::excess::excess_layers::LayerSpec;
 use crate::preprocessing::apriori::APriori;
 use crate::preprocessing::exhibit::{ExhibitBundle, build_exhibit_bundle};
+use crate::preprocessing::large_loss;
 use crate::preprocessing::ragged::{
     ex_hi_lo_observed_counts, simple_average_observed_counts,
     volume_weighted_last_n_observed_counts,
@@ -45,16 +52,25 @@ use crate::preprocessing::selection::{
     backtest::{BacktestScore, fit_predict_score, holdout_last_k_diagonals},
     scoring::{SelectorScore, score_selector_family},
 };
+use crate::preprocessing::trend;
 use crate::preprocessing::triangle::{cumulative_to_incremental, latest_diagonal};
 use crate::stochastic::bootstrap_odp::{
-    OdpBootstrapOptions, OdpBootstrapResult, OdpFit, ProcessDistribution, ResidualAdjustment,
-    bootstrap_odp, fit_odp,
+    OdpBootstrapOptions, OdpBootstrapResult, OdpCdrBootstrapResult, OdpFit, ProcessDistribution,
+    ResidualAdjustment, bootstrap_odp, bootstrap_odp_cdr, fit_odp,
 };
 use crate::stochastic::clark_mle::{self, ClarkMleResult, ClarkOptions};
 use crate::stochastic::glm_reserving::{self, GlmOptions, GlmReservingResult};
+use crate::stochastic::hertig::{self, HertigOptions, HertigResult};
+use crate::stochastic::kalman_reserving::{self, KalmanReservingOptions, KalmanReservingResult};
 use crate::stochastic::mack::{self, Mack, MackTailSpec};
+use crate::stochastic::mack_bf::MackBfResult;
 use crate::stochastic::merz_wuthrich::{self, MerzWuthrichResult};
+use crate::stochastic::paid_incurred_chain::PaidIncurredChainResult;
 use crate::stochastic::ptf_regression::{self, PtfOptions, PtfResult};
+use crate::stochastic::reserve_runoff::{self, OneYearRunoffResult};
+use crate::subannual::{
+    AsymmetricChainLadderProjection, InterimBfProjection, InterimCapeCodProjection,
+};
 use crate::types::{ReserveResult, Triangle, TriangleView};
 use crate::validate::{
     MonotonicityPolicy, validate_development_factor_slices_with_policy,
@@ -180,6 +196,329 @@ impl ReserveResult for Mack {
     }
 }
 
+impl ReserveResult for GeneralizedCapeCodProjection {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.bf_projection.ultimates
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.bf_projection.reserves
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.bf_projection.total_ultimate
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.bf_projection.total_reserve
+    }
+}
+
+impl ReserveResult for IncrementalAdditiveProjection {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimate
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.reserve
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.ultimate.iter().sum()
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_reserve
+    }
+}
+
+impl ReserveResult for CaseOutstandingProjection {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimate
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.reserve
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.ultimate.iter().sum()
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_reserve
+    }
+}
+
+impl ReserveResult for CredibilityClResult {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimate
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.reserve
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.ultimate.iter().sum()
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_reserve
+    }
+}
+
+impl ReserveResult for MurphyResult {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimate
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.reserve
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.ultimate.iter().sum()
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_reserve
+    }
+}
+
+impl ReserveResult for SeparationResult {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimate
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.reserve
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.ultimate.iter().sum()
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_reserve
+    }
+}
+
+impl ReserveResult for MerzWuthrichResult {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimate
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.reserve
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.ultimate.iter().sum()
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_reserve
+    }
+}
+
+impl ReserveResult for ClarkMleResult {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimates
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.reserves
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.ultimates.iter().sum()
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_reserve
+    }
+}
+
+impl ReserveResult for GlmReservingResult {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimates
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.reserves
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.ultimates.iter().sum()
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_reserve
+    }
+}
+
+impl ReserveResult for PtfResult {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimates
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.reserves
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.ultimates.iter().sum()
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_reserve
+    }
+}
+
+impl ReserveResult for HertigResult {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimate
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.reserve
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.ultimate.iter().sum()
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_reserve
+    }
+}
+
+impl ReserveResult for KalmanReservingResult {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimate
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.reserve
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.ultimate.iter().sum()
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_reserve
+    }
+}
+
+impl ReserveResult for MackBfResult {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimates
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.reserves
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.ultimates.iter().sum()
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_reserve
+    }
+}
+
+impl ReserveResult for PaidIncurredChainResult {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimates
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.reserves
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.total_ultimate
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_reserve
+    }
+}
+
+impl ReserveResult for AsymmetricChainLadderProjection {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimates
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.ibnr
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.total_ultimate
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_ibnr
+    }
+}
+
+impl ReserveResult for InterimBfProjection {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimates
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.ibnr
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.total_ultimate
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_ibnr
+    }
+}
+
+impl ReserveResult for InterimCapeCodProjection {
+    #[inline]
+    fn ultimates(&self) -> &[f64] {
+        &self.ultimates
+    }
+    #[inline]
+    fn reserves(&self) -> &[f64] {
+        &self.ibnr
+    }
+    #[inline]
+    fn total_ultimate(&self) -> f64 {
+        self.total_ultimate
+    }
+    #[inline]
+    fn total_reserve(&self) -> f64 {
+        self.total_ibnr
+    }
+}
+
 // ===========================================================================
 // Helpers for ragged median LDF selection
 // ===========================================================================
@@ -244,6 +583,37 @@ impl Triangle {
     pub fn to_incremental(&self) -> Self {
         let n = self.n();
         Self::new(n, n, cumulative_to_incremental(&self.view()))
+    }
+
+    /// Cap each observed cell at `cap` (cellwise per-claim semantics; see [`large_loss`]).
+    pub fn cap(&self, cap: f64) -> Result<Self, ReservingError> {
+        Ok(large_loss::cap_triangle(&self.view(), cap)?.with_monotonicity(self.monotonicity()))
+    }
+
+    /// Keep only the portion of each observed cell above `attachment` (cellwise per-claim semantics).
+    pub fn excess(&self, attachment: f64) -> Result<Self, ReservingError> {
+        Ok(large_loss::excess_triangle(&self.view(), attachment)?
+            .with_monotonicity(self.monotonicity()))
+    }
+
+    /// Keep only the layer portion defined by `spec` (`min(max(x - attachment, 0), limit)`).
+    pub fn layer(&self, spec: LayerSpec) -> Result<Self, ReservingError> {
+        Ok(
+            large_loss::layer_triangle(&self.view(), spec.attachment, spec.limit)?
+                .with_monotonicity(self.monotonicity()),
+        )
+    }
+
+    /// Detrend each origin row by dividing through `origin_factors`.
+    pub fn detrend(&self, origin_factors: &[f64]) -> Result<Self, ReservingError> {
+        Ok(trend::detrend_triangle(&self.view(), origin_factors)?
+            .with_monotonicity(self.monotonicity()))
+    }
+
+    /// Retrend each origin row by multiplying through `origin_factors`.
+    pub fn retrend(&self, origin_factors: &[f64]) -> Result<Self, ReservingError> {
+        Ok(trend::retrend_triangle(&self.view(), origin_factors)?
+            .with_monotonicity(self.monotonicity()))
     }
 
     /// Select age-to-age development factors (LDFs) and CDFs with `tail = 1.0`.
@@ -768,6 +1138,39 @@ impl Triangle {
         ptf_regression::fit_ptf(&self.view(), options)
     }
 
+    /// Run Murphy (1994) least-squares regression reserving with default options.
+    pub fn murphy(&self) -> Result<MurphyResult, ReservingError> {
+        murphy::analyze(&self.view(), MurphyOptions::default())
+    }
+
+    /// Run Murphy (1994) least-squares regression reserving with explicit [`MurphyOptions`].
+    pub fn murphy_with(&self, options: MurphyOptions) -> Result<MurphyResult, ReservingError> {
+        murphy::analyze(&self.view(), options)
+    }
+
+    /// Run Hertig (1985) lognormal chain-ladder reserving with default options.
+    pub fn hertig(&self) -> Result<HertigResult, ReservingError> {
+        hertig::analyze(&self.view(), HertigOptions::default())
+    }
+
+    /// Run Hertig (1985) lognormal chain-ladder reserving with explicit [`HertigOptions`].
+    pub fn hertig_with(&self, options: HertigOptions) -> Result<HertigResult, ReservingError> {
+        hertig::analyze(&self.view(), options)
+    }
+
+    /// Run De Jong & Zehnwirth (1983) Kalman state-space reserving with default options.
+    pub fn kalman(&self) -> Result<KalmanReservingResult, ReservingError> {
+        kalman_reserving::analyze(&self.view(), KalmanReservingOptions::default())
+    }
+
+    /// Run De Jong & Zehnwirth (1983) Kalman state-space reserving with explicit [`KalmanReservingOptions`].
+    pub fn kalman_with(
+        &self,
+        options: KalmanReservingOptions,
+    ) -> Result<KalmanReservingResult, ReservingError> {
+        kalman_reserving::analyze(&self.view(), options)
+    }
+
     /// Access triangle-level diagnostics (health, Mack Appendix G/H tests,
     /// link-ratio LOO fragility, actual-vs-expected residuals, calendar effects,
     /// Cape Cod stability, and paid/incurred reconciliation).
@@ -1036,9 +1439,19 @@ impl OdpBootstrapBuilder<'_> {
         self
     }
 
-    /// Execute the ODP residual bootstrap simulation.
+    /// Execute the ODP residual bootstrap simulation (full ultimate run-off).
     pub fn run(self) -> Result<OdpBootstrapResult, ReservingError> {
         bootstrap_odp(&self.triangle.view(), self.tail, self.options)
+    }
+
+    /// Execute the 1-year Solvency II Claims Development Result (CDR) re-reserving ODP bootstrap.
+    pub fn run_cdr(self) -> Result<OdpCdrBootstrapResult, ReservingError> {
+        bootstrap_odp_cdr(&self.triangle.view(), self.tail, self.options)
+    }
+
+    /// Execute the 1-year ODP re-reserving runoff simulation (`payments + closing reserve - opening reserve`).
+    pub fn run_one_year_runoff(self) -> Result<OneYearRunoffResult, ReservingError> {
+        reserve_runoff::odp_one_year_runoff(&self.triangle.view(), self.tail, self.options)
     }
 }
 

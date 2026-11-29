@@ -445,6 +445,44 @@ pub struct OneYearRunoffResult {
 }
 
 impl OneYearRunoffResult {
+    /// Borrow simulated aggregate one-year adverse development `L_{t+1}` as a [`crate::capital::reserve_distribution::ReserveDistribution`].
+    #[inline]
+    pub fn adverse_development_distribution(
+        &self,
+    ) -> crate::capital::reserve_distribution::ReserveDistribution<'_> {
+        crate::capital::reserve_distribution::ReserveDistribution::new(
+            &self.total_adverse_development,
+        )
+    }
+
+    /// Borrow simulated aggregate lifetime reserves `R_life`.
+    #[inline]
+    pub fn lifetime_reserve_distribution(
+        &self,
+    ) -> crate::capital::reserve_distribution::ReserveDistribution<'_> {
+        crate::capital::reserve_distribution::ReserveDistribution::new(
+            &self.lifetime_total_reserves,
+        )
+    }
+
+    /// Borrow simulated aggregate next-year payments `P_{t+1}`.
+    #[inline]
+    pub fn next_year_payments_distribution(
+        &self,
+    ) -> crate::capital::reserve_distribution::ReserveDistribution<'_> {
+        crate::capital::reserve_distribution::ReserveDistribution::new(
+            &self.next_year_total_payments,
+        )
+    }
+
+    /// Borrow simulated aggregate closing reserves `R_{t+1}`.
+    #[inline]
+    pub fn closing_reserve_distribution(
+        &self,
+    ) -> crate::capital::reserve_distribution::ReserveDistribution<'_> {
+        crate::capital::reserve_distribution::ReserveDistribution::new(&self.closing_total_reserves)
+    }
+
     /// Empirical Value at Risk `VaR_p(L_{t+1})` (least quantile, CAS Monograph 15
     /// Algorithm 3.4.2) of aggregate one-year adverse development.
     pub fn var_adverse_development(&self, p: f64) -> Result<f64, ReservingError> {

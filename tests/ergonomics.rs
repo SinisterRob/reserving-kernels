@@ -148,3 +148,90 @@ fn stochastic_diagnostics_backtest_rollforward_and_dependence() {
     let raw_ldfs = reserving_kernels::raw::ldf::volume_weighted(&tri.view());
     assert_eq!(raw_ldfs.len(), 3);
 }
+
+#[test]
+fn excess_severity_preprocessing_and_extended_stochastic_ergonomics() {
+    // LayerSpec reinsurance notation + SeverityDistribution shorthands
+    let layer = LayerSpec::xs(1_000_000.0, 500_000.0).expect("xs layer");
+    assert_eq!(layer.attachment, 500_000.0);
+    assert_eq!(layer.limit, 1_000_000.0);
+    let gu = LayerSpec::ground_up(250_000.0).expect("ground_up");
+    assert_eq!(gu.attachment, 0.0);
+
+    let sev = SeverityDistribution::Lognormal {
+        mu: 10.0,
+        sigma: 1.2,
+    };
+    let lev_250k = sev.lev(250_000.0).expect("lev");
+    let ilf_1m = sev.ilf(1_000_000.0, 250_000.0).expect("ilf");
+    let layer_ev = sev.layer(layer).expect("layer");
+    assert!(lev_250k > 0.0);
+    assert!(ilf_1m >= 1.0);
+    assert!(layer_ev > 0.0);
+
+    // Triangle preprocessing transforms: cap, excess, layer, detrend, retrend
+    let tri = sample_square();
+    let capped = tri.cap(180.0).expect("cap");
+    let excess = tri.excess(180.0).expect("excess");
+    assert!((capped.get(0, 3) + excess.get(0, 3) - tri.get(0, 3)).abs() < 1e-12);
+    let layered = tri
+        .layer(LayerSpec::xs(50.0, 100.0).expect("layer"))
+        .expect("tri layer");
+    assert!((layered.get(0, 3) - 50.0).abs() < 1e-12);
+
+    let factors = [1.0, 1.05, 1.1025, 1.157625];
+    let roundtrip = tri
+        .detrend(&factors)
+        .expect("detrend")
+        .retrend(&factors)
+        .expect("retrend");
+    assert!((roundtrip.get(2, 1) - tri.get(2, 1)).abs() < 1e-10);
+
+    // Extended stochastic methods + ODP CDR & 1-yr runoff via unified OdpBootstrapBuilder
+    let murphy = tri.murphy().expect("murphy");
+    let hertig = tri.hertig().expect("hertig");
+    let kalman = tri.kalman().expect("kalman");
+    let mw = tri.merz_wuthrich().expect("mw");
+
+    let boot_cdr = tri
+        .bootstrap_odp()
+        .shapland()
+        .iterations(200)
+        .seed(42)
+        .run_cdr()
+        .expect("run_cdr");
+    assert!(
+        boot_cdr
+            .total_cdr_distribution()
+            .std_dev()
+            .expect("se")
+            .is_finite()
+    );
+    assert!(
+        boot_cdr
+            .next_year_paid_distribution()
+            .mean()
+            .expect("paid")
+            .is_finite()
+    );
+
+    let runoff = tri
+        .bootstrap_odp()
+        .shapland()
+        .iterations(200)
+        .seed(42)
+        .run_one_year_runoff()
+        .expect("run_one_year_runoff");
+    assert!(
+        runoff
+            .adverse_development_distribution()
+            .tvar(0.95)
+            .expect("tvar")
+            .is_finite()
+    );
+
+    // PortfolioSummary works across deterministic + stochastic ReserveResult models
+    let summary = PortfolioSummary::from_results(&[&murphy, &hertig, &kalman, &mw]);
+    assert_eq!(summary.n_lines, 4);
+    assert!(summary.total_reserve.is_finite());
+}

@@ -38,6 +38,19 @@ impl LayerSpec {
         Ok(Self { attachment, limit })
     }
 
+    /// Construct a validated layer using standard reinsurance notation: `limit`
+    /// excess of `attachment` (e.g. `LayerSpec::xs(1_000_000.0, 500_000.0)` for `$1M xs $500k`).
+    #[inline]
+    pub fn xs(limit: f64, attachment: f64) -> Result<Self, ReservingError> {
+        Self::from_attachment_limit(attachment, limit)
+    }
+
+    /// Construct a ground-up layer `0` to `limit`.
+    #[inline]
+    pub fn ground_up(limit: f64) -> Result<Self, ReservingError> {
+        Self::from_attachment_limit(0.0, limit)
+    }
+
     /// Construct a validated layer from `(attachment, top)` where `limit = (top - attachment).max(0.0)`.
     pub fn from_attachment_top(attachment: f64, top: f64) -> Result<Self, ReservingError> {
         if !attachment.is_finite() || !top.is_finite() {

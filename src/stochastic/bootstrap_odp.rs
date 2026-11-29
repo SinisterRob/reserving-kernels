@@ -2940,6 +2940,45 @@ pub struct OdpCdrBootstrapResult {
     pub failed_iterations: usize,
 }
 
+impl OdpCdrBootstrapResult {
+    /// Borrow simulated aggregate 1-year CDR samples as a [`crate::capital::reserve_distribution::ReserveDistribution`].
+    #[inline]
+    pub fn total_cdr_distribution(
+        &self,
+    ) -> crate::capital::reserve_distribution::ReserveDistribution<'_> {
+        crate::capital::reserve_distribution::ReserveDistribution::new(&self.simulated_total_cdr)
+    }
+
+    /// Borrow simulated 1-year CDR samples for a single origin period, if in bounds.
+    #[inline]
+    pub fn origin_cdr_distribution(
+        &self,
+        origin: usize,
+    ) -> Option<crate::capital::reserve_distribution::ReserveDistribution<'_>> {
+        self.simulated_cdr_by_origin
+            .get(origin)
+            .map(|samples| crate::capital::reserve_distribution::ReserveDistribution::new(samples))
+    }
+
+    /// Borrow simulated aggregate next-calendar-year incremental payments.
+    #[inline]
+    pub fn next_year_paid_distribution(
+        &self,
+    ) -> crate::capital::reserve_distribution::ReserveDistribution<'_> {
+        crate::capital::reserve_distribution::ReserveDistribution::new(&self.simulated_total_paid)
+    }
+
+    /// Borrow simulated aggregate updated end-of-year reserves.
+    #[inline]
+    pub fn eoy_reserve_distribution(
+        &self,
+    ) -> crate::capital::reserve_distribution::ReserveDistribution<'_> {
+        crate::capital::reserve_distribution::ReserveDistribution::new(
+            &self.simulated_total_eoy_reserve,
+        )
+    }
+}
+
 /// Run a 1-year Solvency II Claims Development Result (CDR) re-reserving
 /// bootstrap on top of the ODP bootstrap model.
 ///

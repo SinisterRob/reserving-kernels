@@ -72,6 +72,57 @@ pub struct LayerDevelopmentFactors {
     pub layer_ldf: Vec<f64>,
 }
 
+impl ExcessDevelopmentFactors {
+    /// Derive excess-of-`limit` and limited-to-`limit` CDFs/LDFs from
+    /// ground-up CDFs and age-dependent excess ratios (Siewert 1996 / Pinto & Gogol 1987).
+    #[inline]
+    pub fn from_excess_ratios(
+        limit: f64,
+        ground_up_cdf: &[f64],
+        excess_ratios_by_age: &[f64],
+        ultimate_excess_ratio: f64,
+    ) -> Result<Self, ReservingError> {
+        from_excess_ratios(
+            limit,
+            ground_up_cdf,
+            excess_ratios_by_age,
+            ultimate_excess_ratio,
+        )
+    }
+
+    /// Derive excess-of-`limit` and limited-to-`limit` CDFs/LDFs from
+    /// ground-up CDFs and an age-indexed parametric [`SeverityDistribution`] schedule.
+    #[inline]
+    pub fn from_severity_schedule(
+        limit: f64,
+        ground_up_cdf: &[f64],
+        severity_by_age: &[SeverityDistribution],
+        ultimate_severity: &SeverityDistribution,
+    ) -> Result<Self, ReservingError> {
+        from_severity_schedule(limit, ground_up_cdf, severity_by_age, ultimate_severity)
+    }
+}
+
+impl LayerDevelopmentFactors {
+    /// Derive layer CDFs/LDFs for `layer` from ground-up CDFs and an age-indexed
+    /// parametric [`SeverityDistribution`] schedule.
+    #[inline]
+    pub fn from_severity_schedule(
+        layer: crate::excess::excess_layers::LayerSpec,
+        ground_up_cdf: &[f64],
+        severity_by_age: &[SeverityDistribution],
+        ultimate_severity: &SeverityDistribution,
+    ) -> Result<Self, ReservingError> {
+        layer_from_severity_schedule(
+            layer.attachment,
+            layer.limit,
+            ground_up_cdf,
+            severity_by_age,
+            ultimate_severity,
+        )
+    }
+}
+
 /// Projected ground-up, limited, and excess ultimates across origins.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExcessProjection {
@@ -87,6 +138,26 @@ pub struct ExcessProjection {
     pub excess_reserve: Vec<f64>,
     /// Maximum conservation discrepancy `|(lim_ult + xs_ult) - gu_ult|` across origins.
     pub max_conservation_error: f64,
+}
+
+impl ExcessProjection {
+    /// Total ground-up ultimate across origins.
+    #[inline]
+    pub fn total_ground_up_ultimate(&self) -> f64 {
+        self.ground_up_ultimate.iter().sum()
+    }
+
+    /// Total limited-to-$L$ reserve across origins.
+    #[inline]
+    pub fn total_limited_reserve(&self) -> f64 {
+        self.limited_reserve.iter().sum()
+    }
+
+    /// Total excess-of-$L$ reserve across origins.
+    #[inline]
+    pub fn total_excess_reserve(&self) -> f64 {
+        self.excess_reserve.iter().sum()
+    }
 }
 
 fn cdfs_to_ldfs(cdfs: &[f64]) -> Vec<f64> {

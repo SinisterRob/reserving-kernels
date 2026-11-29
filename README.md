@@ -90,6 +90,7 @@ fn main() -> Result<(), ReservingError> {
 | **`capital`** | Iman–Conover, Student-*t* / Clayton / Gumbel / HAC copulas, Panjer & FFT aggregate loss, VaR/TVaR/RVaR, Euler & Myers–Read allocation |
 | **`excess`** | Parametric severity, LEV/excess ratios, excess-layer simulation, and excess/limited loss development |
 | **`subannual`** | Asymmetric grids (2:1, 4:1, 12:1), sub-annual CDF/LDF interpolation, Bloom stubs, and exact-age Clark/ODP |
+| **`raw`** | Zero-allocation L0 columnar slice kernels and L1 unchecked view entry points for benchmarks and WASM hot paths |
 | **`preprocessing` & `diagnostics`** | Triangle transforms, ragged helpers, large-loss capping, on-leveling, LDF backtesting, roll-forwards, and Mack diagnostic tests |
 
 <details>
