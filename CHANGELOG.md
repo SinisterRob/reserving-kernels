@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased] — 0.5.0
 
 ### Fixed
+- **Benchmarks:** Criterion keeps a group's `Throughput` for every later bench in that group, so the RAA 10×10 benches reported elements/s as if they processed the 40×40 triangle's 820 cells. Throughput is now set before each size change.
 - **CI:** The Miri job passed four positional test names to `cargo miri test`, which accepts a single `TESTNAME`, so the main CI run was red. It now passes them to libtest after `--` with `--exact`. Miri also runs the new WASM status-code regression test.
 - **WASM exports:** `n > rk_n_max()` used to be silently clamped to 20, returning results for a truncated triangle. It is now rejected with `0` (counts), `NaN` (scalars), or `-1` (`rk_ldf_*`), and stale output buffers are cleared to `NaN`.
 - **WASM docs:** Removed the claim that `catch_unwind` maps panics to `0`/`NaN` on `wasm32-unknown-unknown`. That target aborts on panic and traps the instance; status mapping applies only to native and Miri builds.
@@ -60,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Run-off:** `MackRunoffOptions` adds `max_failed_fraction` (default 1%) and no longer derives `Eq`. A run-off returns an error when the failed fraction exceeds it.
 
 ### Changed
+- **Benchmarks:** The `advanced` group is split into `multivariate`, `single_line` and `capital_allocation`; `bootstrap` plus the micro-level and one-year run-off benches become `simulation`. Benchmark names, inputs and the baseline numbers are unchanged; baseline keys are renamed to match. Fixtures are shared helpers, every stochastic bench uses seed `42069` (the excess layer sampler used `2026`), and `benches/common` holds the synthetic triangle used by both bench targets.
 - **Release workflow:** Removed automatic deletion of older GitHub Releases and automatic `cargo yank` of every older crates.io version. Yanking is now a manual step, used only for broken releases.
 - **Release workflow:** Runs the full CI workflow (reused through `workflow_call`) as a required gate before verifying, building, or publishing a tag. The release clippy gate now also denies `clippy::expect_used`, matching CI.
 - **README:** States that the ODP GLM benchmark row uses the closed-form chain-ladder fast path, while R and Python use IRLS. States that the R and Python ratios include interpreter overhead. Matches the chainladder-python version to the parity script (`>= 0.10`, timings on 0.10.1). Narrows the determinism claim to bit-identical results per target/platform, because samplers use the platform `libm`. Documents the WASM status convention.
@@ -74,6 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Determinism:** The stochastic docs claim bit-reproducibility only within the same platform.
 
 ### Added
+- **Benchmarks:** a `scaling` group (Mack, ODP fit and ODP bootstrap at n = 10, 20, 40, 80, reported per observed cell) and a `bayesian_selection` group (Meyers LCL and CCL on GenIns, Tweedie power selection over 5 powers).
 - `tests/infra_regressions.rs` adds a seeded (seed `42069`) mutation fuzz over `Triangle` JSON. It covers truncation, byte flips, NaN/null/huge/negative values, shape and overflow mismatches, and structural damage, and checks that nothing panics and that every accepted triangle meets the invariants. The file also tests the `Triangle` construction invariants and the WASM status codes.
 - `wasm_exports::RK_STATUS_ERR` constant. `scripts/wasm-smoke.mjs` now covers the status convention.
 - Unit test asserting every bundled dataset passes `Triangle::try_new`.

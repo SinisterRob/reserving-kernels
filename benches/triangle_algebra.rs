@@ -10,22 +10,13 @@ use reserving_kernels::{
     validate::MonotonicityPolicy,
 };
 
-fn right_cumulative_triangle(n: usize) -> Triangle {
-    let mut data = vec![f64::NAN; n * n];
-    for i in 0..n {
-        let mut acc = 1_000.0 + (i as f64 * 17.0);
-        for j in 0..(n - i) {
-            acc += 10.0 + (j as f64 * 0.25) + ((i + j) % 3) as f64 * 0.7;
-            data[i * n + j] = acc;
-        }
-    }
-    Triangle::try_new(n, n, data).expect("valid triangle")
-}
+mod common;
+use common::synthetic_cumulative_triangle;
 
 fn bench_latest_diagonal(c: &mut Criterion) {
     let mut group = c.benchmark_group("triangle/latest_diagonal");
     for n in [8_usize, 32, 128, 512] {
-        let tri = right_cumulative_triangle(n);
+        let tri = synthetic_cumulative_triangle(n);
         group.throughput(Throughput::Elements(n as u64));
         group.bench_with_input(BenchmarkId::from_parameter(n), &tri, |b, tri| {
             let view = tri.view();
@@ -38,7 +29,7 @@ fn bench_latest_diagonal(c: &mut Criterion) {
 fn bench_cumulative_to_incremental(c: &mut Criterion) {
     let mut group = c.benchmark_group("triangle/cumulative_to_incremental");
     for n in [8_usize, 32, 128, 512] {
-        let tri = right_cumulative_triangle(n);
+        let tri = synthetic_cumulative_triangle(n);
         group.throughput(Throughput::Elements(((n * (n + 1)) / 2) as u64));
         group.bench_with_input(BenchmarkId::from_parameter(n), &tri, |b, tri| {
             let view = tri.view();
@@ -51,7 +42,7 @@ fn bench_cumulative_to_incremental(c: &mut Criterion) {
 fn bench_incremental_to_cumulative(c: &mut Criterion) {
     let mut group = c.benchmark_group("triangle/incremental_to_cumulative");
     for n in [8_usize, 32, 128, 512] {
-        let tri = right_cumulative_triangle(n);
+        let tri = synthetic_cumulative_triangle(n);
         let incremental = triangle::cumulative_to_incremental(&tri.view());
         let incr = Triangle::try_new(n, n, incremental).expect("valid triangle");
         group.throughput(Throughput::Elements(((n * (n + 1)) / 2) as u64));
@@ -65,7 +56,7 @@ fn bench_incremental_to_cumulative(c: &mut Criterion) {
 
 fn bench_stochastic_kernels(c: &mut Criterion) {
     let mut group = c.benchmark_group("stochastic/kernels");
-    let tri10 = right_cumulative_triangle(10);
+    let tri10 = synthetic_cumulative_triangle(10);
     let view10 = tri10.view();
 
     group.bench_function("mack_10x10", |b| {
