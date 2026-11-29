@@ -10,49 +10,41 @@
   <a href="https://crates.io/crates/reserving-kernels"><img src="https://img.shields.io/crates/v/reserving-kernels?style=flat" alt="Crates.io" /></a>
   <a href="https://docs.rs/reserving-kernels"><img src="https://img.shields.io/docsrs/reserving-kernels?style=flat" alt="docs.rs" /></a>
   <a href="https://github.com/SinisterRob/reserving-kernels/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/SinisterRob/reserving-kernels/ci.yml?branch=main&label=CI&style=flat" alt="CI" /></a>
-  <a href="https://github.com/SinisterRob/reserving-kernels/blob/main/Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.97%2B-f97316?style=flat" alt="Rust 1.97+" /></a>
+  <a href="https://github.com/SinisterRob/reserving-kernels/blob/main/Cargo.toml"><img src="https://img.shields.io/badge/MSRV-1.97%2B-f97316?style=flat" alt="Rust 1.97+" /></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-30363d?style=flat" alt="License: MIT or Apache-2.0" /></a>
-  <a href="https://github.com/SinisterRob/reserving-kernels/blob/main/src/lib.rs"><img src="https://img.shields.io/badge/unsafe-forbidden-30363d?style=flat" alt="No unsafe code" /></a>
-  <a href="https://github.com/SinisterRob/reserving-kernels/blob/main/Cargo.toml"><img src="https://img.shields.io/badge/deps-serde%20only-30363d?style=flat" alt="Dependencies: serde only" /></a>
-  <a href="#building-and-testing"><img src="https://img.shields.io/badge/target-wasm32-30363d?style=flat" alt="WebAssembly target" /></a>
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
   <a href="https://github.com/SinisterRob/reserving-kernels/blob/main/docs/examples/mack-chain-ladder-raa.md">Worked Example</a> &nbsp;·&nbsp;
-  <a href="#implemented-modules">Modules</a> &nbsp;·&nbsp;
+  <a href="#modules">Modules</a> &nbsp;·&nbsp;
   <a href="#performance">Performance</a> &nbsp;·&nbsp;
   <a href="#verification">Verification</a> &nbsp;·&nbsp;
-  <a href="#building-and-testing">Build &amp; Test</a> &nbsp;·&nbsp;
   <a href="https://github.com/SinisterRob/reserving-kernels/blob/main/docs/SOURCES.md">Literature</a>
 </p>
 
 ---
 
-`reserving-kernels` covers retrospective loss development, stochastic reserving, and the **reserve risk** module of capital modeling (1-year CDR, multi-line dependence, and capital allocation). Its companion crate [`pricing-kernels`](https://github.com/SinisterRob/pricing-kernels) covers prospective ratemaking and underwriting risk. Every method is implemented from peer-reviewed actuarial literature ([`docs/SOURCES.md`](https://github.com/SinisterRob/reserving-kernels/blob/main/docs/SOURCES.md)) and verified against published benchmark triangles ([`tests/source_benchmarks.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/tests/source_benchmarks.rs)).
+`reserving-kernels` is a low-level numeric library for retrospective loss development, stochastic reserving, and reserve-risk capital modeling (1-year CDR, multi-line dependence, and capital allocation). Every method is implemented directly from peer-reviewed actuarial literature ([`docs/SOURCES.md`](https://github.com/SinisterRob/reserving-kernels/blob/main/docs/SOURCES.md)) and verified for numerical parity against published benchmark triangles ([`tests/source_benchmarks.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/tests/source_benchmarks.rs)).
 
 ## Why `reserving-kernels`?
 
-- **Zero heavy dependencies:** Pure Rust with no BLAS, LAPACK, FFTW, or `ndarray`. Linear algebra, IRLS, and FFT routines are built in and compile cleanly to `wasm32` (`--features wasm`).
-- **Validated flat triangles:** Row-major `f64` grids using `NaN` for unobserved cells, with explicit monotonicity validation and support for negative development in incurred or reinsurance triangles.
-- **Deterministic by design:** Fixed-seed PRNG streams and custom samplers make ODP bootstraps, multi-line correlations, and Monte Carlo runs bit-identical across reruns on the same target/platform. Samplers call the platform `libm` (`exp`, `ln`, …), so results across different targets or OS toolchains may differ in the last few ulps.
+- **Orders-of-magnitude faster, parity-verified:** 1,000×–20,000× faster than R `ChainLadder` and `chainladder-python` on identical triangles—making 100k-trial ODP bootstraps, nested 1-year CDR re-reserving, and real-time reserving tools practical on a single core.
+- **Zero native dependencies & `wasm32`-ready:** Pure Rust with `#[forbid(unsafe_code)]` (default builds) and `serde` as the only dependency. Linear algebra, IRLS, and FFT routines are built in—no BLAS, LAPACK, or FFTW required—and compile cleanly to `wasm32`.
+- **Auditable & deterministic:** Every kernel maps to published actuarial formulas with explicit triangle validation (including negative development in incurred or reinsurance data) and fixed-seed PRNG streams for reproducible runs.
 
 ## Quick Start
 
-Add `reserving-kernels` to your `Cargo.toml`:
-
-```toml
-[dependencies]
-reserving-kernels = "0.5"
+```bash
+cargo add reserving-kernels
 ```
 
-Basic triangle reserving and aggregate loss convolution:
+Compute a Mack Chain Ladder ultimate reserve and a Solvency II 1-year Merz–Wüthrich Claims Development Result (CDR):
 
 ```rust
 use reserving_kernels::prelude::*;
 
 fn main() -> Result<(), ReservingError> {
-    // Build from upper-triangle rows (no manual NaN padding needed)
     let triangle = triangle![
         [100, 160, 195, 205],
         [120, 190, 232],
@@ -68,35 +60,30 @@ fn main() -> Result<(), ReservingError> {
         mack.total_standard_error,
         mack.total_cv * 100.0,
     );
+    // => Mack reserve: 231.31 (SE: 3.41, CV: 1.5%)
 
     // Merz–Wüthrich 1-year Claims Development Result (Solvency II)
     let cdr = triangle.merz_wuthrich()?;
     println!("1-yr CDR SE:  {:.2}", cdr.total_cdr_standard_error);
+    // => 1-yr CDR SE:  3.38
     assert!(cdr.total_cdr_standard_error <= mack.total_standard_error);
-
-    // Aggregate loss: Panjer recursion vs. FFT
-    let freq = FrequencyDistribution::Poisson { lambda: 3.0 };
-    let severity_pmf = [0.0, 0.5, 0.3, 0.2];
-    let panjer = panjer_recursion(freq, &severity_pmf, 100.0, 128)?;
-    let fft = fft_aggregate_loss(freq, &severity_pmf, 100.0, 128, None)?;
-    assert!((panjer.mean - fft.mean).abs() < 1e-8);
 
     Ok(())
 }
 ```
 
-## Implemented Modules
+> See the [Mack Chain Ladder on RAA worked example](https://github.com/SinisterRob/reserving-kernels/blob/main/docs/examples/mack-chain-ladder-raa.md) for a full walkthrough with built-in benchmark datasets, tail factors, and diagnostics.
 
-`reserving-kernels` is organized into clean domain modules (`deterministic`, `stochastic`, `capital`, `excess`, `preprocessing`, `diagnostics`, `subannual`, `datasets`, `types`, `error`, `validate`, plus the zero-dep `triangle!` macro and optional `wasm_exports` behind `--features wasm`).
+## Modules
 
-| Domain Module | Highlights |
+| Module | Scope |
 | --- | --- |
-| **`deterministic`** | Chain Ladder, Bornhuetter–Ferguson, Benktander, Cape Cod (standard & generalized), Berquist–Sherman, Munich & Double Chain Ladder, Schnieper, Separation, Credibility CL, ULAE/ALAE (`lae`), Adler–Kline & Wright Operational Time (`freq_sev`) |
-| **`stochastic`** | Mack (uni/multivariate & BF), Merz–Wüthrich 1-yr CDR, England–Verrall–Wüthrich 1-yr run-off, ODP/Gamma/Tweedie GLMs, ODP Bootstrap, Paid–Incurred Chain, Clark MLE, PTF, Kalman, micro-reserving, Bayesian ODP Laplace & Meyers LCL/CCL |
-| **`capital`** | Iman–Conover rank correlation, Student-*t* / Clayton / Gumbel / HAC tail-dependent copulas, synchronized multi-line bootstrap, Panjer & FFT aggregate loss convolution, VaR/TVaR/RVaR, Euler & Myers–Read allocation |
-| **`excess`** | Parametric severity & LEV/excess ratios, excess-layer simulation, and excess/limited loss development |
-| **`preprocessing` & `diagnostics`** | Triangle transforms, ragged helpers, large-loss capping, trending, on-leveling, holdout LDF backtesting, roll-forwards, exhibits, and Mack diagnostic tests |
-| **`subannual`** | Asymmetric grids (2:1/4:1/12:1), 7 sub-annual CDF/LDF interpolators (SWIMON, Spliced Weibull, IVF12), Bloom stubs, exact-age Clark & asymmetric ODP |
+| **`deterministic`** | Chain Ladder, Bornhuetter–Ferguson, Benktander, Cape Cod, Berquist–Sherman, Munich & Double Chain Ladder, ULAE/ALAE, frequency–severity |
+| **`stochastic`** | Mack (uni/multivariate & BF), Merz–Wüthrich 1-yr CDR, ODP/Gamma/Tweedie GLMs, ODP Bootstrap, Clark MLE, Kalman, Bayesian ODP & Meyers CCL |
+| **`capital`** | Iman–Conover, Student-*t* / Clayton / Gumbel / HAC copulas, Panjer & FFT aggregate loss, VaR/TVaR/RVaR, Euler & Myers–Read allocation |
+| **`excess`** | Parametric severity, LEV/excess ratios, excess-layer simulation, and excess/limited loss development |
+| **`subannual`** | Asymmetric grids (2:1, 4:1, 12:1), sub-annual CDF/LDF interpolation, Bloom stubs, and exact-age Clark/ODP |
+| **`preprocessing` & `diagnostics`** | Triangle transforms, ragged helpers, large-loss capping, on-leveling, LDF backtesting, roll-forwards, and Mack diagnostic tests |
 
 <details>
 <summary><strong>Full module directory</strong></summary>
@@ -174,6 +161,8 @@ fn main() -> Result<(), ReservingError> {
 
 ## Performance
 
+Sub-microsecond deterministic fits and millisecond 10k-trial bootstraps make nested 1-year CDR re-reserving, real-time interactive exhibits, and large-portfolio capital runs practical on a single core.
+
 Single-threaded benchmarks on an Intel Core i9-14900K comparing `reserving-kernels` (`--release`) against `mages/ChainLadder` 0.2.21 (R) and `casact/chainladder-python` 0.10.1 (Python) on identical triangles. Reference numbers come from [`scripts/parity_r.R`](https://github.com/SinisterRob/reserving-kernels/blob/main/scripts/parity_r.R) and [`scripts/parity_python.py`](https://github.com/SinisterRob/reserving-kernels/blob/main/scripts/parity_python.py), which assert numerical parity within explicit tolerances (and exit non-zero on mismatch) before reporting timings:
 
 <p align="center">
@@ -245,6 +234,18 @@ Kernels are tested against published actuarial datasets and closed-form mathemat
 
 Full citations and equation mappings live in [`docs/SOURCES.md`](https://github.com/SinisterRob/reserving-kernels/blob/main/docs/SOURCES.md); parity tests live in [`tests/source_benchmarks.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/tests/source_benchmarks.rs).
 
+### Numerical Conventions & Determinism
+
+- **Triangle layout:** Row-major `f64` grids using `NaN` for unobserved lower-triangle cells, with explicit input validation (`validate::MonotonicityPolicy`) and support for negative development in incurred or reinsurance triangles.
+- **Reproducibility:** Fixed-seed PRNG streams and custom samplers make ODP bootstraps, multi-line copulas, and Monte Carlo runs bit-identical across reruns on the same target and platform. Because transcendental samplers call the platform `libm` (`exp`, `ln`, …), results across different OS toolchains or CPU architectures may differ in the last few ULPs.
+
+## Feature Flags
+
+| Feature | Default | Description |
+| --- | :---: | --- |
+| *(default)* | Yes | Full pure-Rust reserving, stochastic, capital, excess, and sub-annual library with `#[forbid(unsafe_code)]` and `serde` serialization. |
+| `wasm` | No | Enables single-threaded C-ABI exports (`wasm_exports`) for `wasm32-unknown-unknown` browser builds (not intended for concurrent native use). |
+
 ## Building and Testing
 
 ```bash
@@ -296,7 +297,7 @@ const totalReserve = rk.rk_mack_total_reserve(n);
 console.log({ reserves, totalReserve, standardError });
 ```
 
-Each instance uses shared scratch buffers and supports up to `rk_n_max()` (20) origins; a larger `n` is rejected rather than truncated. The `rk_ldf_*` exports return the number of LDFs written (`0` is valid for `n = 1`) or `-1` on invalid input; other count exports return `0` and scalar exports return `NaN` on invalid input, with stale output buffers cleared to `NaN`. Panics are converted to these error statuses only on native/Miri builds; on `wasm32-unknown-unknown` (`panic = "abort"`) a panic traps the instance, so re-instantiate it after a `WebAssembly.RuntimeError`. Finish each calculation and copy its outputs before starting another on the same instance. The [runtime smoke test](scripts/wasm-smoke.mjs) also shows how to call Chain Ladder, Bornhuetter–Ferguson, Cape Cod, and Brosius.
+Each instance uses shared scratch buffers and supports up to `rk_n_max()` (20) origins; a larger `n` is rejected rather than truncated. The `rk_ldf_*` exports return the number of LDFs written (`0` is valid for `n = 1`) or `-1` on invalid input; other count exports return `0` and scalar exports return `NaN` on invalid input, with stale output buffers cleared to `NaN`. Panics are converted to these error statuses only on native/Miri builds; on `wasm32-unknown-unknown` (`panic = "abort"`) a panic traps the instance, so re-instantiate it after a `WebAssembly.RuntimeError`. Finish each calculation and copy its outputs before starting another on the same instance. The [runtime smoke test](https://github.com/SinisterRob/reserving-kernels/blob/main/scripts/wasm-smoke.mjs) also shows how to call Chain Ladder, Bornhuetter–Ferguson, Cape Cod, and Brosius.
 
 ## Excel XLL
 
@@ -318,6 +319,10 @@ If Excel blocks a downloaded XLL, verify it against the release checksum before 
 | `=RK.MACK(A1:D4, 1.05)` | Ultimate, reserve, standard error | 3×3 |
 
 Use a square cumulative triangle of up to 512 origins with the oldest origin first, development ages from left to right, and blank cells below the observed triangle. Both functions use volume-weighted development factors and append a totals row. Mack's total standard error includes covariance across origins. The optional tail factor defaults to `1.0` and must be finite and at least `1.0`. Invalid layouts or input types return `#VALUE!`. Numeric validation failures return `#NUM!`.
+
+## Ecosystem
+
+- [`pricing-kernels`](https://github.com/SinisterRob/pricing-kernels) — Companion pure-Rust crate covering prospective ratemaking and underwriting risk.
 
 ## Actuarial Standards & Disclaimer
 
