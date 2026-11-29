@@ -1,5 +1,4 @@
 use std::hint::black_box;
-use std::time::Duration;
 
 use criterion::measurement::WallTime;
 use criterion::{
@@ -12,7 +11,7 @@ use reserving_kernels::prelude::*;
 use reserving_kernels::{capital, datasets, deterministic, excess, stochastic, subannual};
 
 mod common;
-use common::{BENCH_SEED, observed_cells, synthetic_cumulative_triangle};
+use common::{BENCH_SEED, criterion_config, observed_cells, synthetic_cumulative_triangle};
 
 // ---------------------------------------------------------------------------
 // Shared constants and fixtures (built outside the timed loops)
@@ -213,7 +212,7 @@ fn bench_mle_and_glm(c: &mut Criterion) {
 /// Benchmarks every Monte Carlo kernel on GenIns: ODP bootstraps (plain, one-year CDR,
 /// two-line synchronized), micro-level claim simulation, and Mack/ODP one-year run-off.
 fn bench_simulation(c: &mut Criterion) {
-    let mut group = slow_group(c, "simulation", 30);
+    let mut group = slow_group(c, "simulation", 15);
     let genins = datasets::genins();
     let view = genins.view();
 
@@ -572,7 +571,7 @@ fn bench_scaling(c: &mut Criterion) {
 
 /// Benchmarks how a 1,000-iteration ODP bootstrap scales with triangle size (n = 10…80).
 fn bench_scaling_bootstrap(c: &mut Criterion) {
-    let mut group = slow_group(c, "scaling_bootstrap", 20); // 80×80 takes ~7 ms per run
+    let mut group = slow_group(c, "scaling_bootstrap", 15); // 80×80 takes ~7 ms per run
     let boot_opts = OdpBootstrapOptions::shapland(1_000, BENCH_SEED);
     for n in SCALING_SIZES {
         let tri = synthetic_cumulative_triangle(n);
@@ -624,14 +623,6 @@ fn bench_bayesian_and_selection(c: &mut Criterion) {
         });
     });
     group.finish();
-}
-
-/// Returns the shared Criterion settings: short warm-up and measurement, 2% noise threshold.
-fn criterion_config() -> Criterion {
-    Criterion::default()
-        .warm_up_time(Duration::from_millis(600))
-        .measurement_time(Duration::from_secs(2))
-        .noise_threshold(0.02)
 }
 
 criterion_group! {

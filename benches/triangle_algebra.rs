@@ -7,7 +7,7 @@ use reserving_kernels::prelude::*;
 use reserving_kernels::{capital, preprocessing, stochastic};
 
 mod common;
-use common::{BENCH_SEED, observed_cells, synthetic_cumulative_triangle};
+use common::{BENCH_SEED, criterion_config, observed_cells, synthetic_cumulative_triangle};
 
 /// Triangle sizes for the algebra sweeps: small to very large, 4× apart.
 const SIZES: [usize; 4] = [8, 32, 128, 512];
@@ -57,23 +57,13 @@ fn bench_incremental_to_cumulative(c: &mut Criterion) {
     group.finish();
 }
 
-/// Benchmarks small-input stochastic kernels on a synthetic 10×10: Mack, ODP fit,
-/// a 200-iteration ODP bootstrap and Iman–Conover on 1,000 × 3 marginals.
+/// Benchmarks small-input stochastic kernels: a 200-iteration ODP bootstrap on a synthetic
+/// 10×10 and Iman–Conover on 1,000 × 3 marginals. (Mack and ODP fit at 10×10 are in
+/// `kernels`' `scaling` group.)
 fn bench_stochastic_kernels(c: &mut Criterion) {
     let mut group = c.benchmark_group("stochastic/kernels");
     let tri10 = synthetic_cumulative_triangle(10);
     let view10 = tri10.view();
-
-    group.bench_function("mack_10x10", |b| {
-        b.iter(|| stochastic::mack::analyze(black_box(&view10), 1.0).expect("mack"));
-    });
-
-    group.bench_function("odp_fit_10x10", |b| {
-        b.iter(|| {
-            stochastic::bootstrap_odp::fit_odp(black_box(&view10), 1.0, MonotonicityPolicy::Strict)
-                .expect("odp fit")
-        });
-    });
 
     let opts = OdpBootstrapOptions::shapland(200, BENCH_SEED);
     group.bench_function("odp_bootstrap_10x10_200iter", |b| {
@@ -106,11 +96,13 @@ fn bench_stochastic_kernels(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(
-    benches,
-    bench_latest_diagonal,
-    bench_cumulative_to_incremental,
-    bench_incremental_to_cumulative,
-    bench_stochastic_kernels
-);
+criterion_group! {
+    name = benches;
+    config = criterion_config();
+    targets =
+        bench_latest_diagonal,
+        bench_cumulative_to_incremental,
+        bench_incremental_to_cumulative,
+        bench_stochastic_kernels
+}
 criterion_main!(benches);
