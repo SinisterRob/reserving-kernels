@@ -576,27 +576,6 @@ mod tests {
     }
 
     #[test]
-    fn bundle_contains_core_exhibits() {
-        let triangle = sample_triangle();
-        let premium = [4000.0, 4500.0, 5000.0, 5500.0];
-        let expected = [2500.0, 2750.0, 3000.0, 3250.0];
-
-        let bundle = build_exhibit_bundle(&triangle.view(), Some(&premium), Some(&expected), 1.0)
-            .expect("bundle");
-
-        assert!(bundle.validation.ok);
-        assert_eq!(bundle.triangle.cells.len(), 16);
-        assert_eq!(bundle.incremental_triangle.cells.len(), 16);
-        assert_eq!(bundle.factors.rows.len(), 3);
-        assert_eq!(bundle.projections.rows.len(), 4);
-        assert!(bundle.projections.totals.chain_ladder_reserve.is_some());
-        assert!(bundle.projections.totals.bf_reserve.is_some());
-        assert!(bundle.projections.totals.cape_cod_reserve.is_some());
-        assert!(bundle.mack.is_some());
-        assert!(bundle.brosius.is_some());
-    }
-
-    #[test]
     fn triangle_exhibit_marks_latest_and_unobserved_cells() {
         let triangle = sample_triangle();
 
@@ -607,28 +586,5 @@ mod tests {
         assert_eq!(latest_cells, 4);
         assert_eq!(unobserved_cells, 6);
         assert_eq!(exhibit.cells[7].value, None);
-    }
-
-    #[test]
-    fn bundle_allows_optional_bf_and_cape_cod_inputs() {
-        let triangle = sample_triangle();
-
-        let bundle = build_exhibit_bundle(&triangle.view(), None, None, 1.0).expect("bundle");
-
-        assert!(
-            bundle
-                .projections
-                .rows
-                .iter()
-                .all(|row| row.bf_reserve.is_none())
-        );
-        assert!(
-            bundle
-                .projections
-                .rows
-                .iter()
-                .all(|row| row.cape_cod_reserve.is_none())
-        );
-        assert_eq!(bundle.validation.warnings.len(), 2);
     }
 }

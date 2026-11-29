@@ -1,0 +1,15 @@
+mod bayesian_reserving;
+mod bootstrap_odp;
+mod clark_mle;
+mod glm_reserving;
+mod hertig;
+mod kalman_reserving;
+mod mack;
+mod mack_bf;
+mod merz_wuthrich;
+mod micro_reserving;
+mod multivariate_cl;
+mod multivariate_mack;
+mod paid_incurred_chain;
+mod ptf_regression;
+mod reserve_runoff;
