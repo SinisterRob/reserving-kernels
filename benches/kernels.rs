@@ -12,22 +12,17 @@ use reserving_kernels::prelude::*;
 use reserving_kernels::{capital, datasets, deterministic, excess, stochastic, subannual};
 
 mod common;
-use common::synthetic_cumulative_triangle;
+use common::{BENCH_SEED, observed_cells, synthetic_cumulative_triangle};
 
 // ---------------------------------------------------------------------------
 // Shared constants and fixtures (built outside the timed loops)
 // ---------------------------------------------------------------------------
 
-/// House-default seed for every stochastic benchmark.
-const BENCH_SEED: u64 = 42069;
+/// Triangle sizes for the scaling sweeps, 2× apart.
+const SCALING_SIZES: [usize; 4] = [10, 20, 40, 80];
 
 /// Knuth's multiplicative hash constant, used to pseudo-shuffle synthetic values.
 const KNUTH_HASH: usize = 2_654_435_761;
-
-/// Returns the number of observed cells in an n×n upper-left (run-off) triangle.
-const fn observed_cells(n: usize) -> u64 {
-    (n * (n + 1) / 2) as u64
-}
 
 /// Returns a benchmark group for slow runs: same iteration count per sample, fewer samples.
 fn slow_group<'a>(
@@ -129,7 +124,12 @@ fn bench_ldf_and_deterministic(c: &mut Criterion) {
     group.throughput(Throughput::Elements(observed_cells(40)));
     group.bench_function("volume_weighted_ldfs_40x40", |b| {
         b.iter(|| {
-            deterministic::ldf::volume_weighted_ldfs(black_box(tri40.data()), 40, 40, &mut out40);
+            deterministic::ldf::volume_weighted_ldfs(
+                black_box(tri40.data()),
+                40,
+                40,
+                black_box(&mut out40), // output is never read, so keep the writes observable
+            );
         });
     });
 
@@ -527,6 +527,7 @@ fn bench_capital_allocation(c: &mut Criterion) {
     let mut group = c.benchmark_group("capital_allocation");
     let lines_owned: Vec<Vec<f64>> = (0..5).map(|l| synthetic_line_losses(10_000, l)).collect();
     let line_slices: Vec<&[f64]> = lines_owned.iter().map(Vec::as_slice).collect();
+    group.throughput(Throughput::Elements(10_000)); // per scenario
 
     group.bench_function("euler_tvar_10k_x_5", |b| {
         b.iter(|| {
@@ -546,12 +547,11 @@ fn bench_capital_allocation(c: &mut Criterion) {
     group.finish();
 }
 
-/// Benchmarks how Mack, the ODP fit and the ODP bootstrap scale with triangle size (n = 10…80).
+/// Benchmarks how Mack and the ODP fit scale with triangle size (n = 10…80).
 fn bench_scaling(c: &mut Criterion) {
-    let mut group = slow_group(c, "scaling", 20); // the 80×80 bootstrap is slow
-    let boot_opts = OdpBootstrapOptions::shapland(1_000, BENCH_SEED);
-
-    for n in [10_usize, 20, 40, 80] {
+    // Default sampling: these run in microseconds, so Criterion's linear fit removes overhead.
+    let mut group = c.benchmark_group("scaling");
+    for n in SCALING_SIZES {
         let tri = synthetic_cumulative_triangle(n);
         let view = tri.view();
         // Cells/s stays flat if a kernel is linear in observed cells, i.e. O(n²).
@@ -566,7 +566,19 @@ fn bench_scaling(c: &mut Criterion) {
                     .expect("odp fit")
             });
         });
-        group.bench_with_input(BenchmarkId::new("odp_bootstrap_1000", n), &view, |b, v| {
+    }
+    group.finish();
+}
+
+/// Benchmarks how a 1,000-iteration ODP bootstrap scales with triangle size (n = 10…80).
+fn bench_scaling_bootstrap(c: &mut Criterion) {
+    let mut group = slow_group(c, "scaling_bootstrap", 20); // 80×80 takes ~7 ms per run
+    let boot_opts = OdpBootstrapOptions::shapland(1_000, BENCH_SEED);
+    for n in SCALING_SIZES {
+        let tri = synthetic_cumulative_triangle(n);
+        let view = tri.view();
+        group.throughput(Throughput::Elements(observed_cells(n)));
+        group.bench_with_input(BenchmarkId::new("odp_1000", n), &view, |b, v| {
             b.iter(|| {
                 stochastic::bootstrap_odp::bootstrap_odp(black_box(v), 1.0, boot_opts)
                     .expect("boot")
@@ -583,25 +595,22 @@ fn bench_bayesian_and_selection(c: &mut Criterion) {
     let genins = datasets::genins();
     let view = genins.view();
 
-    // Defaults: CAS Monograph 1 priors, M = 4096 draws per round, seed 42069.
-    let lcl_opts = MeyersOptions {
-        model: MeyersModel::Lcl,
-        ..MeyersOptions::default()
-    };
-    group.bench_function("meyers_lcl_genins", |b| {
-        b.iter(|| {
-            stochastic::bayesian_reserving::meyers_laplace_snis(black_box(&view), &lcl_opts)
-                .expect("meyers lcl")
+    // Defaults: CAS Monograph 1 priors, M = 4096 draws per round, seed 42069; CCL is the default.
+    for (name, model) in [
+        ("meyers_lcl_genins", MeyersModel::Lcl),
+        ("meyers_ccl_genins", MeyersModel::Ccl),
+    ] {
+        let opts = MeyersOptions {
+            model,
+            ..MeyersOptions::default()
+        };
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                stochastic::bayesian_reserving::meyers_laplace_snis(black_box(&view), &opts)
+                    .expect(name)
+            });
         });
-    });
-
-    let ccl_opts = MeyersOptions::default(); // CCL is the default model
-    group.bench_function("meyers_ccl_genins", |b| {
-        b.iter(|| {
-            stochastic::bayesian_reserving::meyers_laplace_snis(black_box(&view), &ccl_opts)
-                .expect("meyers ccl")
-        });
-    });
+    }
 
     let p_grid = [1.0, 1.25, 1.5, 1.75, 2.0]; // ODP (p = 1) through Gamma (p = 2)
     group.bench_function("tweedie_power_select_5_genins", |b| {
@@ -638,6 +647,7 @@ criterion_group! {
         bench_single_line,
         bench_capital_allocation,
         bench_scaling,
+        bench_scaling_bootstrap,
         bench_bayesian_and_selection
 }
 criterion_main!(benches);
