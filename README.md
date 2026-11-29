@@ -182,14 +182,14 @@ Single-threaded benchmarks on an Intel Core i9-14900K comparing `reserving-kerne
 
 | Benchmark | `reserving-kernels` | R `ChainLadder` | `chainladder-python` | vs. R | vs. Python |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| Volume-Weighted LDFs (40×40) | **0.30 µs** | 840 µs | 5,710 µs | 2,830× | 19,250× |
-| Mack Chain Ladder (RAA 10×10) | **0.27 µs** | 5,840 µs | 25,446 µs | 21,620× | 94,200× |
-| Mack Chain Ladder (40×40) | **2.62 µs** | 24,650 µs | 30,077 µs | 9,410× | 11,480× |
-| Merz–Wüthrich 1-Yr CDR (RAA) | **0.38 µs** | 9,420 µs | — | 24,580× | — |
-| Clark Loglogistic MLE (GenIns) | **11.7 µs** | 8,300 µs | 12,026 µs | 711× | 1,030× |
-| ODP GLM Reserve (GenIns) | **1.20 µs** | 5,300 µs | 219.6 ms | 4,410× | 182,860× |
-| ODP Bootstrap (GenIns, 1k sims) | **0.15 ms** | 216.5 ms | 76.8 ms | 1,430× | 509× |
-| ODP Bootstrap (GenIns, 10k sims) | **1.57 ms** | 2,223 ms | 416.2 ms | 1,410× | 265× |
+| Volume-Weighted LDFs (40×40) | **0.27 µs** | 840 µs | 5,710 µs | 3,090× | 20,990× |
+| Mack Chain Ladder (RAA 10×10) | **0.26 µs** | 5,840 µs | 25,446 µs | 22,230× | 96,860× |
+| Mack Chain Ladder (40×40) | **2.42 µs** | 24,650 µs | 30,077 µs | 10,190× | 12,440× |
+| Merz–Wüthrich 1-Yr CDR (RAA) | **0.37 µs** | 9,420 µs | — | 25,740× | — |
+| Clark Loglogistic MLE (GenIns) | **11.9 µs** | 8,300 µs | 12,026 µs | 696× | 1,010× |
+| ODP GLM Reserve (GenIns) | **1.14 µs** | 5,300 µs | 219.6 ms | 4,670× | 193,270× |
+| ODP Bootstrap (GenIns, 1k sims) | **0.15 ms** | 216.5 ms | 76.8 ms | 1,420× | 505× |
+| ODP Bootstrap (GenIns, 10k sims) | **1.61 ms** | 2,223 ms | 416.2 ms | 1,380× | 259× |
 
 <details>
 <summary><strong>Additional i9-14900K Rust kernel latencies (29 more kernels in <code>benches/kernels.rs</code>)</strong></summary>
