@@ -10,6 +10,7 @@ use reserving_kernels::deterministic::tail::Tail;
 
 const XLTYPE_NUM: u32 = 0x0001;
 const XLTYPE_STR: u32 = 0x0002;
+const XLTYPE_BOOL: u32 = 0x0004;
 const XLTYPE_ERR: u32 = 0x0010;
 const XLTYPE_MULTI: u32 = 0x0040;
 const XLTYPE_MISSING: u32 = 0x0080;
@@ -20,6 +21,13 @@ const XL_BIT_DLL_FREE: u32 = 0x4000;
 
 pub const XLERR_VALUE: i32 = 15;
 pub const XLERR_NUM: i32 = 36;
+
+/// Typed cell for mixed-content Excel array returns (`return_table`).
+pub enum XlCell {
+    Num(f64),
+    Str(String),
+    Blank,
+}
 
 const XL_FREE: i32 = 0x4000;
 const XL_GET_NAME: i32 = 0x4009;
@@ -114,12 +122,61 @@ impl Xloper12 {
         }
     }
 
+    fn owned_string(text: &str) -> Self {
+        let mut units: Vec<u16> = std::iter::once(0)
+            .chain(text.encode_utf16().take(usize::from(u16::MAX)))
+            .collect();
+        units[0] = (units.len() - 1) as u16;
+        let boxed: Box<[u16]> = units.into_boxed_slice();
+        Self {
+            value: XlValue {
+                string: Box::into_raw(boxed).cast(),
+            },
+            kind: XLTYPE_STR,
+        }
+    }
+
     pub fn return_array<const COLS: usize>(rows: Vec<[f64; COLS]>) -> *mut Self {
-        let (Ok(row_count), Ok(col_count)) = (i32::try_from(rows.len()), i32::try_from(COLS))
-        else {
+        let row_count = rows.len();
+        let flat: Vec<f64> = rows.into_iter().flatten().collect();
+        Self::return_matrix(row_count, COLS, flat)
+    }
+
+    pub fn return_matrix(rows: usize, cols: usize, cells: Vec<f64>) -> *mut Self {
+        let (Ok(row_count), Ok(col_count)) = (i32::try_from(rows), i32::try_from(cols)) else {
             return Self::return_error(XLERR_NUM);
         };
-        let cells: Box<[_]> = rows.into_iter().flatten().map(Self::number).collect();
+        if rows.checked_mul(cols) != Some(cells.len()) {
+            return Self::return_error(XLERR_NUM);
+        }
+        let cells: Box<[_]> = cells.into_iter().map(Self::number).collect();
+        Box::into_raw(Box::new(Self {
+            value: XlValue {
+                array: XlArray {
+                    cells: Box::into_raw(cells).cast(),
+                    rows: row_count,
+                    cols: col_count,
+                },
+            },
+            kind: XLTYPE_MULTI | XL_BIT_DLL_FREE,
+        }))
+    }
+
+    pub fn return_table(rows: usize, cols: usize, cells: Vec<XlCell>) -> *mut Self {
+        let (Ok(row_count), Ok(col_count)) = (i32::try_from(rows), i32::try_from(cols)) else {
+            return Self::return_error(XLERR_NUM);
+        };
+        if rows.checked_mul(cols) != Some(cells.len()) {
+            return Self::return_error(XLERR_NUM);
+        }
+        let cells: Box<[_]> = cells
+            .into_iter()
+            .map(|cell| match cell {
+                XlCell::Num(v) => Self::number(v),
+                XlCell::Str(s) => Self::owned_string(&s),
+                XlCell::Blank => Self::nil(),
+            })
+            .collect();
         Box::into_raw(Box::new(Self {
             value: XlValue {
                 array: XlArray {
@@ -149,17 +206,29 @@ unsafe extern "system" fn xlAutoFree12(result: *mut Xloper12) {
         // SAFETY: Excel calls this once for each value returned with xlbitDLLFree.
         let result = unsafe { Box::from_raw(result) };
         if result.kind() == XLTYPE_MULTI {
-            // SAFETY: Our worksheet functions only return arrays of numeric cells. The
-            // pointer and dimensions are those from the boxed slice in return_array.
+            // SAFETY: xltypeMulti selects the array member allocated in return_matrix/return_table.
             let array = unsafe { result.value.array };
             if !array.cells.is_null()
                 && array.rows >= 0
                 && array.cols >= 0
                 && let Some(len) = (array.rows as usize).checked_mul(array.cols as usize)
             {
-                let cells = std::ptr::slice_from_raw_parts_mut(array.cells, len);
+                let cells_ptr = std::ptr::slice_from_raw_parts_mut(array.cells, len);
                 // SAFETY: The original slice allocation belongs to this result alone.
-                drop(unsafe { Box::from_raw(cells) });
+                let cells = unsafe { Box::from_raw(cells_ptr) };
+                for cell in cells.iter() {
+                    if cell.kind() == XLTYPE_STR {
+                        // SAFETY: xltypeStr selects the owned length-prefixed UTF-16 buffer.
+                        let ptr = unsafe { cell.value.string };
+                        if !ptr.is_null() {
+                            // SAFETY: `owned_string` stored `len - 1` at `ptr[0]` in a boxed slice.
+                            let total_units = usize::from(unsafe { *ptr }) + 1;
+                            let str_slice = std::ptr::slice_from_raw_parts_mut(ptr, total_units);
+                            // SAFETY: Each string cell owns its boxed UTF-16 slice exclusively.
+                            drop(unsafe { Box::from_raw(str_slice) });
+                        }
+                    }
+                }
             }
         }
     });
@@ -211,6 +280,116 @@ pub unsafe fn triangle(input: *const Xloper12) -> Result<Triangle, i32> {
         }
     }
     Triangle::from_flat(n_origins, n_devs, data).map_err(|_| XLERR_NUM)
+}
+
+/// Marshal a square or ragged incremental Excel range into a cumulative [`Triangle`].
+pub unsafe fn incremental_triangle(input: *const Xloper12) -> Result<Triangle, i32> {
+    // SAFETY: Excel gives the worksheet function a borrowed, tagged XLOPER12.
+    let input = unsafe { input.as_ref() }.ok_or(XLERR_VALUE)?;
+    if input.kind() != XLTYPE_MULTI {
+        return Err(input.read_number().err().unwrap_or(XLERR_VALUE));
+    }
+    // SAFETY: xltypeMulti selects the array member.
+    let array = unsafe { input.value.array };
+    if !(2..=MAX_DIM).contains(&array.rows)
+        || !(2..=MAX_DIM).contains(&array.cols)
+        || array.cells.is_null()
+    {
+        return Err(XLERR_VALUE);
+    }
+    let n_origins = array.rows as usize;
+    let n_devs = array.cols as usize;
+    let total = n_origins.checked_mul(n_devs).ok_or(XLERR_VALUE)?;
+    // SAFETY: Excel provides `rows * cols` initialized cells, valid until this call returns.
+    let cells = unsafe { std::slice::from_raw_parts(array.cells, total) };
+    let mut rows: Vec<Vec<f64>> = Vec::with_capacity(n_origins);
+    for row_cells in cells.chunks_exact(n_devs) {
+        let mut seen_blank = false;
+        let mut row = Vec::with_capacity(n_devs);
+        for cell in row_cells {
+            if cell.kind() == XLTYPE_NIL {
+                seen_blank = true;
+            } else if seen_blank {
+                return Err(cell.read_number().err().unwrap_or(XLERR_VALUE));
+            } else {
+                let value = cell.read_number()?;
+                if !value.is_finite() {
+                    return Err(XLERR_NUM);
+                }
+                row.push(value);
+            }
+        }
+        if row.is_empty() {
+            return Err(XLERR_VALUE);
+        }
+        rows.push(row);
+    }
+    let slices: Vec<&[f64]> = rows.iter().map(Vec::as_slice).collect();
+    Triangle::from_incremental_rows(&slices).map_err(|_| XLERR_NUM)
+}
+
+/// Marshal a 1D Excel range (`N × 1` column or `1 × N` row) of arbitrary length `>= 1`.
+pub unsafe fn vector_any(input: *const Xloper12) -> Result<Vec<f64>, i32> {
+    // SAFETY: Excel gives the worksheet function a borrowed, tagged XLOPER12.
+    let input = unsafe { input.as_ref() }.ok_or(XLERR_VALUE)?;
+    if input.kind() != XLTYPE_MULTI {
+        let v = input.read_number()?;
+        return if v.is_finite() {
+            Ok(vec![v])
+        } else {
+            Err(XLERR_NUM)
+        };
+    }
+    // SAFETY: xltypeMulti selects the array member.
+    let array = unsafe { input.value.array };
+    if array.cells.is_null() || array.rows <= 0 || array.cols <= 0 {
+        return Err(XLERR_VALUE);
+    }
+    if array.rows != 1 && array.cols != 1 {
+        return Err(XLERR_VALUE);
+    }
+    let len = (array.rows as usize)
+        .checked_mul(array.cols as usize)
+        .ok_or(XLERR_VALUE)?;
+    // SAFETY: Excel provides `rows * cols` initialized cells, valid until this call returns.
+    let cells = unsafe { std::slice::from_raw_parts(array.cells, len) };
+    let mut out = Vec::with_capacity(len);
+    for cell in cells {
+        let v = cell.read_number()?;
+        if !v.is_finite() {
+            return Err(XLERR_NUM);
+        }
+        out.push(v);
+    }
+    Ok(out)
+}
+
+/// Marshal a dense 2D numeric Excel range (`R × C`, `R >= 2`, `C >= 2`) in row-major order.
+pub unsafe fn matrix(input: *const Xloper12) -> Result<(usize, usize, Vec<f64>), i32> {
+    // SAFETY: Excel gives the worksheet function a borrowed, tagged XLOPER12.
+    let input = unsafe { input.as_ref() }.ok_or(XLERR_VALUE)?;
+    if input.kind() != XLTYPE_MULTI {
+        return Err(input.read_number().err().unwrap_or(XLERR_VALUE));
+    }
+    // SAFETY: xltypeMulti selects the array member.
+    let array = unsafe { input.value.array };
+    if array.rows < 2 || array.cols < 2 || array.cells.is_null() {
+        return Err(XLERR_VALUE);
+    }
+    let rows = array.rows as usize;
+    let cols = array.cols as usize;
+    let total = rows.checked_mul(cols).ok_or(XLERR_VALUE)?;
+    // SAFETY: Excel provides `rows * cols` initialized cells, valid until this call returns.
+    let cells = unsafe { std::slice::from_raw_parts(array.cells, total) };
+    let mut data = Vec::with_capacity(total);
+    for cell in cells {
+        let v = cell.read_number()?;
+        if !v.is_finite() {
+            return Err(XLERR_NUM);
+        }
+        data.push(v);
+    }
+    Ok((rows, cols, data))
 }
 
 /// Marshal a 1D Excel range (`N × 1` column or `1 × N` row) into a `Vec<f64>` of length `expected_len`.
@@ -392,6 +571,34 @@ pub unsafe fn opt_string(input: *const Xloper12) -> Result<Option<String>, i32> 
     Ok(Some(input.read_string()?.trim().to_ascii_lowercase()))
 }
 
+/// Marshal an optional boolean (accepts Excel `TRUE`/`FALSE`, numeric `0`/`1`, or `"true"`/`"false"`).
+pub unsafe fn opt_bool(input: *const Xloper12, default: bool) -> Result<bool, i32> {
+    // SAFETY: Excel gives the worksheet function a borrowed, tagged XLOPER12.
+    let input = unsafe { input.as_ref() }.ok_or(XLERR_VALUE)?;
+    if input.is_omitted() {
+        return Ok(default);
+    }
+    match input.kind() {
+        // SAFETY: xltypeBool uses the integer member (0 = FALSE, nonzero = TRUE).
+        XLTYPE_BOOL => Ok(unsafe { input.value.integer } != 0),
+        XLTYPE_NUM | XLTYPE_INT => {
+            let v = input.read_number()?;
+            if !v.is_finite() {
+                return Err(XLERR_NUM);
+            }
+            Ok(v != 0.0)
+        }
+        XLTYPE_STR => match input.read_string()?.trim().to_ascii_lowercase().as_str() {
+            "true" | "yes" | "1" => Ok(true),
+            "false" | "no" | "0" => Ok(false),
+            _ => Err(XLERR_VALUE),
+        },
+        // SAFETY: xltypeErr uses the integer member for the error code.
+        XLTYPE_ERR => Err(unsafe { input.value.integer }),
+        _ => Err(XLERR_VALUE),
+    }
+}
+
 type ProcAddress = unsafe extern "system" fn();
 type ExcelCallback = unsafe extern "system" fn(i32, i32, *mut *mut Xloper12, *mut Xloper12) -> i32;
 
@@ -439,7 +646,8 @@ struct Function {
     help: &'static str,
 }
 
-const FUNCTIONS: [Function; 13] = [
+const FUNCTIONS: [Function; 39] = [
+    // 1. Triangle Transforms, Development Factors & Cashflows (6)
     Function {
         export: "rk_xll_ldfs",
         signature: "QQQQ$",
@@ -454,6 +662,35 @@ const FUNCTIONS: [Function; 13] = [
         arguments: "triangle,curve",
         help: "Fit parametric tail factor [tail, intercept, slope, R^2] (bondy|gbondy|exp|invpower|weibull).",
     },
+    Function {
+        export: "rk_xll_project_triangle",
+        signature: "QQQQ$",
+        name: "RK.PROJECT_TRIANGLE",
+        arguments: "triangle,tail,method",
+        help: "Squared-off completed cumulative triangle (adds ultimate column when tail != 1.0).",
+    },
+    Function {
+        export: "rk_xll_incremental",
+        signature: "QQ$",
+        name: "RK.INCREMENTAL",
+        arguments: "triangle",
+        help: "Convert cumulative triangle to incremental triangle (blanks in unobserved cells).",
+    },
+    Function {
+        export: "rk_xll_cumulative",
+        signature: "QQ$",
+        name: "RK.CUMULATIVE",
+        arguments: "incremental_triangle",
+        help: "Convert incremental triangle to cumulative triangle (blanks in unobserved cells).",
+    },
+    Function {
+        export: "rk_xll_cashflows",
+        signature: "QQQQ$",
+        name: "RK.CASHFLOWS",
+        arguments: "triangle,tail,method",
+        help: "Future calendar-year expected payout schedule [year_offset, payment, cum_pct_paid].",
+    },
+    // 2. Deterministic Reserving & LAE (12)
     Function {
         export: "rk_xll_chain_ladder",
         signature: "QQQQ$",
@@ -497,6 +734,49 @@ const FUNCTIONS: [Function; 13] = [
         help: "Munich Chain Ladder [paid_ult, paid_res, inc_ult, inc_res] by origin + total row.",
     },
     Function {
+        export: "rk_xll_incremental_additive",
+        signature: "QQQQ$",
+        name: "RK.INCREMENTAL_ADDITIVE",
+        arguments: "triangle,exposure,trend",
+        help: "Incremental Additive [ultimate, reserve] by origin + total row (optional annual trend).",
+    },
+    Function {
+        export: "rk_xll_case_outstanding",
+        signature: "QQQ$",
+        name: "RK.CASE_OUTSTANDING",
+        arguments: "paid,incurred",
+        help: "Case Outstanding development [ultimate, reserve, ibnr] by origin + total row.",
+    },
+    Function {
+        export: "rk_xll_separation",
+        signature: "QQQQ$",
+        name: "RK.SEPARATION",
+        arguments: "triangle,exposures,method",
+        help: "Taylor Separation [ultimate, reserve, delay_prop, cal_index] + total (geometric|arithmetic).",
+    },
+    Function {
+        export: "rk_xll_murphy",
+        signature: "QQQQQ$",
+        name: "RK.MURPHY",
+        arguments: "triangle,delta,include_intercept,tail",
+        help: "Murphy (1994) weighted regression [ultimate, reserve, se] by origin + total row.",
+    },
+    Function {
+        export: "rk_xll_credibility_cl",
+        signature: "QQQQQ$",
+        name: "RK.CREDIBILITY_CL",
+        arguments: "triangle,prior_ldfs,tau_sq,tail",
+        help: "Gisler-Wuthrich (2008) Credibility Chain Ladder [ultimate, reserve, se] + total row.",
+    },
+    Function {
+        export: "rk_xll_ulae",
+        signature: "QQQQQQ$",
+        name: "RK.ULAE",
+        arguments: "paid_ulae,paid_loss,case_reserves,ibnr,opening_weight",
+        help: "Paid-to-Paid ULAE estimator [selected_ratio, reserve_base, ulae_reserve].",
+    },
+    // 3. Stochastic, Bayesian & Solvency II (9)
+    Function {
         export: "rk_xll_mack",
         signature: "QQQ$",
         name: "RK.MACK",
@@ -518,6 +798,49 @@ const FUNCTIONS: [Function; 13] = [
         help: "ODP residual bootstrap [mean, sd, p50, p75, p90, p95, p99, tvar95, tvar99] (shapland|ev).",
     },
     Function {
+        export: "rk_xll_bootstrap_cdr",
+        signature: "QQQQQ$",
+        name: "RK.BOOTSTRAP_CDR",
+        arguments: "triangle,iterations,seed,tail",
+        help: "1-year Solvency II CDR ODP bootstrap [mean, sd, p50, p75, p90, p95, p99, tvar95, tvar99].",
+    },
+    Function {
+        export: "rk_xll_clark_mle",
+        signature: "QQQ$",
+        name: "RK.CLARK_MLE",
+        arguments: "triangle,curve",
+        help: "Clark (2003) LDF MLE [ultimate, reserve, proc_se, param_se, total_se] + total (loglogistic|weibull).",
+    },
+    Function {
+        export: "rk_xll_mack_bf",
+        signature: "QQQQQ$",
+        name: "RK.MACK_BF",
+        arguments: "triangle,expected_ultimates,prior_se,prior_corr",
+        help: "Mack (2008) stochastic BF [ultimate, reserve, proc_se, est_se, total_se] + total row.",
+    },
+    Function {
+        export: "rk_xll_paid_incurred_chain",
+        signature: "QQQ$",
+        name: "RK.PAID_INCURRED_CHAIN",
+        arguments: "paid,incurred",
+        help: "Merz-Wuthrich (2010) Paid-Incurred Chain [ultimate, reserve, se, incurred_weight] + total.",
+    },
+    Function {
+        export: "rk_xll_hertig",
+        signature: "QQ$",
+        name: "RK.HERTIG",
+        arguments: "triangle",
+        help: "Hertig (1985) log-normal stochastic reserving [ultimate, reserve, se, skewness] + total.",
+    },
+    Function {
+        export: "rk_xll_bayesian_odp",
+        signature: "QQ$",
+        name: "RK.BAYESIAN_ODP",
+        arguments: "triangle",
+        help: "Bayesian ODP Laplace [reserve, se] by origin + total row.",
+    },
+    // 4. Diagnostics, Backtest, Roll-Forward & Subannual (6)
+    Function {
         export: "rk_xll_mack_tests",
         signature: "QQ$",
         name: "RK.MACK_TESTS",
@@ -525,11 +848,82 @@ const FUNCTIONS: [Function; 13] = [
         help: "Mack (1994) Appendix G/H tests [corr_t, corr_p, cal_z, cal_p].",
     },
     Function {
+        export: "rk_xll_diagnostics",
+        signature: "QQ$",
+        name: "RK.DIAGNOSTICS",
+        arguments: "triangle",
+        help: "Triangle health & Mack test summary table [metric, value].",
+    },
+    Function {
+        export: "rk_xll_backtest",
+        signature: "QQQQ$",
+        name: "RK.BACKTEST",
+        arguments: "triangle,holdout,tail",
+        help: "Holdout backtest across standard LDF selectors [selector, mape, rmse, mean_error].",
+    },
+    Function {
+        export: "rk_xll_rollforward",
+        signature: "QQQQ$",
+        name: "RK.ROLLFORWARD",
+        arguments: "prior_triangle,current_triangle,tail",
+        help: "Reserve roll-forward [old_ult, new_ult, activity, d_ult, old_res, new_res, d_res] + total.",
+    },
+    Function {
+        export: "rk_xll_interp_pattern",
+        signature: "QQQQQ$",
+        name: "RK.INTERP_PATTERN",
+        arguments: "anchor_ages,anchor_cdfs,target_ages,method",
+        help: "Subannual CDF interpolation [age, cdf, pct_reported] (exp|invpower|swimon|weibull|ivf12|linear_cdf|linear_pct).",
+    },
+    Function {
+        export: "rk_xll_asymmetric_cl",
+        signature: "QQQQQQQ$",
+        name: "RK.ASYMMETRIC_CL",
+        arguments: "triangle,origin_step,dev_step,val_offset,method,tail",
+        help: "Subannual asymmetric Chain Ladder [latest_age, cdf, ultimate, ibnr] + total row.",
+    },
+    // 5. Capital, Dependence & Excess Layer Pricing (6)
+    Function {
+        export: "rk_xll_risk_metrics",
+        signature: "QQQ$",
+        name: "RK.RISK_METRICS",
+        arguments: "samples,alpha",
+        help: "Empirical distribution risk metrics [mean, sd, p50, var_alpha, tvar_alpha, rvar_50_alpha].",
+    },
+    Function {
+        export: "rk_xll_euler_allocation",
+        signature: "QQQ$",
+        name: "RK.EULER_ALLOCATION",
+        arguments: "loss_matrix,alpha",
+        help: "Euler TVaR capital allocation [mean, standalone_tvar, alloc_total, alloc_cap, share, div_credit] + total.",
+    },
+    Function {
+        export: "rk_xll_iman_conover",
+        signature: "QQQQ$",
+        name: "RK.IMAN_CONOVER",
+        arguments: "marginals,corr_matrix,seed",
+        help: "Iman-Conover rank-correlation reordering of S x L marginal simulation matrix.",
+    },
+    Function {
         export: "rk_xll_layer_lognormal",
         signature: "QQQQQ$",
         name: "RK.LAYER_LOGNORMAL",
         arguments: "mean,cv,attachment,limit",
         help: "Lognormal excess layer [expected_loss, layer_ratio, lev_att, lev_top, prob_attach].",
+    },
+    Function {
+        export: "rk_xll_layer_severity",
+        signature: "QQQQQQ$",
+        name: "RK.LAYER_SEVERITY",
+        arguments: "dist,param1,param2,attachment,limit",
+        help: "General excess layer (lognormal|lognormal_cv|pareto|spp|exp|gpd) [exp_loss, ratio, lev_att, lev_top, surv_att].",
+    },
+    Function {
+        export: "rk_xll_aggregate_loss",
+        signature: "QQQQQ$",
+        name: "RK.AGGREGATE_LOSS",
+        arguments: "freq_mean,sev_mean,sev_cv,alpha",
+        help: "Compound Poisson-Lognormal FFT aggregate loss [mean, sd, p50, var_alpha, tvar_alpha].",
     },
 ];
 

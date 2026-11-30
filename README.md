@@ -331,21 +331,69 @@ In 64-bit desktop Excel for Windows, go to **File → Options → Add-ins → Ma
 
 If Excel blocks a downloaded XLL, verify it against the release checksum before unblocking the file. [Microsoft's instructions for unblocking a single trusted XLL](https://support.microsoft.com/en-gb/excel/excel-is-blocking-untrusted-xll-add-ins-by-default)
 
+#### Triangle Transforms, Development Factors & Cashflows
+
 | Formula | Spill columns in order | Notes |
 | :--- | :--- | :--- |
 | `=RK.LDFS(A1:D4, [method], [tail])` | LDF, CDF, % reported | `method`: `vw`, `simple`, `median`, `exhilo`, `geo`, `lastN` |
 | `=RK.TAIL_FIT(A1:D4, [curve])` | Tail factor, intercept, slope, R² | `curve`: `bondy`, `gbondy`, `exp`, `invpower`, `weibull` |
+| `=RK.PROJECT_TRIANGLE(A1:D4, [tail], [method])` | Full squared-off cumulative matrix | Appends ultimate column when `tail != 1.0` |
+| `=RK.INCREMENTAL(A1:D4)` | Incremental triangle | Preserves blank cells in unobserved lower-right |
+| `=RK.CUMULATIVE(A1:D4)` | Cumulative triangle | Converts an incremental triangle to cumulative |
+| `=RK.CASHFLOWS(A1:D4, [tail], [method])` | Year offset, payment, cum % of reserve | Future calendar-year expected payout schedule |
+
+#### Deterministic Reserving & LAE
+
+| Formula | Spill columns in order | Notes |
+| :--- | :--- | :--- |
 | `=RK.CHAIN_LADDER(A1:D4, [tail], [method])` | Ultimate, reserve (+ total row) | Supports square & ragged triangles |
 | `=RK.BF(A1:D4, F1:F4, [tail], [method])` | Ultimate, reserve (+ total row) | Bornhuetter–Ferguson (`F1:F4` = expected ultimates) |
 | `=RK.BENKTANDER(A1:D4, F1:F4, [iters], [tail])` | Ultimate, reserve, credibility Z (+ total) | `iters` defaults to `2` (classical Benktander) |
 | `=RK.CAPE_COD(A1:D4, F1:F4, [tail], [decay])` | Ultimate, reserve, ELR (+ total row) | Omit `decay` for Cape Cod; pass `(0,1]` for Gluck GCC |
 | `=RK.BROSIUS(A1:D4, [tail])` | Ultimate, reserve (+ total row) | Brosius (1993) OLS credibility |
 | `=RK.MUNICH_CL(A1:D4, F1:I4, [p_tail], [i_tail])` | Paid ult/res, incurred ult/res (+ total) | Quarg & Mack (2004) bivariate paid/incurred CL |
+| `=RK.INCREMENTAL_ADDITIVE(A1:D4, F1:F4, [trend])` | Ultimate, reserve (+ total row) | Exposure-based Incremental Additive (optional annual trend) |
+| `=RK.CASE_OUTSTANDING(A1:D4, F1:I4)` | Ultimate, reserve, IBNR (+ total row) | Paid-to-case and case-to-case development |
+| `=RK.SEPARATION(A1:D4, F1:F4, [method])` | Ultimate, reserve, delay prop, cal index (+ total) | Taylor Separation (`geometric` or `arithmetic`) |
+| `=RK.MURPHY(A1:D4, [delta], [intercept], [tail])` | Ultimate, reserve, SE (+ total row) | Murphy (1994) weighted regression (`delta`: 0, 1, 2) |
+| `=RK.CREDIBILITY_CL(A1:D4, F1:H1, F2:H2, [tail])` | Ultimate, reserve, SE (+ total row) | Gisler & Wüthrich (2008) Bühlmann–Straub CL |
+| `=RK.ULAE(A1:A5, B1:B5, case, ibnr, [w_open])` | Selected ratio, reserve base, ULAE reserve | Classical Paid-to-Paid ULAE (`w_open` defaults to `0.5`) |
+
+#### Stochastic, Bayesian & Solvency II
+
+| Formula | Spill columns in order | Notes |
+| :--- | :--- | :--- |
 | `=RK.MACK(A1:D4, [tail])` | Ultimate, reserve, SE (+ total row) | Mack (1993) distribution-free SE with covariance |
 | `=RK.MERZ_WUTHRICH(A1:D4)` | Ultimate, reserve, CDR SE, emergence (+ total) | Solvency II 1-year Claims Development Result |
 | `=RK.BOOTSTRAP_ODP(A1:D4, [iters], [seed], [tail], [preset])` | Mean, SD, p50/75/90/95/99, TVaR95/99 | `preset`: `shapland` (default) or `ev` |
+| `=RK.BOOTSTRAP_CDR(A1:D4, [iters], [seed], [tail])` | Mean, SD, p50/75/90/95/99, TVaR95/99 | 1-year Solvency II CDR bootstrap distribution |
+| `=RK.CLARK_MLE(A1:D4, [curve])` | Ultimate, reserve, proc/param/total SE (+ total) | Clark (2003) MLE (`loglogistic` or `weibull`) |
+| `=RK.MACK_BF(A1:D4, F1:F4, G1:G4, [prior_corr])` | Ultimate, reserve, proc/est/total SE (+ total) | Mack (2008) analytical stochastic BF |
+| `=RK.PAID_INCURRED_CHAIN(A1:D4, F1:I4)` | Ultimate, reserve, SE, incurred weight (+ total) | Merz & Wüthrich (2010) Paid-Incurred Chain |
+| `=RK.HERTIG(A1:D4)` | Ultimate, reserve, SE, skewness (+ total) | Hertig (1985) closed-form log-normal reserving |
+| `=RK.BAYESIAN_ODP(A1:D4)` | Reserve, SE (+ total row) | Bayesian ODP Laplace approximation |
+
+#### Diagnostics, Backtesting, Roll-Forward & Subannual
+
+| Formula | Spill columns in order | Notes |
+| :--- | :--- | :--- |
 | `=RK.MACK_TESTS(A1:D4)` | Corr T-stat, corr p-val, cal Z-stat, cal p-val | Mack (1994) Appendix G & H assumption tests |
+| `=RK.DIAGNOSTICS(A1:D4)` | Metric name, value (10 rows) | Labeled triangle health & Mack diagnostic table |
+| `=RK.BACKTEST(A1:D4, [holdout], [tail])` | Selector, MAPE, RMSE, mean error | Holdout backtest across standard LDF selector family |
+| `=RK.ROLLFORWARD(A1:D4, F1:I4, [tail])` | Old/new ult, activity, Δult, old/new res, Δres (+ total) | Actual vs. Expected reserve roll-forward |
+| `=RK.INTERP_PATTERN(A1:D1, A2:D2, A3:C3, [method])` | Age (months), CDF, % reported | `method`: `exp`, `invpower`, `swimon`, `weibull`, `ivf12`, `linear_cdf`, `linear_pct` |
+| `=RK.ASYMMETRIC_CL(A1:D4, o_step, d_step, first_age, [method], [tail])` | Latest age, CDF, ultimate, IBNR (+ total) | Subannual/interim asymmetric Chain Ladder |
+
+#### Capital, Dependence & Excess Layer Pricing
+
+| Formula | Spill columns in order | Notes |
+| :--- | :--- | :--- |
+| `=RK.RISK_METRICS(A1:A1000, [alpha])` | Mean, SD, p50, VaR, TVaR, RVaR(50%, α) | Coherent empirical distribution risk measures |
+| `=RK.EULER_ALLOCATION(A1:C1000, [alpha])` | Mean, standalone TVaR, alloc total/cap, share, div credit (+ total) | Exact Euler TVaR capital allocation across lines |
+| `=RK.IMAN_CONOVER(A1:C1000, E1:G3, [seed])` | Reordered `S × L` matrix | Induces target rank correlation across marginals |
 | `=RK.LAYER_LOGNORMAL(mean, cv, att, limit)` | Layer loss, layer ratio, LEV(att), LEV(top), S(att) | Closed-form lognormal excess layer pricing |
+| `=RK.LAYER_SEVERITY(dist, p1, p2, att, limit)` | Layer loss, layer ratio, LEV(att), LEV(top), S(att) | `dist`: `lognormal`, `lognormal_cv`, `pareto`, `spp`, `exp`, `gpd` |
+| `=RK.AGGREGATE_LOSS(lambda, sev_mean, sev_cv, [alpha])` | Mean, SD, p50, VaR, TVaR | Compound Poisson–Lognormal FFT aggregate loss |
 
 Use a square or ragged/rectangular cumulative triangle of up to 512×512 with the oldest origin first, development ages left to right, and blank cells to the right of each row's observed prefix (no interior gaps). Optional tail arguments accept either a numeric factor `>= 1.0` (default `1.0`) or a parametric curve name (`"bondy"`, `"gbondy"`, `"exp"`, `"invpower"`, `"weibull"`). Invalid layouts or input types return `#VALUE!`. Numeric validation failures return `#NUM!`.
 

@@ -1,8 +1,24 @@
 use super::*;
-use crate::{
-    rk_xll_benktander, rk_xll_bf, rk_xll_bootstrap_odp, rk_xll_brosius, rk_xll_cape_cod,
-    rk_xll_chain_ladder, rk_xll_layer_lognormal, rk_xll_ldfs, rk_xll_mack, rk_xll_mack_tests,
-    rk_xll_merz_wuthrich, rk_xll_munich_cl, rk_xll_tail_fit,
+use crate::udf_capital::{
+    rk_xll_aggregate_loss, rk_xll_euler_allocation, rk_xll_iman_conover, rk_xll_layer_lognormal,
+    rk_xll_layer_severity, rk_xll_risk_metrics,
+};
+use crate::udf_deterministic::{
+    rk_xll_benktander, rk_xll_bf, rk_xll_brosius, rk_xll_cape_cod, rk_xll_case_outstanding,
+    rk_xll_chain_ladder, rk_xll_credibility_cl, rk_xll_incremental_additive, rk_xll_munich_cl,
+    rk_xll_murphy, rk_xll_separation, rk_xll_ulae,
+};
+use crate::udf_diagnostics::{
+    rk_xll_asymmetric_cl, rk_xll_backtest, rk_xll_diagnostics, rk_xll_interp_pattern,
+    rk_xll_mack_tests, rk_xll_rollforward,
+};
+use crate::udf_stochastic::{
+    rk_xll_bayesian_odp, rk_xll_bootstrap_cdr, rk_xll_bootstrap_odp, rk_xll_clark_mle,
+    rk_xll_hertig, rk_xll_mack, rk_xll_mack_bf, rk_xll_merz_wuthrich, rk_xll_paid_incurred_chain,
+};
+use crate::udf_triangle::{
+    rk_xll_cashflows, rk_xll_cumulative, rk_xll_incremental, rk_xll_ldfs, rk_xll_project_triangle,
+    rk_xll_tail_fit,
 };
 
 fn sample() -> [Xloper12; 16] {
@@ -102,6 +118,28 @@ unsafe fn assert_error(result: *mut Xloper12, expected: i32) {
     assert_eq!(result_ref.read_number(), Err(expected));
     // SAFETY: The XLL gave the caller ownership of this result.
     unsafe { xlAutoFree12(result) };
+}
+
+unsafe fn verify_table_shape(
+    result: *mut Xloper12,
+    expected_rows: Option<i32>,
+    expected_cols: i32,
+) -> (i32, i32) {
+    // SAFETY: The caller supplies a live worksheet result from the XLL.
+    let result_ref = unsafe { &*result };
+    assert_eq!(result_ref.kind, XLTYPE_MULTI | XL_BIT_DLL_FREE);
+    // SAFETY: The checked tag selects the array member.
+    let array = unsafe { result_ref.value.array };
+    if let Some(r) = expected_rows {
+        assert_eq!(array.rows, r);
+    } else {
+        assert!(array.rows > 0);
+    }
+    assert_eq!(array.cols, expected_cols);
+    let shape = (array.rows, array.cols);
+    // SAFETY: The XLL gave the caller ownership of this result (including any owned string cells).
+    unsafe { xlAutoFree12(result) };
+    shape
 }
 
 #[test]
@@ -312,5 +350,246 @@ fn worksheet_errors_are_excel_errors_and_can_be_freed() {
         );
         assert_error(rk_xll_mack(&valid, null()), XLERR_VALUE);
         xlAutoFree12(null_mut());
+    }
+}
+
+#[test]
+fn triangle_transforms_and_cashflow_udfs_work() {
+    let mut cells = sample();
+    let tri = range_2d(&mut cells, 4, 4);
+    let miss = missing();
+    let tail = Xloper12::number(1.05);
+
+    let mut inc_cells = [
+        Some(100.0),
+        Some(60.0),
+        Some(35.0),
+        Some(10.0),
+        Some(120.0),
+        Some(70.0),
+        Some(42.0),
+        None,
+        Some(135.0),
+        Some(83.0),
+        None,
+        None,
+        Some(150.0),
+        None,
+        None,
+        None,
+    ]
+    .map(|v| v.map_or_else(Xloper12::nil, Xloper12::number));
+    let inc = range_2d(&mut inc_cells, 4, 4);
+
+    // SAFETY: All XLOPER12 arguments and backing buffers are live for these calls.
+    unsafe {
+        let proj = copy_matrix(rk_xll_project_triangle(&tri, &miss, &miss), 4, 4);
+        assert_close(proj[3], 205.0, 1e-9);
+        assert!(proj[15] > 150.0);
+
+        let proj_tail = copy_matrix(rk_xll_project_triangle(&tri, &tail, &miss), 4, 5);
+        assert_close(proj_tail[4], 205.0 * 1.05, 1e-9);
+
+        verify_table_shape(rk_xll_incremental(&tri), Some(4), 4);
+        verify_table_shape(rk_xll_cumulative(&inc), Some(4), 4);
+
+        let cf = copy_matrix(rk_xll_cashflows(&tri, &miss, &miss), 3, 3);
+        assert_close(cf[8], 1.0, 1e-9); // final cumulative % of reserve == 100%
+        let sum_payments = cf[1] + cf[4] + cf[7];
+        assert_close(sum_payments, 231.311_795, 1e-4);
+    }
+}
+
+#[test]
+fn extended_deterministic_and_lae_udfs_work() {
+    let mut paid_cells = sample();
+    let mut inc_cells = sample_incurred();
+    let paid = range_2d(&mut paid_cells, 4, 4);
+    let inc = range_2d(&mut inc_cells, 4, 4);
+    let miss = missing();
+
+    let mut exp_cells = [100.0, 115.0, 130.0, 145.0].map(Xloper12::number);
+    let exp = range_2d(&mut exp_cells, 4, 1);
+
+    let mut prior_ldfs_cells = [1.6, 1.2, 1.05].map(Xloper12::number);
+    let prior_ldfs = range_2d(&mut prior_ldfs_cells, 1, 3);
+    let mut tau_sq_cells = [0.02, 0.01, 0.005].map(Xloper12::number);
+    let tau_sq = range_2d(&mut tau_sq_cells, 1, 3);
+
+    let mut paid_ulae_cells = [12.0, 14.0, 15.0].map(Xloper12::number);
+    let paid_ulae = range_2d(&mut paid_ulae_cells, 3, 1);
+    let mut paid_loss_cells = [120.0, 135.0, 150.0].map(Xloper12::number);
+    let paid_loss = range_2d(&mut paid_loss_cells, 3, 1);
+
+    // SAFETY: All XLOPER12 arguments and backing buffers are live for these calls.
+    unsafe {
+        let ia = copy_matrix(rk_xll_incremental_additive(&paid, &exp, &miss), 5, 2);
+        let co = copy_matrix(rk_xll_case_outstanding(&paid, &inc), 5, 3);
+        let sep = copy_matrix(rk_xll_separation(&paid, &exp, &miss), 5, 4);
+        let murphy = copy_matrix(rk_xll_murphy(&paid, &miss, &miss, &miss), 5, 3);
+        let cred = copy_matrix(
+            rk_xll_credibility_cl(&paid, &prior_ldfs, &tau_sq, &miss),
+            5,
+            3,
+        );
+        let ulae = copy_matrix(
+            rk_xll_ulae(
+                &paid_ulae,
+                &paid_loss,
+                &Xloper12::number(50.0),
+                &Xloper12::number(100.0),
+                &miss,
+            ),
+            1,
+            3,
+        );
+
+        assert!(ia[9] > 0.0 && co[13].is_finite() && sep[17] > 0.0);
+        assert!(murphy[14] > 0.0 && cred[14] > 0.0);
+        assert_close(ulae[1], 125.0, 1e-9); // 0.5 * 50 + 100
+        assert!(ulae[2] > 0.0);
+    }
+}
+
+#[test]
+fn extended_stochastic_and_bayesian_udfs_work() {
+    let mut paid_cells = sample();
+    let mut inc_cells = sample_incurred();
+    let paid = range_2d(&mut paid_cells, 4, 4);
+    let inc = range_2d(&mut inc_cells, 4, 4);
+    let miss = missing();
+
+    let mut exp_ult_cells = [210.0, 250.0, 280.0, 310.0].map(Xloper12::number);
+    let exp_ult = range_2d(&mut exp_ult_cells, 4, 1);
+    let mut prior_se_cells = [15.0, 20.0, 25.0, 30.0].map(Xloper12::number);
+    let prior_se = range_2d(&mut prior_se_cells, 4, 1);
+
+    // SAFETY: All XLOPER12 arguments and backing buffers are live for these calls.
+    unsafe {
+        let cdr_boot = copy_matrix(
+            rk_xll_bootstrap_cdr(
+                &paid,
+                &Xloper12::number(100.0),
+                &Xloper12::number(42.0),
+                &miss,
+            ),
+            1,
+            9,
+        );
+        let clark = copy_matrix(rk_xll_clark_mle(&paid, &miss), 5, 5);
+        let mbf = copy_matrix(rk_xll_mack_bf(&paid, &exp_ult, &prior_se, &miss), 5, 5);
+        let pic = copy_matrix(rk_xll_paid_incurred_chain(&paid, &inc), 5, 4);
+        let hertig = copy_matrix(rk_xll_hertig(&paid), 5, 4);
+        let bodp = copy_matrix(rk_xll_bayesian_odp(&paid), 5, 2);
+
+        assert!(cdr_boot[8] >= cdr_boot[7]);
+        assert!(clark[24] > 0.0 && mbf[24] > 0.0 && pic[18] > 0.0);
+        assert!(hertig[18] > 0.0 && bodp[9] > 0.0);
+    }
+}
+
+#[test]
+fn diagnostics_backtest_rollforward_and_subannual_udfs_work() {
+    let mut cells = sample();
+    let tri = range_2d(&mut cells, 4, 4);
+    let miss = missing();
+
+    let mut anchor_ages_cells = [12.0, 24.0, 36.0, 48.0].map(Xloper12::number);
+    let anchor_ages = range_2d(&mut anchor_ages_cells, 1, 4);
+    let mut anchor_cdfs_cells = [2.2, 1.4, 1.15, 1.05].map(Xloper12::number);
+    let anchor_cdfs = range_2d(&mut anchor_cdfs_cells, 1, 4);
+    let mut target_ages_cells = [15.0, 21.0, 30.0].map(Xloper12::number);
+    let target_ages = range_2d(&mut target_ages_cells, 1, 3);
+
+    // SAFETY: All XLOPER12 arguments and backing buffers are live for these calls.
+    unsafe {
+        verify_table_shape(rk_xll_diagnostics(&tri), Some(10), 2);
+        verify_table_shape(rk_xll_backtest(&tri, &miss, &miss), None, 4);
+
+        let rf = copy_matrix(rk_xll_rollforward(&tri, &tri, &miss), 5, 7);
+        assert_close(rf[31], 0.0, 1e-9); // change_in_ultimate == 0 when prior == current
+
+        let pat = copy_matrix(
+            rk_xll_interp_pattern(&anchor_ages, &anchor_cdfs, &target_ages, &miss),
+            3,
+            3,
+        );
+        assert!(pat[1] > pat[4] && pat[4] > pat[7]); // monotonically decreasing CDFs
+
+        let acl = copy_matrix(
+            rk_xll_asymmetric_cl(
+                &tri,
+                &Xloper12::number(12.0),
+                &Xloper12::number(12.0),
+                &Xloper12::number(12.0),
+                &miss,
+                &miss,
+            ),
+            5,
+            4,
+        );
+        assert_close(acl[19], 231.311_795, 1e-4);
+    }
+}
+
+#[test]
+fn capital_dependence_excess_and_aggregate_udfs_work() {
+    let miss = missing();
+
+    let mut samples_cells = [100.0, 120.0, 140.0, 180.0, 250.0, 400.0].map(Xloper12::number);
+    let samples = range_2d(&mut samples_cells, 6, 1);
+
+    let mut loss_mat_cells = [
+        10.0, 20.0, 15.0, 25.0, 22.0, 18.0, 30.0, 35.0, 50.0, 60.0, 80.0, 90.0,
+    ]
+    .map(Xloper12::number);
+    let loss_mat = range_2d(&mut loss_mat_cells, 6, 2);
+
+    let mut corr_cells = [1.0, 0.5, 0.5, 1.0].map(Xloper12::number);
+    let corr = range_2d(&mut corr_cells, 2, 2);
+
+    let mut pareto_buf = counted_string("pareto");
+    let pareto = string_arg(&mut pareto_buf);
+
+    // SAFETY: All XLOPER12 arguments and backing buffers are live for these calls.
+    unsafe {
+        let rm = copy_matrix(rk_xll_risk_metrics(&samples, &Xloper12::number(0.8)), 1, 6);
+        assert!(rm[4] >= rm[3]); // TVaR >= VaR
+
+        let alloc = copy_matrix(
+            rk_xll_euler_allocation(&loss_mat, &Xloper12::number(0.8)),
+            3,
+            6,
+        );
+        assert_close(alloc[2] + alloc[8], alloc[14], 1e-9); // Euler additivity
+
+        let ic = copy_matrix(rk_xll_iman_conover(&loss_mat, &corr, &miss), 6, 2);
+        assert_eq!(ic.len(), 12);
+
+        let layer = copy_matrix(
+            rk_xll_layer_severity(
+                &pareto,
+                &Xloper12::number(2.5),
+                &Xloper12::number(50_000.0),
+                &Xloper12::number(100_000.0),
+                &Xloper12::number(250_000.0),
+            ),
+            1,
+            5,
+        );
+        assert!(layer[0] > 0.0 && layer[1] > 0.0 && layer[1] <= 1.0);
+
+        let agg = copy_matrix(
+            rk_xll_aggregate_loss(
+                &Xloper12::number(5.0),
+                &Xloper12::number(10_000.0),
+                &Xloper12::number(1.0),
+                &Xloper12::number(0.95),
+            ),
+            1,
+            5,
+        );
+        assert_close(agg[0], 50_000.0, 2_000.0); // E[S] ~= lambda * E[X]
+        assert!(agg[4] >= agg[3]); // TVaR >= VaR
     }
 }
