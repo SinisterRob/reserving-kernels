@@ -268,9 +268,12 @@ Full citations and equation mappings live in [`docs/SOURCES.md`](https://github.
 cargo test --all-targets --all-features
 cargo test --doc --all-features
 
-# Run the Mack (1993) RAA worked example or JSON exhibit example
+# Run the worked examples
 cargo run --example mack_raa
 cargo run --example export_exhibit
+cargo run --example odp_bootstrap_capital
+cargo run --example multivariate_pic
+cargo run --example ragged_subannual
 
 # Run Criterion benchmarks (benches/kernels.rs & benches/triangle_algebra.rs)
 cargo bench --bench kernels -- --save-baseline main
