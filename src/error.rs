@@ -54,6 +54,15 @@ pub enum ReservingError {
     NotSquare,
     /// Input dimensions or vector lengths do not match the expected shape.
     ShapeMismatch,
+    /// A cumulative observation advanced from zero to a positive amount.
+    ZeroToPositiveDevelopment {
+        /// Zero-based origin row index.
+        origin: usize,
+        /// Zero-based development column at the start of the link.
+        from_dev: usize,
+        /// Zero-based development column at the end of the link.
+        to_dev: usize,
+    },
 }
 
 impl fmt::Display for ReservingError {
@@ -90,6 +99,14 @@ impl fmt::Display for ReservingError {
             Self::NotFinite => write!(f, "input contains NaN or infinite values"),
             Self::NotSquare => write!(f, "triangle must be square (n_origins == n_devs)"),
             Self::ShapeMismatch => write!(f, "input dimensions do not match expected shape"),
+            Self::ZeroToPositiveDevelopment {
+                origin,
+                from_dev,
+                to_dev,
+            } => write!(
+                f,
+                "zero-to-positive development at origin {origin}, development {from_dev} to {to_dev}"
+            ),
         }
     }
 }
@@ -100,7 +117,7 @@ impl std::error::Error for ReservingError {}
 mod tests {
     use super::*;
 
-    fn sample_cases() -> [(ReservingError, &'static str); 12] {
+    fn sample_cases() -> [(ReservingError, &'static str); 13] {
         [
             (
                 ReservingError::DivideByZero("development denominator"),
@@ -157,6 +174,14 @@ mod tests {
             (
                 ReservingError::ShapeMismatch,
                 "input dimensions do not match expected shape",
+            ),
+            (
+                ReservingError::ZeroToPositiveDevelopment {
+                    origin: 1,
+                    from_dev: 0,
+                    to_dev: 1,
+                },
+                "zero-to-positive development at origin 1, development 0 to 1",
             ),
         ]
     }

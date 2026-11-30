@@ -554,12 +554,16 @@ fn regression_mack_zero_cell_and_mack_bf_unbiased_process_variance() {
     use reserving_kernels::ReservingError;
     use reserving_kernels::stochastic::mack_bf::{self, BfPayoutEstimator, MackBfOptions};
 
-    // Mack must return DivideByZero when c_k == 0 && c_{k+1} > 0 instead of masking NaN SE to 0.
+    // Mack identifies the zero-to-positive observation that prevents a variance estimate.
     let zero_tri = Triangle::try_from_upper_rows(&[&[0.0, 50.0, 100.0], &[100.0, 150.0], &[120.0]])
         .expect("tri");
     assert!(matches!(
         zero_tri.mack(),
-        Err(ReservingError::DivideByZero(_))
+        Err(ReservingError::ZeroToPositiveDevelopment {
+            origin: 0,
+            from_dev: 0,
+            to_dev: 1,
+        })
     ));
 
     // Noiseless proportional triangle with 1.2x biased prior must still yield s_sq == 0.0.
