@@ -67,6 +67,9 @@ pub fn validate_premium(premium: &[f64], n_origins: usize) -> Result<(), Reservi
 
 /// Validate that observed cumulative rows are non-decreasing for a standard square view.
 pub(crate) fn validate_monotone_cumulative(t: &TriangleView<'_>) -> Result<(), ReservingError> {
+    if t.n_origins.checked_mul(t.n_devs) != Some(t.data.len()) {
+        return Err(ReservingError::ShapeMismatch);
+    }
     let n = t.n_origins.min(t.n_devs);
     for i in 0..n {
         let row_len = n - i;
@@ -97,7 +100,12 @@ pub(crate) fn validate_monotone_cumulative_observed_counts(
     t: &TriangleView<'_>,
     observed_counts: &[usize],
 ) -> Result<(), ReservingError> {
-    for (origin, &count) in observed_counts.iter().enumerate().take(t.n_origins) {
+    if t.n_origins.checked_mul(t.n_devs) != Some(t.data.len())
+        || observed_counts.len() != t.n_origins
+    {
+        return Err(ReservingError::ShapeMismatch);
+    }
+    for (origin, &count) in observed_counts.iter().enumerate() {
         let row_len = count.min(t.n_devs);
         let row = &t.data[origin * t.n_devs..origin * t.n_devs + row_len];
         let mut prev: Option<f64> = None;
@@ -210,7 +218,7 @@ pub(crate) fn validate_development_factor_slices_with_policy(
     if cdfs.len() != n_devs {
         return Err(ReservingError::ShapeMismatch);
     }
-    if ldfs.len() + 1 != cdfs.len() {
+    if ldfs.len().checked_add(1) != Some(cdfs.len()) {
         return Err(ReservingError::ShapeMismatch);
     }
     validate_tail_with_policy(tail, policy)?;
@@ -257,7 +265,7 @@ pub(crate) fn validate_observed_count_inputs_with_policy(
     if t.n_origins.checked_mul(t.n_devs) != Some(t.data.len()) {
         return Err(ReservingError::ShapeMismatch);
     }
-    if observed_counts.len() != t.n_origins || t.n_devs < 2 {
+    if t.n_origins == 0 || observed_counts.len() != t.n_origins || t.n_devs < 2 {
         return Err(ReservingError::ShapeMismatch);
     }
     validate_tail_with_policy(tail, policy)?;
@@ -412,6 +420,47 @@ mod tests {
                 1.0,
                 MonotonicityPolicy::AllowNegativeIncrements
             ),
+            Err(ReservingError::ShapeMismatch)
+        );
+        let empty = TriangleView {
+            n_origins: 0,
+            n_devs: 2,
+            data: &[],
+        };
+        assert_eq!(
+            validate_observed_count_inputs_with_policy(
+                &empty,
+                &[],
+                1.0,
+                MonotonicityPolicy::AllowNegativeIncrements
+            ),
+            Err(ReservingError::ShapeMismatch)
+        );
+    }
+
+    #[test]
+    fn monotone_validators_reject_shape_mismatches() {
+        let short = TriangleView {
+            n_origins: 2,
+            n_devs: 2,
+            data: &[100.0, 120.0],
+        };
+        assert_eq!(
+            validate_monotone_cumulative(&short),
+            Err(ReservingError::ShapeMismatch)
+        );
+        assert_eq!(
+            validate_monotone_cumulative_observed_counts(&short, &[2, 1]),
+            Err(ReservingError::ShapeMismatch)
+        );
+
+        let valid = TriangleView {
+            n_origins: 2,
+            n_devs: 2,
+            data: &[100.0, 120.0, 110.0, f64::NAN],
+        };
+        assert_eq!(
+            validate_monotone_cumulative_observed_counts(&valid, &[2]),
             Err(ReservingError::ShapeMismatch)
         );
     }

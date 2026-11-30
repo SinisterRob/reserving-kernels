@@ -300,7 +300,7 @@ impl Triangle {
         })
     }
 
-    /// Set the [`MonotonicityPolicy`] associated with this triangle.
+    /// Set the transient [`MonotonicityPolicy`] for fluent methods on this triangle (not serialized).
     #[inline]
     #[must_use]
     pub fn with_monotonicity(mut self, policy: MonotonicityPolicy) -> Self {
@@ -390,7 +390,8 @@ impl Triangle {
         if n == 0 {
             return Err(ReservingError::ShapeMismatch);
         }
-        let mut data = vec![f64::NAN; n * n];
+        let total = n.checked_mul(n).ok_or(ReservingError::ShapeMismatch)?;
+        let mut data = vec![f64::NAN; total];
         for (i, row) in rows.iter().enumerate() {
             let row = row.as_ref();
             if row.len() != n - i {
@@ -410,7 +411,8 @@ impl Triangle {
         if n == 0 {
             return Err(ReservingError::ShapeMismatch);
         }
-        let mut data = vec![f64::NAN; n * n];
+        let total = n.checked_mul(n).ok_or(ReservingError::ShapeMismatch)?;
+        let mut data = vec![f64::NAN; total];
         for (i, row) in rows.iter().enumerate() {
             if row.len() != n - i {
                 return Err(ReservingError::ShapeMismatch);
@@ -523,7 +525,12 @@ impl fmt::Display for TriangleView<'_> {
                 if j > 0 {
                     write!(f, "\t")?;
                 }
-                let v = self.data[i * self.n_devs + j];
+                let v = i
+                    .checked_mul(self.n_devs)
+                    .and_then(|row| row.checked_add(j))
+                    .and_then(|idx| self.data.get(idx))
+                    .copied()
+                    .unwrap_or(f64::NAN);
                 if v.is_finite() {
                     write!(f, "{v:.2}")?;
                 } else {
@@ -553,7 +560,11 @@ impl TriangleView<'_> {
     /// `true` iff cell `(i, j)` is scheduled observed and holds a finite value.
     #[inline]
     pub fn is_valid_observed(&self, i: usize, j: usize) -> bool {
-        self.is_scheduled_observed(i, j) && self.get(i, j).is_finite()
+        self.is_scheduled_observed(i, j)
+            && i.checked_mul(self.n_devs)
+                .and_then(|row| row.checked_add(j))
+                .and_then(|idx| self.data.get(idx))
+                .is_some_and(|v| v.is_finite())
     }
 
     /// `true` iff cell `(i, j)` is scheduled observed and holds a finite value.
@@ -564,5 +575,23 @@ impl TriangleView<'_> {
     #[inline]
     pub fn is_observed(&self, i: usize, j: usize) -> bool {
         self.is_valid_observed(i, j)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_triangle_view_does_not_panic_on_display_or_is_valid_observed() {
+        let short = TriangleView {
+            n_origins: 3,
+            n_devs: 3,
+            data: &[100.0, 200.0],
+        };
+        assert!(short.is_valid_observed(0, 0));
+        assert!(!short.is_valid_observed(0, 2));
+        assert!(!short.is_valid_observed(1, 0));
+        assert_eq!(short.to_string(), "100.00\t200.00\t-\n-\t-\t-\n-\t-\t-");
     }
 }
