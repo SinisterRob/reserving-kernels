@@ -10,14 +10,17 @@ bindings/xll/src/excel.rs	ceda24961f13f6f98f6453964cce8c85e8ce74c5	2026-11-29	3d
 bindings/xll/src/excel/tests.rs	4411ca15e0ab8e810ef8d1a87af7800ba6c2949f	2026-11-29	3dd85ef0d7e8
 bindings/xll/src/lib.rs	259c646d3189861bae3f134240c3881b2f0bd374	2026-11-29	3dd85ef0d7e8
 examples/export_exhibit.rs	c2ebc2d139b19c6d8cb1dfcad9e18e3bb0b6e9cb	2026-11-29	3dd85ef0d7e8
+examples/mack_raa.rs	a3add33de2b74b5933ba90196511e8c2b1a44f1f	2026-11-29	df3b36f29bcf
 scripts/bench-report.py	4590d3b6d8ada054073224b60437f6c949d47168	2026-11-29	3dd85ef0d7e8
 scripts/install-hooks.sh	0ce16ce6a879506841fe7d5db5693da3cf184555	2026-11-29	3dd85ef0d7e8
 scripts/parity_python.py	4bca92f3da6100c0b6862e2be3f885940ede1307	2026-11-29	3dd85ef0d7e8
 scripts/parity_r.R	fe789217a0619f3d0298b256fae1ac33b22594a1	2026-11-29	3dd85ef0d7e8
+scripts/review.py	ec7912f249f571ff26263da944e3e882846a5fb7	2026-11-29	df3b36f29bcf
 scripts/wasm-smoke.mjs	ee36639f72fe6281de7e3edf87e56290e8cbba09	2026-11-29	3dd85ef0d7e8
 src/deterministic/averaging.rs	5d4e227120274c5b82bfef2082a25356af2bcfbc	2026-11-29	3dd85ef0d7e8
 src/error.rs	7be605f5707dfc900b909a2dcd77a72f813ffbd8	2026-11-29	cf3044781f6f
 src/excess/mod.rs	0e22a5915fe953f7ef83c1183533010835e64b40	2026-11-29	3dd85ef0d7e8
+src/prelude.rs	2d8cac3108cb7fd7d893d51c5dddd34b3bc6b57f	2026-11-29	df3b36f29bcf
 src/stochastic/odp_tridiagonal.rs	26b1ffa1a89d7a54f0f4042d7f31219f9b7ff02d	2026-11-29	3dd85ef0d7e8
 src/types.rs	ece175a45e53f2c32ce3cf5f8985cf02c3123d36	2026-11-29	a39591e9f81a
 src/validate.rs	2861879bb767216899ecc052b122ea0e3ea2f154	2026-11-29	a39591e9f81a
