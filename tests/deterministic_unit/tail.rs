@@ -68,3 +68,25 @@ fn estimate_mack_tail_spec_returns_positive_variance_for_tail_gt_one() {
     let fixed = estimate_mack_tail_spec(&sigma_sq, &ldf_se, 1.0).expect("fixed");
     assert_eq!(fixed, MackTailSpec::fixed(1.0));
 }
+
+#[test]
+fn estimate_mack_tail_spec_rejects_negative_and_non_finite_inputs() {
+    let valid = [100.0, 50.0, 25.0];
+    assert_eq!(
+        estimate_mack_tail_spec(&[100.0, -5.0, 25.0], &valid, 1.05),
+        Err(ReservingError::Negative)
+    );
+    assert_eq!(
+        estimate_mack_tail_spec(&valid, &[0.2, f64::NAN, 0.05], 1.05),
+        Err(ReservingError::NotFinite)
+    );
+    assert_eq!(
+        estimate_mack_tail_spec(&[100.0, f64::INFINITY, 25.0], &valid, 1.05),
+        Err(ReservingError::NotFinite)
+    );
+    // Zero entries remain valid and are skipped in the log-linear regression.
+    let with_zero =
+        estimate_mack_tail_spec(&[100.0, 0.0, 25.0], &[0.2, 0.0, 0.05], 1.05).expect("zero ok");
+    assert!(with_zero.tail_sigma_sq > 0.0 && with_zero.tail_sigma_sq <= 25.0);
+    assert!(with_zero.tail_se > 0.0 && with_zero.tail_se <= 0.05);
+}

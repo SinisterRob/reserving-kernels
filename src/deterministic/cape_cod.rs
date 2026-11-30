@@ -14,21 +14,20 @@ use crate::deterministic::bf::{
     BornhuetterFergusonEngine, BornhuetterFergusonProjection,
     project_unchecked as bf_project_unchecked,
 };
-use crate::deterministic::chain_ladder::latest_observed_by_origin;
+use crate::deterministic::chain_ladder::{
+    latest_observed_by_origin, validate_cumulative_with_factors,
+};
 use crate::deterministic::ldf::{DevelopmentFactors, cdf_from_ldf, pct_reported};
 use crate::error::ReservingError;
 use crate::preprocessing::triangle::latest_diagonal;
 use crate::types::TriangleView;
-use crate::validate::{
-    MonotonicityPolicy, validate_development_factor_slices_with_policy, validate_latest_and_dev,
-    validate_monotone_cumulative, validate_premium, validate_triangle,
-};
+use crate::validate::{MonotonicityPolicy, validate_latest_and_dev, validate_premium};
 
 /// Cape Cod ELR (scalar). Returns `NaN` when the used-premium total is zero
 /// or when `premium.len()` / `ldf.len()` do not match the triangle (never panics).
 pub fn elr(t: &TriangleView<'_>, ldf: &[f64], tail: f64, premium: &[f64]) -> f64 {
     let n = t.n_origins.min(t.n_devs);
-    if premium.len() != n || ldf.len() + 1 != n {
+    if premium.len() != n || ldf.len().checked_add(1) != Some(n) {
         return f64::NAN;
     }
     let cdf = cdf_from_ldf(ldf, tail);
@@ -41,7 +40,11 @@ pub fn elr(t: &TriangleView<'_>, ldf: &[f64], tail: f64, premium: &[f64]) -> f64
         num += latest[i];
         den += premium[i] * pct[age];
     }
-    if den > 0.0 { num / den } else { f64::NAN }
+    if den.is_finite() && den > 0.0 && num.is_finite() {
+        num / den
+    } else {
+        f64::NAN
+    }
 }
 
 /// Cape Cod projection: compute the data-implied ELR, then run BF with
@@ -171,17 +174,6 @@ fn validate_cape_cod_inputs(
     premium: &[f64],
     policy: MonotonicityPolicy,
 ) -> Result<(), ReservingError> {
-    validate_triangle(cumulative)?;
-    if policy == MonotonicityPolicy::Strict {
-        validate_monotone_cumulative(cumulative)?;
-    }
-    validate_premium(premium, cumulative.n_origins)?;
-    validate_development_factor_slices_with_policy(
-        &factors.ldfs,
-        &factors.cdfs,
-        factors.tail,
-        cumulative.n_devs,
-        "Cape Cod factor",
-        policy,
-    )
+    validate_cumulative_with_factors(cumulative, factors, policy, "Cape Cod factor")?;
+    validate_premium(premium, cumulative.n_origins)
 }

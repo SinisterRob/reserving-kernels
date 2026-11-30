@@ -19,7 +19,9 @@
 
 use crate::error::ReservingError;
 use crate::stochastic::mack::MackTailSpec;
-use crate::validate::{validate_positive_finite_slice, validate_tail};
+use crate::validate::{
+    validate_nonnegative_finite_slice, validate_positive_finite_slice, validate_tail,
+};
 
 /// Tail-factor specification for extending development factors to ultimate.
 ///
@@ -292,6 +294,9 @@ fn ols_fit(xs: &[f64], ys: &[f64]) -> Result<(f64, f64, f64), ReservingError> {
     }
     let slope = sxy / sxx;
     let intercept = my - slope * mx;
+    if !slope.is_finite() || !intercept.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let sse: f64 = xs
         .iter()
         .zip(ys.iter())
@@ -454,6 +459,38 @@ pub fn fit_weibull(
     )
 }
 
+/// Extrapolate the next value of a non-negative series via log-linear exponential decay,
+/// capped at the last positive entry when the slope is non-negative or fewer than two
+/// positive entries exist.
+fn extrapolate_log_linear_tail(values: &[f64]) -> Result<f64, ReservingError> {
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    for (idx, &v) in values.iter().enumerate() {
+        if v > 0.0 {
+            xs.push((idx + 1) as f64);
+            ys.push(v.ln());
+        }
+    }
+    let last_pos = values
+        .iter()
+        .rev()
+        .copied()
+        .find(|&v| v > 0.0)
+        .unwrap_or(0.0);
+    if xs.len() >= 2 {
+        let next_t = (values.len() + 1) as f64;
+        let (a, b, _) = ols_fit(&xs, &ys)?;
+        let extrapolated = (a + b * next_t).exp();
+        if b < 0.0 && extrapolated.is_finite() {
+            Ok(extrapolated.min(last_pos))
+        } else {
+            Ok(last_pos)
+        }
+    } else {
+        Ok(last_pos)
+    }
+}
+
 /// Estimate Mack (1999) tail variance parameters (`tail_sigma_sq` and `tail_se`)
 /// by log-linear exponential regression of observed Mack `sigma_sq` and
 /// development-factor standard errors against development age (Mack 1999, §3).
@@ -473,62 +510,14 @@ pub fn estimate_mack_tail_spec(
     if sigma_sq.len() != ldf_se.len() || sigma_sq.is_empty() {
         return Err(ReservingError::ShapeMismatch);
     }
+    validate_nonnegative_finite_slice(sigma_sq)?;
+    validate_nonnegative_finite_slice(ldf_se)?;
     if (tail_factor - 1.0).abs() <= 1e-12 {
         return Ok(MackTailSpec::fixed(tail_factor));
     }
 
-    let mut xs_sig = Vec::new();
-    let mut ys_sig = Vec::new();
-    for (idx, &s2) in sigma_sq.iter().enumerate() {
-        if s2.is_finite() && s2 > 0.0 {
-            xs_sig.push((idx + 1) as f64);
-            ys_sig.push(s2.ln());
-        }
-    }
-    let next_t = (sigma_sq.len() + 1) as f64;
-    let last_pos_sig = sigma_sq
-        .iter()
-        .rev()
-        .copied()
-        .find(|&v| v.is_finite() && v > 0.0)
-        .unwrap_or(0.0);
-    let tail_sigma_sq = if xs_sig.len() >= 2 {
-        let (a, b, _) = ols_fit(&xs_sig, &ys_sig)?;
-        let extrapolated = (a + b * next_t).exp();
-        if b < 0.0 && extrapolated.is_finite() {
-            extrapolated.min(last_pos_sig)
-        } else {
-            last_pos_sig
-        }
-    } else {
-        last_pos_sig
-    };
-
-    let mut xs_se = Vec::new();
-    let mut ys_se = Vec::new();
-    for (idx, &se) in ldf_se.iter().enumerate() {
-        if se.is_finite() && se > 0.0 {
-            xs_se.push((idx + 1) as f64);
-            ys_se.push(se.ln());
-        }
-    }
-    let last_pos_se = ldf_se
-        .iter()
-        .rev()
-        .copied()
-        .find(|&v| v.is_finite() && v > 0.0)
-        .unwrap_or(0.0);
-    let tail_se = if xs_se.len() >= 2 {
-        let (a, b, _) = ols_fit(&xs_se, &ys_se)?;
-        let extrapolated = (a + b * next_t).exp();
-        if b < 0.0 && extrapolated.is_finite() {
-            extrapolated.min(last_pos_se)
-        } else {
-            last_pos_se
-        }
-    } else {
-        last_pos_se
-    };
+    let tail_sigma_sq = extrapolate_log_linear_tail(sigma_sq)?;
+    let tail_se = extrapolate_log_linear_tail(ldf_se)?;
 
     Ok(MackTailSpec {
         tail_factor,
@@ -552,6 +541,9 @@ pub fn clark_tail(
         return Err(ReservingError::NotFinite);
     }
     let tail_factor = (1.0 / g_end).max(1.0);
+    if !tail_factor.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     // Approximate tail factor SE from Clark's origin-0 (oldest maturity) parameter SE:
     // R_0 = C_{0, n-1} * (tail - 1) => se(tail) ≈ parameter_se[0] / C_{0, n-1}.
     let c0_last = triangle.get(0, n_devs - 1);
@@ -565,8 +557,7 @@ pub fn clark_tail(
         0.0
     };
     let tail_sigma_sq = if c0_last.is_finite() && c0_last > 0.0 {
-        let proc_var = fit.process_se[0] * fit.process_se[0];
-        let v = proc_var / c0_last;
+        let v = fit.process_se[0] * (fit.process_se[0] / c0_last);
         if !v.is_finite() {
             return Err(ReservingError::NotFinite);
         }

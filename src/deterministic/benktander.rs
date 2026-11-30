@@ -27,15 +27,16 @@
 //! * `m = 2`: classical Benktander (`Z_i = 1 - q_i^2 = p_i (2 - p_i)`).
 //! * `m → ∞`: classical Chain Ladder (`Z_i → 1`).
 
-use crate::deterministic::chain_ladder::latest_observed_by_origin;
+use crate::deterministic::chain_ladder::{
+    latest_observed_by_origin, validate_cumulative_with_factors,
+};
 use crate::deterministic::ldf::DevelopmentFactors;
 use crate::error::ReservingError;
 use crate::preprocessing::apriori::{AprioriInput, build_apriori};
 use crate::types::TriangleView;
 use crate::validate::{
-    MonotonicityPolicy, validate_development_factor_slices_with_policy, validate_latest_and_dev,
-    validate_monotone_cumulative, validate_nonnegative_finite_slice,
-    validate_nonnegative_finite_vector, validate_triangle,
+    MonotonicityPolicy, validate_latest_and_dev, validate_nonnegative_finite_slice,
+    validate_nonnegative_finite_vector,
 };
 
 /// Benktander–Hovinen projection result.
@@ -164,18 +165,7 @@ impl BenktanderEngine {
         iterations: usize,
         policy: MonotonicityPolicy,
     ) -> Result<BenktanderProjection, ReservingError> {
-        validate_triangle(cumulative)?;
-        if policy == MonotonicityPolicy::Strict {
-            validate_monotone_cumulative(cumulative)?;
-        }
-        validate_development_factor_slices_with_policy(
-            &factors.ldfs,
-            &factors.cdfs,
-            factors.tail,
-            cumulative.n_devs,
-            "Benktander factor",
-            policy,
-        )?;
+        validate_cumulative_with_factors(cumulative, factors, policy, "Benktander factor")?;
         validate_nonnegative_finite_vector(expected_ultimate, cumulative.n_origins)?;
 
         let n = cumulative.n_origins;
