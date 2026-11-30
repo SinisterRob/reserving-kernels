@@ -128,6 +128,9 @@ fn select_ratio(
             let num_sum: f64 = slice.iter().map(|(n, _)| *n).sum();
             // Every retained denominator is > 0, so `den_sum > 0`.
             let den_sum: f64 = slice.iter().map(|(_, d)| *d).sum();
+            if !den_sum.is_finite() || !num_sum.is_finite() {
+                return None;
+            }
             num_sum / den_sum
         }
         CaseRatioAverage::Simple => {

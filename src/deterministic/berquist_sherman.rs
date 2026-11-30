@@ -43,7 +43,8 @@ use crate::deterministic::ldf::DevelopmentFactorEngine;
 use crate::error::ReservingError;
 use crate::types::{Triangle, TriangleView};
 use crate::validate::{
-    MonotonicityPolicy, validate_positive_finite_slice, validate_tail, validate_triangle,
+    MonotonicityPolicy, validate_positive_finite_slice, validate_tail, validate_tail_with_policy,
+    validate_triangle,
 };
 
 // ===========================================================================
@@ -120,7 +121,7 @@ pub fn adjust_case_reserves(
     validate_triangle(reported)?;
     validate_triangle(paid)?;
     validate_triangle(open_counts)?;
-    validate_tail(tail)?;
+    validate_tail_with_policy(tail, policy)?;
 
     let n = reported.n_origins;
     if n < 2 || paid.n_origins != n || open_counts.n_origins != n {
@@ -310,7 +311,11 @@ fn fit_pooled_log_linear_trend(raw_avg: &[f64], n: usize) -> Result<f64, Reservi
             "insufficient positive average case reserves to estimate severity trend",
         ));
     }
-    Ok(num / den)
+    let rate = num / den;
+    if !rate.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
+    Ok(rate)
 }
 
 // ===========================================================================

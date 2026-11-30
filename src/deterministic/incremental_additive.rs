@@ -130,6 +130,9 @@ pub fn project_incremental_additive(
             IncrementalRatioAverage::ExposureWeighted => {
                 let num: f64 = slice.iter().map(|(y, _)| *y).sum();
                 let den: f64 = slice.iter().map(|(_, e)| *e).sum();
+                if !den.is_finite() || !num.is_finite() {
+                    return Err(ReservingError::NotFinite);
+                }
                 if !(den > 0.0) {
                     return Err(ReservingError::DivideByZero(
                         "incremental additive exposure sum",
