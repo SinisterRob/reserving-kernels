@@ -7,13 +7,13 @@ benches/kernels.rs	4652b6e6065db5f60f36144b8eac17c7b1a0df5e	2026-11-29	cf3044781
 benches/triangle_algebra.rs	6a49683a90975a2b2bb1f3fe6652bb4160dc7967	2026-11-28	00a15f7214c7
 bindings/xll/Cargo.toml	c4a424ff049fe5ad6e32d806af380632e4cdb211	2026-11-29	3dd85ef0d7e8
 bindings/xll/src/excel.rs	ceda24961f13f6f98f6453964cce8c85e8ce74c5	2026-11-29	3dd85ef0d7e8
-bindings/xll/src/excel/tests.rs	4411ca15e0ab8e810ef8d1a87af7800ba6c2949f	2026-11-29	3dd85ef0d7e8
+bindings/xll/src/excel/tests.rs	d06a36cd8b095ff57b1f233c8f238a932768a5c3	2026-11-29	d94d5144b948
 bindings/xll/src/lib.rs	259c646d3189861bae3f134240c3881b2f0bd374	2026-11-29	3dd85ef0d7e8
 examples/export_exhibit.rs	c2ebc2d139b19c6d8cb1dfcad9e18e3bb0b6e9cb	2026-11-29	3dd85ef0d7e8
 examples/mack_raa.rs	a3add33de2b74b5933ba90196511e8c2b1a44f1f	2026-11-29	df3b36f29bcf
-examples/multivariate_pic.rs	c024c3d915a5e28a3de50bd35f3699beca8156ee	2026-11-29	5729e4ca186e
-examples/odp_bootstrap_capital.rs	5107c336b00f08abf2afa2e0363434bf249a0fe1	2026-11-29	5729e4ca186e
-examples/ragged_subannual.rs	2bc1d59b6000876f144175ccf218d4d1c17bfc57	2026-11-29	5729e4ca186e
+examples/multivariate_pic.rs	c024c3d915a5e28a3de50bd35f3699beca8156ee	2026-11-29	d94d5144b948
+examples/odp_bootstrap_capital.rs	5107c336b00f08abf2afa2e0363434bf249a0fe1	2026-11-29	d94d5144b948
+examples/ragged_subannual.rs	2bc1d59b6000876f144175ccf218d4d1c17bfc57	2026-11-29	d94d5144b948
 scripts/bench-report.py	4590d3b6d8ada054073224b60437f6c949d47168	2026-11-29	3dd85ef0d7e8
 scripts/install-hooks.sh	0ce16ce6a879506841fe7d5db5693da3cf184555	2026-11-29	3dd85ef0d7e8
 scripts/parity_python.py	4bca92f3da6100c0b6862e2be3f885940ede1307	2026-11-29	3dd85ef0d7e8
