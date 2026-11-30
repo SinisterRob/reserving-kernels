@@ -28,8 +28,77 @@ fn calendar_test_detects_strong_calendar_year_inflation_shock() {
     }
     let tri = Triangle::try_new(n, n, data).unwrap();
     let cal_test = calendar_year_effect_test(&tri.view());
+    let periods: Vec<_> = (0..n).flat_map(|i| (0..n).map(move |j| i + j)).collect();
+    let explicit = tri
+        .diagnostics()
+        .mack_calendar_year_test_with_periods(&periods)
+        .unwrap();
+    assert_eq!(cal_test, explicit);
     assert!(cal_test.z_score < -1.96, "z={}", cal_test.z_score);
     assert!(cal_test.lower_tail_p_value < 0.025);
+}
+
+#[test]
+fn rectangular_mack_tests_use_observed_links_and_explicit_calendar_periods() {
+    let tri = Triangle::from_flat(
+        3,
+        5,
+        vec![
+            100.0,
+            110.0,
+            132.0,
+            145.0,
+            174.0,
+            100.0,
+            120.0,
+            132.0,
+            158.0,
+            f64::NAN,
+            100.0,
+            130.0,
+            f64::NAN,
+            f64::NAN,
+            f64::NAN,
+        ],
+    )
+    .unwrap();
+    let diagnostics = tri.diagnostics();
+    let rank = diagnostics.mack_correlation_test();
+    assert_eq!(
+        rank.by_link
+            .iter()
+            .map(|link| (link.link, link.n_pairs))
+            .collect::<Vec<_>>(),
+        [(0, 2), (1, 2)]
+    );
+    assert_eq!(diagnostics.mack_calendar_year_test().diagonals, []);
+    assert!(diagnostics.try_mack_calendar_year_test().is_err());
+
+    // Origin periods are twice as far apart as the development periods.
+    let mut periods = [0, 1, 2, 3, 4, 2, 3, 4, 5, 6, 4, 5, 6, 7, 8];
+    let calendar = diagnostics
+        .mack_calendar_year_test_with_periods(&periods)
+        .unwrap();
+    let counts: Vec<_> = calendar
+        .diagonals
+        .iter()
+        .map(|row| (row.calendar_diagonal, row.small_count, row.large_count))
+        .collect();
+    assert_eq!(
+        counts,
+        [(1, 1, 0), (2, 0, 1), (3, 1, 0), (4, 1, 0), (5, 0, 2)]
+    );
+    assert!(
+        diagnostics
+            .mack_calendar_year_test_with_periods(&periods[..14])
+            .is_err()
+    );
+    periods[1] = 0;
+    assert!(
+        diagnostics
+            .mack_calendar_year_test_with_periods(&periods)
+            .is_err()
+    );
 }
 
 #[test]

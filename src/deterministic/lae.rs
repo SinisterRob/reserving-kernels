@@ -804,7 +804,7 @@ pub fn clark_alae_mle(
 
     let mut g_vals = vec![0.0; n + 1];
     let mut neg_profile_ll = |log_omega: f64, log_theta: f64| -> (f64, f64) {
-        if log_omega < -8.0 || log_omega > 6.0 || log_theta < -8.0 || log_theta > 8.0 {
+        if !(-8.0..=6.0).contains(&log_omega) || !(-8.0..=8.0).contains(&log_theta) {
             return (f64::INFINITY, f64::NAN);
         }
         let omega = log_omega.exp();

@@ -14,7 +14,9 @@
 //!   exhibit systematic high/low clustering using exact binomial moments of
 //!   `Z_d = min(S_d, L_d)`.
 
-use crate::preprocessing::triangle::age_to_age;
+use std::collections::BTreeMap;
+
+use crate::error::ReservingError;
 use crate::special::{ln_gamma, normal_cdf, spearman_correlation, two_sided_normal_p_value};
 use crate::types::TriangleView;
 
@@ -56,7 +58,7 @@ pub struct MackCorrelationTest {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct CalendarDiagonalTestRow {
-    /// Calendar diagonal index `d = origin + dev + 1` (target cell calendar period).
+    /// Calendar period of the target cell, supplied by the caller or inferred for a standard square triangle.
     pub calendar_diagonal: usize,
     /// Count of individual link ratios strictly below their column median (`S_d`).
     pub small_count: usize,
@@ -92,21 +94,19 @@ pub struct MackCalendarYearTest {
 }
 
 /// Run Mack (1994, Appendix G) Spearman rank correlation test for independence
-/// of adjacent development factors.
+/// of adjacent development factors. Uses every adjacent pair of observable links,
+/// including in a rectangular triangle. Missing cells and undefined links are skipped.
 pub fn adjacent_factor_correlation_test(t: &TriangleView<'_>) -> MackCorrelationTest {
-    let n = t.n_origins.min(t.n_devs);
     let mut by_link = Vec::new();
     let mut weighted_sum = 0.0;
     let mut total_weight = 0.0;
 
-    if n >= 4 {
-        for k in 0..(n - 3) {
+    if has_valid_shape(t) {
+        for k in 0..t.n_devs.saturating_sub(2) {
             let mut left = Vec::new();
             let mut right = Vec::new();
-            for i in 0..(n - k - 2) {
-                let r1 = age_to_age(t, i, k);
-                let r2 = age_to_age(t, i, k + 1);
-                if r1.is_finite() && r2.is_finite() {
+            for i in 0..t.n_origins {
+                if let (Some(r1), Some(r2)) = (observed_link(t, i, k), observed_link(t, i, k + 1)) {
                     left.push(r1);
                     right.push(r2);
                 }
@@ -158,6 +158,19 @@ pub fn adjacent_factor_correlation_test(t: &TriangleView<'_>) -> MackCorrelation
     }
 }
 
+fn has_valid_shape(t: &TriangleView<'_>) -> bool {
+    t.n_origins.checked_mul(t.n_devs) == Some(t.data.len())
+}
+
+fn observed_link(t: &TriangleView<'_>, origin: usize, dev: usize) -> Option<f64> {
+    let start = t.get(origin, dev);
+    if !start.is_finite() || start <= 0.0 {
+        return None;
+    }
+    let ratio = t.get(origin, dev + 1) / start;
+    ratio.is_finite().then_some(ratio)
+}
+
 /// Exact expectation and variance of `Z = min(S, n - S)` for `S ~ Binomial(n, 1/2)`
 /// (Mack 1994, Appendix H).
 fn exact_min_binomial_moments(n: usize) -> (f64, f64) {
@@ -175,32 +188,91 @@ fn exact_min_binomial_moments(n: usize) -> (f64, f64) {
     (expected, variance)
 }
 
-/// Run Mack (1994, Appendix H) calendar-year (diagonal) effect test.
+/// Run Mack (1994, Appendix H) on a standard square triangle with equally
+/// spaced origin and development periods. If that geometry cannot be inferred,
+/// returns empty diagonals and undefined statistics. For other grids, use
+/// [`calendar_year_effect_test_with_periods`].
 pub fn calendar_year_effect_test(t: &TriangleView<'_>) -> MackCalendarYearTest {
-    let n = t.n_origins.min(t.n_devs);
-    if n < 3 {
-        return MackCalendarYearTest {
-            diagonals: Vec::new(),
-            statistic_z: f64::NAN,
-            expected_z: f64::NAN,
-            variance_z: f64::NAN,
-            z_score: f64::NAN,
-            lower_tail_p_value: f64::NAN,
-            two_sided_p_value: f64::NAN,
-        };
+    try_calendar_year_effect_test(t).unwrap_or_else(|_| undefined_calendar_test())
+}
+
+/// Checked square-triangle entry point for [`calendar_year_effect_test`].
+pub fn try_calendar_year_effect_test(
+    t: &TriangleView<'_>,
+) -> Result<MackCalendarYearTest, ReservingError> {
+    if !has_valid_shape(t) {
+        return Err(ReservingError::ShapeMismatch);
     }
+    if t.n_origins != t.n_devs
+        || (0..t.n_origins)
+            .any(|origin| (t.n_devs - origin..t.n_devs).any(|dev| t.get(origin, dev).is_finite()))
+    {
+        return Err(ReservingError::InvalidParameter(
+            "Mack calendar-year test requires explicit periods for nonstandard triangle geometry",
+        ));
+    }
+    if t.n_origins < 3 {
+        return Ok(undefined_calendar_test());
+    }
+    Ok(calendar_test(t, |origin, dev| origin + dev))
+}
 
-    let mut small_by_diag = vec![0usize; n];
-    let mut large_by_diag = vec![0usize; n];
-
-    for k in 0..(n - 1) {
-        let mut pairs: Vec<(usize, f64)> = Vec::new();
-        for i in 0..(n - k - 1) {
-            let r = age_to_age(t, i, k);
-            if r.is_finite() {
-                pairs.push((i, r));
+/// Run Mack (1994, Appendix H) with explicit calendar periods. Supply one period
+/// ID per cell, in the same row-major layout as the triangle. IDs for finite
+/// cells must increase along each origin row. IDs for missing cells are ignored.
+/// Equal IDs across origins identify the same valuation period. Each link is
+/// grouped by the period of its ending observation.
+pub fn calendar_year_effect_test_with_periods(
+    t: &TriangleView<'_>,
+    periods: &[usize],
+) -> Result<MackCalendarYearTest, ReservingError> {
+    if !has_valid_shape(t) || periods.len() != t.data.len() {
+        return Err(ReservingError::ShapeMismatch);
+    }
+    if t.n_devs < 2 {
+        return Ok(undefined_calendar_test());
+    }
+    for origin in 0..t.n_origins {
+        let offset = origin * t.n_devs;
+        let mut previous = None;
+        for dev in 0..t.n_devs {
+            if t.get(origin, dev).is_finite() {
+                let period = periods[offset + dev];
+                if previous.is_some_and(|value| value >= period) {
+                    return Err(ReservingError::InvalidParameter(
+                        "observed calendar periods must increase within each origin",
+                    ));
+                }
+                previous = Some(period);
             }
         }
+    }
+    Ok(calendar_test(t, |origin, dev| {
+        periods[origin * t.n_devs + dev]
+    }))
+}
+
+fn undefined_calendar_test() -> MackCalendarYearTest {
+    MackCalendarYearTest {
+        diagonals: Vec::new(),
+        statistic_z: f64::NAN,
+        expected_z: f64::NAN,
+        variance_z: f64::NAN,
+        z_score: f64::NAN,
+        lower_tail_p_value: f64::NAN,
+        two_sided_p_value: f64::NAN,
+    }
+}
+
+fn calendar_test(
+    t: &TriangleView<'_>,
+    period: impl Fn(usize, usize) -> usize,
+) -> MackCalendarYearTest {
+    let mut counts_by_period = BTreeMap::<usize, (usize, usize)>::new();
+    for k in 0..t.n_devs.saturating_sub(1) {
+        let pairs: Vec<_> = (0..t.n_origins)
+            .filter_map(|origin| observed_link(t, origin, k).map(|ratio| (origin, ratio)))
+            .collect();
         if pairs.len() < 2 {
             continue;
         }
@@ -214,13 +286,10 @@ pub fn calendar_year_effect_test(t: &TriangleView<'_>) -> MackCalendarYearTest {
         };
 
         for (i, r) in pairs {
-            let diag = i + k + 1;
-            if diag < n {
-                if r < median {
-                    small_by_diag[diag] += 1;
-                } else if r > median {
-                    large_by_diag[diag] += 1;
-                }
+            if r < median {
+                counts_by_period.entry(period(i, k + 1)).or_default().0 += 1;
+            } else if r > median {
+                counts_by_period.entry(period(i, k + 1)).or_default().1 += 1;
             }
         }
     }
@@ -230,13 +299,8 @@ pub fn calendar_year_effect_test(t: &TriangleView<'_>) -> MackCalendarYearTest {
     let mut expected_z = 0.0;
     let mut variance_z = 0.0;
 
-    for diag in 1..n {
-        let s = small_by_diag[diag];
-        let l = large_by_diag[diag];
+    for (diag, (s, l)) in counts_by_period {
         let nd = s + l;
-        if nd == 0 {
-            continue;
-        }
         let z_d = s.min(l) as f64;
         let (e_d, v_d) = exact_min_binomial_moments(nd);
         statistic_z += z_d;

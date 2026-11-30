@@ -13,7 +13,7 @@ pub(crate) unsafe extern "system" fn rk_xll_mack_tests(triangle: *const Xloper12
         let tri = unsafe { excel::triangle(triangle)? };
         let diag = tri.diagnostics();
         let corr = diag.mack_correlation_test();
-        let cal = diag.mack_calendar_year_test();
+        let cal = diag.try_mack_calendar_year_test().map_err(|_| XLERR_NUM)?;
         Ok(vec![[
             corr.statistic_t,
             corr.two_sided_p_value,
