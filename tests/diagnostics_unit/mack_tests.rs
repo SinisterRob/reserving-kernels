@@ -71,7 +71,7 @@ fn rectangular_mack_tests_use_observed_links_and_explicit_calendar_periods() {
             .collect::<Vec<_>>(),
         [(0, 2), (1, 2)]
     );
-    assert!(diagnostics.mack_calendar_year_test().diagonals.is_empty());
+    assert_eq!(diagnostics.mack_calendar_year_test().diagonals, []);
     assert!(diagnostics.try_mack_calendar_year_test().is_err());
 
     // Origin periods are twice as far apart as the development periods.
