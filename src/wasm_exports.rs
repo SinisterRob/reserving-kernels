@@ -76,7 +76,7 @@ static mut SE: [f64; N_MAX] = [0.0; N_MAX];
 static mut SIG: [f64; N_MAX] = [0.0; N_MAX];
 static mut INT: [f64; N_MAX] = [0.0; N_MAX];
 static mut SLP: [f64; N_MAX] = [0.0; N_MAX];
-static mut MACK_TOTAL_RESERVE: f64 = 0.0;
+static mut MACK_TOTAL_RESERVE: f64 = f64::NAN;
 
 #[cfg(not(target_arch = "wasm32"))]
 static NATIVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -235,6 +235,15 @@ pub extern "C" fn rk_slp_ptr() -> *mut f64 {
 
 // ---- Helpers to write into static output buffers --------------------------
 
+unsafe fn read_ldf(n: usize) -> Vec<f64> {
+    if n >= 2 {
+        // SAFETY: `LDF` has length `N_MAX` and caller guarantees `n <= N_MAX` under exclusive guard.
+        unsafe { read_buf(core::ptr::addr_of!(LDF).cast(), n - 1) }
+    } else {
+        Vec::new()
+    }
+}
+
 unsafe fn write_ldf(src: &[f64]) {
     // SAFETY: Single-threaded WASM C-ABI boundary with exclusive access to static `LDF`;
     // `write_buf` bounds all writes by `N_MAX`.
@@ -325,12 +334,8 @@ pub extern "C" fn rk_chain_ladder(n: u32, tail: f64) -> u32 {
                 }
                 return 0;
             };
-            let ldf_slice: Vec<f64> = if n >= 2 {
-                // SAFETY: `LDF` has length `N_MAX` and `n - 1 < N_MAX`.
-                unsafe { read_buf(core::ptr::addr_of!(LDF).cast(), n - 1) }
-            } else {
-                Vec::new()
-            };
+            // SAFETY: Guarded exclusive read of `LDF` with `n <= N_MAX`.
+            let ldf_slice = unsafe { read_ldf(n) };
             let packed = tri_packed(n);
             let cl = chain_ladder::project_unchecked(&view_of(&packed, n), &ldf_slice, tail);
             let cdf = ldf::cdf_from_ldf(&ldf_slice, tail);
@@ -361,13 +366,9 @@ pub extern "C" fn rk_bf(n: u32, tail: f64) -> u32 {
                 }
                 return 0;
             };
-            let ldf_slice: Vec<f64> = if n >= 2 {
-                // SAFETY: `LDF` has length `N_MAX` and `n - 1 < N_MAX`.
-                unsafe { read_buf(core::ptr::addr_of!(LDF).cast(), n - 1) }
-            } else {
-                Vec::new()
-            };
-            // SAFETY: `EXP` has length `N_MAX` and `n <= N_MAX`.
+            // SAFETY: Guarded exclusive read of `LDF` with `n <= N_MAX`.
+            let ldf_slice = unsafe { read_ldf(n) };
+            // SAFETY: `EXP` has length `N_MAX` and `n <= N_MAX` under exclusive guard.
             let exp_slice = unsafe { read_buf(core::ptr::addr_of!(EXP).cast(), n) };
             let packed = tri_packed(n);
             let r = bf::project_unchecked(&view_of(&packed, n), &ldf_slice, tail, &exp_slice);
@@ -414,13 +415,9 @@ pub extern "C" fn rk_cape_cod_elr(n: u32, tail: f64) -> f64 {
             let Some(n) = checked_n(n).filter(|_| valid_tail(tail)) else {
                 return f64::NAN;
             };
-            let ldf_slice: Vec<f64> = if n >= 2 {
-                // SAFETY: `LDF` has length `N_MAX` and `n - 1 < N_MAX`.
-                unsafe { read_buf(core::ptr::addr_of!(LDF).cast(), n - 1) }
-            } else {
-                Vec::new()
-            };
-            // SAFETY: `PREM` has length `N_MAX` and `n <= N_MAX`.
+            // SAFETY: Guarded exclusive read of `LDF` with `n <= N_MAX`.
+            let ldf_slice = unsafe { read_ldf(n) };
+            // SAFETY: `PREM` has length `N_MAX` and `n <= N_MAX` under exclusive guard.
             let prem_slice = unsafe { read_buf(core::ptr::addr_of!(PREM).cast(), n) };
             let packed = tri_packed(n);
             cape_cod::elr(&view_of(&packed, n), &ldf_slice, tail, &prem_slice)
@@ -443,13 +440,9 @@ pub extern "C" fn rk_cape_cod(n: u32, tail: f64) -> f64 {
                 }
                 return f64::NAN;
             };
-            let ldf_slice: Vec<f64> = if n >= 2 {
-                // SAFETY: `LDF` has length `N_MAX` and `n - 1 < N_MAX`.
-                unsafe { read_buf(core::ptr::addr_of!(LDF).cast(), n - 1) }
-            } else {
-                Vec::new()
-            };
-            // SAFETY: `PREM` has length `N_MAX` and `n <= N_MAX`.
+            // SAFETY: Guarded exclusive read of `LDF` with `n <= N_MAX`.
+            let ldf_slice = unsafe { read_ldf(n) };
+            // SAFETY: `PREM` has length `N_MAX` and `n <= N_MAX` under exclusive guard.
             let prem_slice = unsafe { read_buf(core::ptr::addr_of!(PREM).cast(), n) };
             let packed = tri_packed(n);
             let (elr, r) =

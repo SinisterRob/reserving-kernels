@@ -104,7 +104,7 @@ const clRes = Array.from(f64View(e.rk_res_ptr(), n));
 assertClose(clUlt[0], 205.0, 1e-12, "CL ult[0]");
 assertClose(clRes[0], 0.0, 1e-12, "CL res[0]");
 const clTotalReserve = clRes.reduce((a, b) => a + b, 0);
-assert.ok(clTotalReserve > 0 && Number.isFinite(clTotalReserve), "CL total reserve positive");
+assertClose(clTotalReserve, 231.311795, 1e-5, "CL total reserve");
 
 // 3. Bornhuetter-Ferguson
 assert.equal(e.rk_bf_expected_from_premium(n, 0.7), n);
@@ -122,13 +122,22 @@ assert.ok(ccElr > 0 && ccElr < 2.0, `Cape Cod ELR out of range: ${ccElr}`);
 // 5. Brosius
 assert.equal(e.rk_brosius(n, 1.0), n);
 const broRes = Array.from(f64View(e.rk_res_ptr(), n));
+const broInt = Array.from(f64View(e.rk_int_ptr(), n - 1));
+const broSlp = Array.from(f64View(e.rk_slp_ptr(), n - 1));
 assert.ok(broRes.every((v) => Number.isFinite(v)), "Brosius reserves finite");
+assert.ok(broInt.every((v) => Number.isFinite(v)), "Brosius intercepts finite");
+assert.ok(broSlp.every((v) => Number.isFinite(v)), "Brosius slopes finite");
 
-// 6. Mack (cross-checked against Chain Ladder total reserve)
+// 6. Mack (cross-checked against Chain Ladder total reserve and independent reference SE)
 const mackSe = e.rk_mack(n, 1.0);
 const mackTotalReserve = e.rk_mack_total_reserve(n);
+const mackSeByOrigin = Array.from(f64View(e.rk_se_ptr(), n));
+const mackSigmaSq = Array.from(f64View(e.rk_sig_ptr(), n - 1));
 assertClose(mackTotalReserve, clTotalReserve, 1e-9, "Mack vs CL total reserve");
-assert.ok(Number.isFinite(mackSe) && mackSe > 0, `Mack SE invalid: ${mackSe}`);
+assertClose(mackSe, 3.408110, 1e-5, "Mack total SE");
+assertClose(mackSeByOrigin[0], 0.0, 1e-12, "Mack SE[0]");
+assert.ok(mackSeByOrigin.slice(1).every((v) => Number.isFinite(v) && v > 0), "Mack origin SEs positive");
+assert.ok(mackSigmaSq.every((v) => Number.isFinite(v) && v >= 0), "Mack sigma_sq non-negative");
 
 // 7. Invalid tail rejection
 assert.equal(e.rk_chain_ladder(n, 0.5), 0, "Invalid tail (< 1.0) should return 0");

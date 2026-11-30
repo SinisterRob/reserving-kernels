@@ -66,7 +66,7 @@ impl<const CAP: usize> SmallBuf<CAP> {
 /// tridiagonal Schur complement `K` of `X^T W X` for any strictly positive
 /// rank-1 weight matrix `W_{i,j} = a_i * b_j` on an `n × n` upper triangle.
 ///
-/// Stack-allocated for `n <= 16` (`7 * 16 - 4 = 108 <= 112` f64s), with automatic
+/// Stack-allocated for `n <= 19` (`6 * 19 - 3 = 111 <= 112` f64s), with automatic
 /// heap fallback for larger triangles.
 pub(crate) struct TridiagonalRank1Factor {
     n: usize,
@@ -78,27 +78,19 @@ impl TridiagonalRank1Factor {
         debug_assert!(n >= 3);
         Self {
             n,
-            slab: SmallBuf::<112>::zeroed(7 * n - 4),
+            slab: SmallBuf::<112>::zeroed(6 * n - 3),
         }
     }
 
     #[inline]
-    fn offsets(n: usize) -> (usize, usize, usize, usize, usize, usize) {
+    fn offsets(n: usize) -> (usize, usize, usize, usize, usize) {
         let m = n - 1;
         let off_inv_b = n;
         let off_inv_beta = 2 * n;
-        let off_dt = 3 * n;
-        let off_inv_dt = 3 * n + m;
-        let off_gamma = 3 * n + 2 * m;
-        let off_work = 3 * n + 3 * m - 1;
-        (
-            off_inv_b,
-            off_inv_beta,
-            off_dt,
-            off_inv_dt,
-            off_gamma,
-            off_work,
-        )
+        let off_inv_dt = 3 * n;
+        let off_gamma = 3 * n + m;
+        let off_work = 3 * n + 2 * m - 1;
+        (off_inv_b, off_inv_beta, off_inv_dt, off_gamma, off_work)
     }
 
     /// Factor `K = L D L^T` in `O(n)` time and zero allocations. Returns `false`
@@ -106,7 +98,7 @@ impl TridiagonalRank1Factor {
     pub(crate) fn refactor(&mut self, a: &[f64], b: &[f64]) -> bool {
         let n = self.n;
         let m = n - 1;
-        let (off_inv_b, off_inv_beta, off_dt, off_inv_dt, off_gamma, off_work) = Self::offsets(n);
+        let (off_inv_b, off_inv_beta, off_inv_dt, off_gamma, off_work) = Self::offsets(n);
         let slab = self.slab.as_mut_slice();
 
         // Cumulative sums of b and reciprocals.
@@ -120,9 +112,14 @@ impl TridiagonalRank1Factor {
             if !(b_acc > 0.0) || !b_acc.is_finite() {
                 return false;
             }
+            let inv_b_acc = 1.0 / b_acc;
+            let inv_bj = 1.0 / bj;
+            if !inv_b_acc.is_finite() || !inv_bj.is_finite() {
+                return false;
+            }
             slab[j] = b_acc;
-            slab[off_inv_b + j] = 1.0 / b_acc;
-            slab[off_inv_beta + j] = 1.0 / bj;
+            slab[off_inv_b + j] = inv_b_acc;
+            slab[off_inv_beta + j] = inv_bj;
         }
 
         // Prefix/reverse sums A[k] = sum_{i=0}^{m-k} a_i stored in `work[0..n]`.
@@ -157,7 +154,9 @@ impl TridiagonalRank1Factor {
                 return false;
             }
             let inv_dt = 1.0 / dt;
-            slab[off_dt + idx] = dt;
+            if !inv_dt.is_finite() {
+                return false;
+            }
             slab[off_inv_dt + idx] = inv_dt;
             if k < m {
                 let g = off * inv_dt;
@@ -183,7 +182,7 @@ impl TridiagonalRank1Factor {
     ) {
         let n = self.n;
         let m = n - 1;
-        let (off_inv_b, off_inv_beta, _, off_inv_dt, off_gamma, off_work) = Self::offsets(n);
+        let (off_inv_b, off_inv_beta, off_inv_dt, off_gamma, off_work) = Self::offsets(n);
         let slab = self.slab.as_mut_slice();
 
         // Forward solve L y = r_tilde into `work[1..n]`.
@@ -234,8 +233,14 @@ impl TridiagonalRank1Factor {
     pub(crate) fn compute_g_mat_into(&self, g_mat: &mut [f64]) {
         let n = self.n;
         let m = n - 1;
-        let (_, _, _, off_inv_dt, off_gamma, _) = Self::offsets(n);
+        let (_, _, off_inv_dt, off_gamma, _) = Self::offsets(n);
         let slab = self.slab.as_slice();
+
+        // Enforce the zero border so callers can safely reuse `g_mat`.
+        g_mat[..n].fill(0.0);
+        for row in 1..n {
+            g_mat[row * n] = 0.0;
+        }
 
         g_mat[m * n + m] = slab[off_inv_dt + m - 1];
         for idx in (0..(m - 1)).rev() {
@@ -258,7 +263,7 @@ impl TridiagonalRank1Factor {
     pub(crate) fn compute_leverages(&mut self, a: &[f64], b: &[f64], g_mat: &[f64]) -> Vec<f64> {
         let n = self.n;
         let m = n - 1;
-        let (off_inv_b, off_inv_beta, _, _, _, off_work) = Self::offsets(n);
+        let (off_inv_b, off_inv_beta, _, _, off_work) = Self::offsets(n);
         let slab = self.slab.as_mut_slice();
 
         // Precompute w_j^T G w_j into `work[1..n]`.
@@ -302,7 +307,7 @@ impl TridiagonalRank1Factor {
         let n = self.n;
         let m = n - 1;
         let q = 2 * n - 1;
-        let (off_inv_b, off_inv_beta, _, _, _, off_work) = Self::offsets(n);
+        let (off_inv_b, off_inv_beta, _, _, off_work) = Self::offsets(n);
         let slab = self.slab.as_mut_slice();
 
         let inv_bm = slab[off_inv_b + m];
@@ -396,7 +401,7 @@ impl TridiagonalRank1Factor {
         let n = self.n;
         let m = n - 1;
         let ki = m - origin;
-        let (off_inv_b, off_inv_beta, _, off_inv_dt, off_gamma, _) = Self::offsets(n);
+        let (off_inv_b, off_inv_beta, off_inv_dt, off_gamma, _) = Self::offsets(n);
         let slab = self.slab.as_slice();
 
         let mut quad = (r_i * r_i) * slab[off_inv_b + ki] * inv_a[origin];
@@ -442,7 +447,7 @@ impl TridiagonalRank1Factor {
     ) -> f64 {
         let n = self.n;
         let m = n - 1;
-        let (off_inv_b, off_inv_beta, _, off_inv_dt, off_gamma, _) = Self::offsets(n);
+        let (off_inv_b, off_inv_beta, off_inv_dt, off_gamma, _) = Self::offsets(n);
         let slab = self.slab.as_slice();
 
         let mut quad = 0.0;
@@ -494,11 +499,199 @@ impl TridiagonalRank1Factor {
 
     #[inline]
     pub(crate) fn inv_d_tilde(&self, idx: usize) -> f64 {
-        self.slab.as_slice()[3 * self.n + (self.n - 1) + idx]
+        self.slab.as_slice()[3 * self.n + idx]
     }
 
     #[inline]
     pub(crate) fn gamma(&self, idx: usize) -> f64 {
-        self.slab.as_slice()[3 * self.n + 2 * (self.n - 1) + idx]
+        self.slab.as_slice()[3 * self.n + (self.n - 1) + idx]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dense Gauss-Jordan inverse for small SPD test matrices.
+    fn invert_dense(mat: &[f64], dim: usize) -> Vec<f64> {
+        let mut aug = vec![0.0; dim * 2 * dim];
+        for r in 0..dim {
+            for c in 0..dim {
+                aug[r * 2 * dim + c] = mat[r * dim + c];
+            }
+            aug[r * 2 * dim + dim + r] = 1.0;
+        }
+        for col in 0..dim {
+            let mut piv = col;
+            for r in (col + 1)..dim {
+                if aug[r * 2 * dim + col].abs() > aug[piv * 2 * dim + col].abs() {
+                    piv = r;
+                }
+            }
+            if piv != col {
+                for c in 0..(2 * dim) {
+                    aug.swap(col * 2 * dim + c, piv * 2 * dim + c);
+                }
+            }
+            let diag = aug[col * 2 * dim + col];
+            for c in 0..(2 * dim) {
+                aug[col * 2 * dim + c] /= diag;
+            }
+            for r in 0..dim {
+                if r == col {
+                    continue;
+                }
+                let f = aug[r * 2 * dim + col];
+                for c in 0..(2 * dim) {
+                    aug[r * 2 * dim + c] -= f * aug[col * 2 * dim + c];
+                }
+            }
+        }
+        let mut inv = vec![0.0; dim * dim];
+        for r in 0..dim {
+            for c in 0..dim {
+                inv[r * dim + c] = aug[r * 2 * dim + dim + c];
+            }
+        }
+        inv
+    }
+
+    #[test]
+    fn tridiagonal_matches_dense_normal_equations() {
+        let n = 5;
+        let q = 2 * n - 1;
+        let a = [1.2, 2.5, 0.8, 3.1, 1.7];
+        let b = [0.9, 1.4, 2.1, 0.6, 1.3];
+        let inv_a: Vec<f64> = a.iter().map(|&v| 1.0 / v).collect();
+
+        // Assemble dense corner-coded X^T W X.
+        let mut xtwx = vec![0.0; q * q];
+        for i in 0..n {
+            for j in 0..(n - i) {
+                let w = a[i] * b[j];
+                let mut x = vec![0.0; q];
+                x[0] = 1.0;
+                if i > 0 {
+                    x[i] = 1.0;
+                }
+                if j > 0 {
+                    x[n + j - 1] = 1.0;
+                }
+                for r in 0..q {
+                    for c in 0..q {
+                        xtwx[r * q + c] += w * x[r] * x[c];
+                    }
+                }
+            }
+        }
+        let inv = invert_dense(&xtwx, q);
+
+        let mut fac = TridiagonalRank1Factor::new(n);
+        assert!(fac.refactor(&a, &b));
+
+        // 1. solve_uv reproduces (u, v) from known RHS.
+        let u_true = [0.3, -0.5, 0.8, -0.2, 1.1];
+        let v_true = [0.0, 0.4, -0.7, 0.2, -0.9];
+        let mut ru = vec![0.0; n];
+        let mut rv = vec![0.0; n];
+        for i in 0..n {
+            for j in 0..(n - i) {
+                let w = a[i] * b[j];
+                let eta = u_true[i] + v_true[j];
+                ru[i] += w * eta;
+                rv[j] += w * eta;
+            }
+        }
+        let mut u_out = vec![0.0; n];
+        let mut v_out = vec![0.0; n];
+        fac.solve_uv(&a, &ru, &rv, &mut u_out, &mut v_out);
+        for i in 0..n {
+            assert!((u_out[i] - u_true[i]).abs() < 1e-12);
+            assert!((v_out[i] - v_true[i]).abs() < 1e-12);
+        }
+
+        // 2. Green's function clears dirty border, and leverages match dense X (X^T W X)^{-1} X^T W.
+        let mut g_mat = vec![999.0; n * n];
+        fac.compute_g_mat_into(&mut g_mat);
+        for k in 0..n {
+            assert_eq!(g_mat[k], 0.0);
+            assert_eq!(g_mat[k * n], 0.0);
+        }
+        let leverages = fac.compute_leverages(&a, &b, &g_mat);
+        assert!((leverages.iter().sum::<f64>() - q as f64).abs() < 1e-11);
+        let mut idx = 0;
+        for i in 0..n {
+            for j in 0..(n - i) {
+                let mut x = vec![0.0; q];
+                x[0] = 1.0;
+                if i > 0 {
+                    x[i] = 1.0;
+                }
+                if j > 0 {
+                    x[n + j - 1] = 1.0;
+                }
+                let mut quad = 0.0;
+                for r in 0..q {
+                    for c in 0..q {
+                        quad += x[r] * inv[r * q + c] * x[c];
+                    }
+                }
+                let h_dense = a[i] * b[j] * quad;
+                assert!((leverages[idx] - h_dense).abs() < 1e-11);
+                idx += 1;
+            }
+        }
+
+        // 3. Scaled covariance matches scale * (X^T W X)^{-1}.
+        let scale = 2.75;
+        let cov = fac.compute_cov_scaled(&inv_a, &g_mat, scale);
+        for k in 0..(q * q) {
+            assert!((cov[k] - scale * inv[k]).abs() < 1e-11);
+        }
+
+        // 4. Origin and aggregate parameter quadratic forms match g^T (X^T W X)^{-1} g.
+        let au = [10.0, 12.0, 15.0, 11.0, 14.0];
+        let bv = [1.0, 0.8, 0.5, 0.3, 0.2];
+        let mut reserves = vec![0.0; n];
+        let mut g_total = vec![0.0; q];
+        for i in 1..n {
+            let mut g_i = vec![0.0; q];
+            for j in (n - i)..n {
+                let mu = au[i] * bv[j];
+                reserves[i] += mu;
+                g_i[0] += mu;
+                g_i[i] += mu;
+                g_i[n + j - 1] += mu;
+                g_total[0] += mu;
+                g_total[i] += mu;
+                g_total[n + j - 1] += mu;
+            }
+            let mut dense_q = 0.0;
+            for r in 0..q {
+                for c in 0..q {
+                    dense_q += g_i[r] * inv[r * q + c] * g_i[c];
+                }
+            }
+            let fast_q = fac.origin_param_quad_general(&inv_a, i, reserves[i], au[i], &bv);
+            assert!((fast_q - dense_q).abs() < 1e-10);
+        }
+        let mut dense_total = 0.0;
+        for r in 0..q {
+            for c in 0..q {
+                dense_total += g_total[r] * inv[r * q + c] * g_total[c];
+            }
+        }
+        let fast_total = fac.total_param_quad_general(&inv_a, &reserves, &au, &bv);
+        assert!((fast_total - dense_total).abs() < 1e-10);
+    }
+
+    #[test]
+    fn refactor_rejects_subnormal_b0_and_invalid_weights() {
+        let mut fac = TridiagonalRank1Factor::new(4);
+        let a = [1.0, 1.0, 1.0, 1.0];
+        assert!(!fac.refactor(&a, &[1e-320, 1.0, 1.0, 1.0]));
+        assert!(!fac.refactor(&a, &[0.0, 1.0, 1.0, 1.0]));
+        assert!(!fac.refactor(&a, &[f64::NAN, 1.0, 1.0, 1.0]));
+        assert!(!fac.refactor(&[-1.0, 1.0, 1.0, 1.0], &[1.0, 1.0, 1.0, 1.0]));
     }
 }

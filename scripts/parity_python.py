@@ -12,6 +12,9 @@ Usage:
     python3 scripts/parity_python.py [--skip-timings]
 """
 
+import argparse
+import math
+import re
 import statistics
 import sys
 import time
@@ -41,23 +44,29 @@ def bench_us(fn, reps: int = 20) -> float:
     return statistics.median(times)
 
 
-def check(failures: list, key: str, actual: float) -> None:
+def check(failures: list[str], key: str, actual: float) -> None:
     expected, rel_tol = REFERENCE[key]
     rel_err = abs(actual - expected) / abs(expected)
-    status = "OK  " if rel_err <= rel_tol else "FAIL"
+    passed = math.isfinite(rel_err) and rel_err <= rel_tol
+    status = "OK  " if passed else "FAIL"
     print(f"[{status}] {key:<26} actual={actual:,.2f} expected={expected:,.2f} rel_err={rel_err:.2e} tol={rel_tol:.0e}")
-    if rel_err > rel_tol:
+    if not passed:
         failures.append(key)
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="chainladder-python parity & timing harness")
+    parser.add_argument("--skip-timings", action="store_true", help="skip single-threaded timing benchmarks")
+    args = parser.parse_args()
+
     try:
         import chainladder as cl
     except ImportError:
         print("ERROR: the `chainladder` package is not installed (pip install 'chainladder>=0.10').", file=sys.stderr)
         return 2
 
-    version = tuple(int(p) for p in cl.__version__.split(".")[:2] if p.isdigit())
+    match = re.match(r"^(\d+)\.(\d+)", cl.__version__)
+    version = (int(match.group(1)), int(match.group(2))) if match else (0, 0)
     print(f"chainladder-python {cl.__version__}")
     if version < MIN_CHAINLADDER:
         print(f"ERROR: chainladder >= {'.'.join(map(str, MIN_CHAINLADDER))} required", file=sys.stderr)
@@ -65,7 +74,7 @@ def main() -> int:
 
     raa = cl.load_sample("raa")
     genins = cl.load_sample("genins")
-    failures: list = []
+    failures: list[str] = []
 
     print("=== Numerical Parity (casact/chainladder-python) ===")
     mack_raa = cl.MackChainladder().fit(raa)
@@ -79,7 +88,7 @@ def main() -> int:
     clark_gen = cl.ClarkLDF(growth="loglogistic").fit(genins)
     check(failures, "clark_ll_genins_reserve", float(clark_gen.ibnr_.sum()))
 
-    if "--skip-timings" not in sys.argv[1:]:
+    if not args.skip_timings:
         print("\n=== Median Single-Threaded Timings (include interpreter overhead) ===")
         print(f"Mack Chain Ladder (RAA 10x10):   {bench_us(lambda: cl.MackChainladder().fit(raa), 20):.1f} us")
         print(f"Clark Loglogistic MLE (GenIns):  {bench_us(lambda: cl.ClarkLDF(growth='loglogistic').fit(genins), 20):.1f} us")

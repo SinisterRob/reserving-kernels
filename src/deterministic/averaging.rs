@@ -35,8 +35,9 @@ impl LinkPair {
     /// Individual link ratio `next / current`, or `None` when undefined.
     #[inline]
     pub(crate) fn ratio(self) -> Option<f64> {
-        if self.current > 0.0 && self.next.is_finite() {
-            Some(self.next / self.current)
+        if self.current.is_finite() && self.current > 0.0 && self.next.is_finite() {
+            let r = self.next / self.current;
+            r.is_finite().then_some(r)
         } else {
             None
         }
@@ -47,14 +48,20 @@ impl LinkPair {
 /// (`i + dev + 1 < min(n_origins, n_devs)`). Out-of-range `dev` yields no pairs.
 pub(crate) fn link_pairs(t: &TriangleView<'_>, dev: usize) -> Vec<LinkPair> {
     let n = t.n_origins.min(t.n_devs);
-    if dev + 1 >= n || t.data.len() < t.n_origins * t.n_devs {
+    let Some(next_dev) = dev.checked_add(1) else {
+        return Vec::new();
+    };
+    let Some(expected_len) = t.n_origins.checked_mul(t.n_devs) else {
+        return Vec::new();
+    };
+    if next_dev >= n || t.data.len() < expected_len {
         return Vec::new();
     }
-    (0..n - dev - 1)
+    (0..n - next_dev)
         .map(|origin| LinkPair {
             origin,
             current: t.data[origin * t.n_devs + dev],
-            next: t.data[origin * t.n_devs + dev + 1],
+            next: t.data[origin * t.n_devs + next_dev],
         })
         .collect()
 }
@@ -68,15 +75,21 @@ pub(crate) fn link_pairs_observed_counts(
     counts: &[usize],
     dev: usize,
 ) -> Vec<LinkPair> {
-    if cum.len() != n_origin * n_dev || counts.len() != n_origin || dev + 1 >= n_dev {
+    let Some(next_dev) = dev.checked_add(1) else {
+        return Vec::new();
+    };
+    if n_origin.checked_mul(n_dev) != Some(cum.len())
+        || counts.len() != n_origin
+        || next_dev >= n_dev
+    {
         return Vec::new();
     }
     (0..n_origin)
-        .filter(|&origin| counts[origin] > dev + 1)
+        .filter(|&origin| counts[origin] > next_dev)
         .map(|origin| LinkPair {
             origin,
             current: cum[origin * n_dev + dev],
-            next: cum[origin * n_dev + dev + 1],
+            next: cum[origin * n_dev + next_dev],
         })
         .collect()
 }
@@ -107,7 +120,7 @@ pub(crate) fn volume_weighted(pairs: &[LinkPair]) -> f64 {
         denominator += pair.current;
         numerator += pair.next;
     }
-    if denominator > 0.0 {
+    if denominator.is_finite() && denominator > 0.0 && numerator.is_finite() {
         numerator / denominator
     } else {
         f64::NAN
@@ -117,13 +130,13 @@ pub(crate) fn volume_weighted(pairs: &[LinkPair]) -> f64 {
 /// Simple (straight) average of defined individual ratios; `NaN` if none.
 pub(crate) fn simple_average(pairs: &[LinkPair]) -> f64 {
     let mut sum = 0.0;
-    let mut count = 0_u32;
+    let mut count = 0_usize;
     for ratio in pairs.iter().filter_map(|pair| pair.ratio()) {
         sum += ratio;
         count += 1;
     }
     if count > 0 {
-        sum / f64::from(count)
+        sum / count as f64
     } else {
         f64::NAN
     }
@@ -191,7 +204,7 @@ pub(crate) fn geometric(pairs: &[LinkPair]) -> f64 {
     for pair in pairs {
         let (a, b) = (pair.current, pair.next);
         if a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 {
-            log_sum += (b / a).ln();
+            log_sum += b.ln() - a.ln();
             count += 1;
         }
     }
@@ -298,5 +311,67 @@ mod tests {
     fn ex_hi_lo_all_equal_drops_two() {
         let pairs = [pair(0, 1.0, 2.0), pair(1, 1.0, 2.0), pair(2, 1.0, 2.0)];
         assert!((ex_hi_lo(&pairs) - 2.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn non_finite_inputs_are_rejected() {
+        let inf_den = pair(0, f64::INFINITY, 100.0);
+        assert!(inf_den.ratio().is_none());
+        assert!(volume_weighted(&[inf_den]).is_nan());
+        assert!(simple_average(&[inf_den]).is_nan());
+        assert!(mack_sigma_sq(&[inf_den, pair(1, 100.0, 150.0)], 1.5).is_nan());
+
+        let inf_num = pair(0, 100.0, f64::INFINITY);
+        assert!(inf_num.ratio().is_none());
+        assert!(volume_weighted(&[inf_num]).is_nan());
+
+        // Quotient overflow is rejected rather than yielding +inf.
+        let overflow = pair(0, 1e-308, 1e300);
+        assert!(overflow.ratio().is_none());
+    }
+
+    #[test]
+    fn median_and_sample_std_dev_edge_cases() {
+        let mut even = [4.0, 1.0, 3.0, 2.0];
+        assert!((median_in_place(&mut even) - 2.5).abs() < 1e-15);
+        assert!(median_in_place(&mut []).is_nan());
+
+        // Ratios [1.0, 2.0, 3.0], mean 2.0 -> sample variance = 2 / 2 = 1.0.
+        let pairs = [
+            pair(0, 10.0, 10.0),
+            pair(1, 10.0, 20.0),
+            pair(2, 10.0, 30.0),
+        ];
+        assert!((ratio_sample_std_dev(&pairs, 2.0) - 1.0).abs() < 1e-15);
+        assert_eq!(ratio_sample_std_dev(&pairs[..1], 1.0), 0.0);
+        assert_eq!(ratio_sample_std_dev(&pairs, f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn link_pairs_guards_overflow_and_bounds() {
+        let data = [1.0, 2.0, 3.0, f64::NAN];
+        let empty: [LinkPair; 0] = [];
+        let view = TriangleView {
+            n_origins: 2,
+            n_devs: 2,
+            data: &data,
+        };
+        assert_eq!(link_pairs(&view, usize::MAX), empty);
+        assert_eq!(link_pairs(&view, 1), empty);
+
+        let huge = TriangleView {
+            n_origins: usize::MAX,
+            n_devs: 2,
+            data: &data,
+        };
+        assert_eq!(link_pairs(&huge, 0), empty);
+        assert_eq!(
+            link_pairs_observed_counts(&data, usize::MAX, 2, &[], 0),
+            empty
+        );
+        assert_eq!(
+            link_pairs_observed_counts(&data, 2, 2, &[2, 1], usize::MAX),
+            empty
+        );
     }
 }

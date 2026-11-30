@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import glob
+import html
 import json
 import math
 import os
@@ -35,22 +36,13 @@ def load_criterion(criterion_dir: Path) -> dict[str, dict[str, float]]:
 
 
 def fmt_time_table(ns: float) -> str:
-    if ns < 1_000.0:
-        us = ns / 1_000.0
-        return f"{us:.2f} µs"
     if ns < 10_000.0:
-        us = ns / 1_000.0
-        return f"{us:.2f} µs"
+        return f"{ns / 1_000.0:.2f} µs"
     if ns < 100_000.0:
-        us = ns / 1_000.0
-        return f"{us:.1f} µs"
-    if ns < 1_000_000.0:
-        ms = ns / 1_000_000.0
-        return f"{ms:.2f} ms"
-    if ns < 10_000_000.0:
-        ms = ns / 1_000_000.0
-        return f"{ms:.2f} ms"
+        return f"{ns / 1_000.0:.1f} µs"
     ms = ns / 1_000_000.0
+    if ns < 10_000_000.0:
+        return f"{ms:.2f} ms"
     if ms < 1_000.0:
         return f"{ms:.1f} ms"
     return f"{ms:,.0f} ms"
@@ -148,7 +140,7 @@ def detect_rustc_version() -> str:
 def detect_git_sha() -> str:
     try:
         return subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"], text=True
+            ["git", "rev-parse", "--short", "HEAD"], text=True, stderr=subprocess.DEVNULL
         ).strip()
     except Exception:
         return "unknown"
@@ -218,13 +210,16 @@ def render_svg(baseline: dict, out_path: Path) -> None:
                 f'  <rect x="18" y="{y0 + 2:.1f}" width="{width - 36}" height="{row_step - 4:.1f}" rx="6" fill="#161b22" opacity="0.55"/>'
             )
 
-        lines.append(f'  <text x="26" y="{yc + 4:.1f}" class="label">{entry["label"]}</text>')
+        label = html.escape(entry["label"], quote=False)
+        lines.append(f'  <text x="26" y="{yc + 4:.1f}" class="label">{label}</text>')
 
         rust_ns = float(benches[entry["id"]]["median_ns"])
         r_ns = entry.get("r_ns")
         py_ns = entry.get("python_ns")
         baselines = [float(v) for v in (r_ns, py_ns) if v is not None]
-        max_ns = max(baselines) if baselines else rust_ns
+        max_ns = max([rust_ns, *baselines])
+        if max_ns <= 0.0:
+            max_ns = 1.0
 
         w_rust = max(2.5, (rust_ns / max_ns) * bar_max_w)
         w_r = max(2.5, (float(r_ns) / max_ns) * bar_max_w) if r_ns is not None else None
@@ -267,9 +262,11 @@ def render_svg(baseline: dict, out_path: Path) -> None:
             f'  <text x="{speedup_x:.1f}" y="{yc + 4:.1f}" text-anchor="end" class="speedup">{sp}</text>'
         )
 
-    lines.append(
-        f'  <text x="26" y="{height - 14}" class="foot">{hw_short} · rustc {rustc_short} · {meta["reference_r"]} (R) · {meta["reference_python"]} · flat f64 slices vs. S3/S4 &amp; DataFrame overhead</text>'
+    footer = html.escape(
+        f'{hw_short} · rustc {rustc_short} · {meta["reference_r"]} (R) · {meta["reference_python"]} · flat f64 slices vs. S3/S4 & DataFrame overhead',
+        quote=False,
     )
+    lines.append(f'  <text x="26" y="{height - 14}" class="foot">{footer}</text>')
     lines.append("</svg>")
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 

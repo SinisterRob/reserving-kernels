@@ -1,3 +1,5 @@
+//! Excel C API (XLOPER12) marshaling, registration, and DLL memory lifecycle helpers.
+
 use std::ffi::{c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;

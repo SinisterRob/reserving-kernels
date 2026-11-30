@@ -82,13 +82,31 @@ check("glm_odp_genins_reserve", glm_gen$summary["Total", "IBNR"])
 se_col <- grep("^S\\.E", colnames(glm_gen$summary), value = TRUE)[1]
 check("glm_odp_genins_se", glm_gen$summary["Total", se_col])
 
+# Deterministic n x n cumulative triangle matching benches/common/mod.rs.
+synthetic_cumulative_triangle <- function(n) {
+  mat <- matrix(NA_real_, nrow = n, ncol = n)
+  for (i0 in 0:(n - 1L)) {
+    acc <- 1000.0 + i0 * 17.0
+    for (j0 in 0:(n - 1L - i0)) {
+      acc <- acc + 10.0 + j0 * 0.25 + ((i0 + j0) %% 3L) * 0.7
+      mat[i0 + 1L, j0 + 1L] <- acc
+    }
+  }
+  as.triangle(mat)
+}
+
 if (!("--skip-timings" %in% commandArgs(trailingOnly = TRUE))) {
+  tri40 <- synthetic_cumulative_triangle(40L)
   cat("\n=== Median Single-Threaded Timings (include interpreter overhead) ===\n")
+  cat(sprintf("Volume-Weighted LDFs (40x40):        %.1f us\n", bench_us(ata(tri40), 50L)))
   cat(sprintf("Mack Chain Ladder (RAA 10x10):       %.1f us\n", bench_us(MackChainLadder(RAA, est.sigma = "Mack"), 50L)))
+  cat(sprintf("Mack Chain Ladder (40x40):           %.1f us\n", bench_us(MackChainLadder(tri40, est.sigma = "Mack"), 20L)))
   cat(sprintf("Merz-Wuthrich 1-Yr CDR (RAA):        %.1f us\n", bench_us(CDR(MackChainLadder(RAA, est.sigma = "Mack")), 50L)))
   cat(sprintf("Clark Loglogistic MLE (GenIns):      %.1f us\n", bench_us(ClarkLDF(GenIns, G = "loglogistic"), 30L)))
   cat(sprintf("ODP GLM Reserve (GenIns, IRLS):      %.1f us\n", bench_us(glmReserve(GenIns, var.power = 1), 30L)))
+  set.seed(42L)
   cat(sprintf("ODP Bootstrap (GenIns, 1k sims):     %.2f ms\n", bench_us(BootChainLadder(GenIns, R = 1000L, process.distr = "od.pois"), 5L) / 1e3))
+  cat(sprintf("ODP Bootstrap (GenIns, 10k sims):    %.2f ms\n", bench_us(BootChainLadder(GenIns, R = 10000L, process.distr = "od.pois"), 3L) / 1e3))
 }
 
 if (length(failures) > 0) {

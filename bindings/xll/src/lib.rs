@@ -1,3 +1,5 @@
+//! Windows x64 Excel XLL add-in exposing Chain Ladder and Mack reserving functions.
+
 #![cfg(all(target_os = "windows", target_arch = "x86_64"))]
 
 mod excel;
@@ -52,6 +54,7 @@ unsafe fn worksheet_function<const COLS: usize>(
     }
 }
 
+// Returns `[ultimate, reserve]` per origin followed by the portfolio total row.
 fn chain_ladder(triangle: &Triangle, tail: f64) -> Result<Vec<[f64; 2]>, i32> {
     let triangle = triangle.view();
     let policy = MonotonicityPolicy::AllowNegativeIncrements;
@@ -69,6 +72,7 @@ fn chain_ladder(triangle: &Triangle, tail: f64) -> Result<Vec<[f64; 2]>, i32> {
     Ok(rows)
 }
 
+// Returns `[ultimate, reserve, standard_error]` per origin followed by the portfolio total row.
 fn mack(triangle: &Triangle, tail: f64) -> Result<Vec<[f64; 3]>, i32> {
     let projection = mack::analyze(&triangle.view(), tail).map_err(|_| XLERR_NUM)?;
     let total_ultimate = projection.ultimate.iter().sum();
