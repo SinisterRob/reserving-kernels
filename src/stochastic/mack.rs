@@ -173,6 +173,7 @@ fn sigma_sq_vec_observed_counts(
     t: &TriangleView<'_>,
     observed_counts: &[usize],
     f: &[f64],
+    exclude_zero_to_positive: bool,
 ) -> Vec<f64> {
     let n_dev = t.n_devs;
     if n_dev < 2 {
@@ -193,8 +194,8 @@ fn sigma_sq_vec_observed_counts(
                 let ratio = c_kp1 / c_k;
                 acc += c_k * (ratio - f[k]).powi(2);
                 valid += 1;
-            } else if c_k == 0.0 && c_kp1 == 0.0 {
-                // Zero prior and zero next contributes 0 to variance.
+            } else if c_k == 0.0 && (c_kp1 == 0.0 || exclude_zero_to_positive) {
+                // A zero start carries no variance weight.
             } else {
                 invalid_zero = true;
                 break;
@@ -429,17 +430,87 @@ pub fn analyze_observed_counts_with_policy(
     tail: f64,
     policy: MonotonicityPolicy,
 ) -> Result<Mack, ReservingError> {
+    analyze_observed_counts_impl(t, observed_counts, tail, policy, false).map(|(mack, _)| mack)
+}
+
+/// Location of an observed pair excluded from a Mack fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MackExcludedPair {
+    /// Zero-based origin row index.
+    pub origin: usize,
+    /// Zero-based development column at the start of the link.
+    pub from_dev: usize,
+    /// Zero-based development column at the end of the link.
+    pub to_dev: usize,
+}
+
+/// Analyze a ragged triangle with an explicit exclusion for zero-to-positive pairs.
+///
+/// Returns the estimates and the excluded pairs. Exclusions apply to both factor
+/// and variance fitting. Projection uses the original observed values and latest
+/// diagonal. Each affected link requires at least two positive starting values.
+pub fn analyze_observed_counts_excluding_zero_to_positive(
+    t: &TriangleView<'_>,
+    observed_counts: &[usize],
+    tail: f64,
+    policy: MonotonicityPolicy,
+) -> Result<(Mack, Vec<MackExcludedPair>), ReservingError> {
+    analyze_observed_counts_impl(t, observed_counts, tail, policy, true)
+}
+
+fn analyze_observed_counts_impl(
+    t: &TriangleView<'_>,
+    observed_counts: &[usize],
+    tail: f64,
+    policy: MonotonicityPolicy,
+    exclude_zero_to_positive: bool,
+) -> Result<(Mack, Vec<MackExcludedPair>), ReservingError> {
     validate_observed_count_inputs_with_policy(t, observed_counts, tail, policy)?;
 
+    let mut excluded = zero_to_positive_pairs(t, observed_counts.iter().copied());
+    let excluded = if exclude_zero_to_positive {
+        excluded.collect::<Vec<_>>()
+    } else {
+        if let Some(pair) = excluded.next() {
+            return Err(zero_to_positive_error(pair));
+        }
+        Vec::new()
+    };
     let n_origin = t.n_origins;
     let n_dev = t.n_devs;
     let mut ldf = vec![0.0; n_dev.saturating_sub(1)];
     volume_weighted_ldfs_observed_counts(t.data, n_origin, n_dev, observed_counts, &mut ldf);
+    if !excluded.is_empty() {
+        for (age, factor) in ldf.iter_mut().enumerate() {
+            if !excluded.iter().any(|pair| pair.from_dev == age) {
+                continue;
+            }
+            let starts = observed_counts
+                .iter()
+                .enumerate()
+                .filter(|&(_, &count)| count > age + 1)
+                .map(|(i, _)| (t.get(i, age), t.get(i, age + 1)));
+            let (count, numerator, denominator) = starts
+                .filter(|&(start, _)| start > 0.0)
+                .fold((0, 0.0, 0.0), |(n, num, den), (start, end)| {
+                    (n + 1, num + end, den + start)
+                });
+            if count < 2 {
+                return Err(ReservingError::InvalidParameter(
+                    "Mack zero-to-positive exclusion requires two positive starts at the affected link",
+                ));
+            }
+            if !numerator.is_finite() || !denominator.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
+            *factor = numerator / denominator;
+        }
+    }
     if ldf.iter().any(|value| !value.is_finite()) {
         return Err(ReservingError::DivideByZero("development denominator"));
     }
 
-    let sigma_sq = sigma_sq_vec_observed_counts(t, observed_counts, &ldf);
+    let sigma_sq = sigma_sq_vec_observed_counts(t, observed_counts, &ldf, !excluded.is_empty());
     if sigma_sq.iter().any(|value| !value.is_finite()) {
         return Err(ReservingError::NotFinite);
     }
@@ -533,18 +604,49 @@ pub fn analyze_observed_counts_with_policy(
         0.0
     };
 
-    Ok(Mack {
-        ldf,
-        sigma_sq,
-        ultimate,
-        reserve,
-        standard_error,
-        cv,
-        total_reserve,
-        total_mse,
-        total_standard_error,
-        total_cv,
-    })
+    Ok((
+        Mack {
+            ldf,
+            sigma_sq,
+            ultimate,
+            reserve,
+            standard_error,
+            cv,
+            total_reserve,
+            total_mse,
+            total_standard_error,
+            total_cv,
+        },
+        excluded,
+    ))
+}
+
+fn zero_to_positive_pairs<'a>(
+    t: &'a TriangleView<'_>,
+    observed_counts: impl Iterator<Item = usize> + 'a,
+) -> impl Iterator<Item = MackExcludedPair> + 'a {
+    observed_counts
+        .enumerate()
+        .flat_map(move |(origin, count)| {
+            (0..count.saturating_sub(1)).filter_map(move |from_dev| {
+                let to_dev = from_dev + 1;
+                (t.get(origin, from_dev) == 0.0 && t.get(origin, to_dev) > 0.0).then_some(
+                    MackExcludedPair {
+                        origin,
+                        from_dev,
+                        to_dev,
+                    },
+                )
+            })
+        })
+}
+
+fn zero_to_positive_error(pair: MackExcludedPair) -> ReservingError {
+    ReservingError::ZeroToPositiveDevelopment {
+        origin: pair.origin,
+        from_dev: pair.from_dev,
+        to_dev: pair.to_dev,
+    }
 }
 
 /// Run Mack analysis after validating square-triangle and development inputs.
@@ -614,14 +716,8 @@ pub fn analyze_with_tail_uncertainty_and_policy(
             "Mack variance estimation requires at least a 3x3 triangle",
         ));
     }
-    let n_devs = t.n_devs;
-    for i in 0..n.saturating_sub(1) {
-        let row = &t.data[i * n_devs..i * n_devs + (n - i)];
-        for k in 0..(n - 1 - i) {
-            if row[k] == 0.0 && row[k + 1] != 0.0 {
-                return Err(ReservingError::DivideByZero("mack link denominator"));
-            }
-        }
+    if let Some(pair) = zero_to_positive_pairs(t, (1..=n).rev()).next() {
+        return Err(zero_to_positive_error(pair));
     }
     let result = analyze_with_tail_spec_unchecked(t, tail_spec);
     if result.ldf.iter().any(|&v| !v.is_finite() || v <= 0.0) {
