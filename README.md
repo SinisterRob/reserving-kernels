@@ -39,6 +39,13 @@
 cargo add reserving-kernels
 ```
 
+Or add to `Cargo.toml`:
+
+```toml
+[dependencies]
+reserving-kernels = "0.5"
+```
+
 Compute a Mack Chain Ladder ultimate reserve and a Solvency II 1-year Merz–Wüthrich Claims Development Result (CDR):
 
 ```rust

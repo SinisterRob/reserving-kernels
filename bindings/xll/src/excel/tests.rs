@@ -96,7 +96,7 @@ fn worksheet_results_include_origin_rows_and_totals() {
         assert_close(chain_ladder[0], mack[0], 1e-9);
         assert_close(chain_ladder[1], mack[1], 1e-9);
     }
-    assert_close(chain_ladder[8], 1036.311_795, 1e-5);
+    assert_close(chain_ladder[8], 1_036.311_795, 1e-5);
     assert_close(chain_ladder[9], 231.311_795, 1e-5);
     assert_close(mack[14], 3.408_110, 1e-5);
 }
@@ -122,7 +122,7 @@ fn worksheet_results_apply_explicit_tail_factor() {
         assert_close(chain_ladder[0], mack[0], 1e-9);
         assert_close(chain_ladder[1], mack[1], 1e-9);
     }
-    assert_close(chain_ladder[8], 1088.127_385, 1e-5);
+    assert_close(chain_ladder[8], 1_088.127_385, 1e-5);
     assert_close(chain_ladder[9], 283.127_385, 1e-5);
     assert_close(mack[14], 3.578_515, 1e-5);
 }
