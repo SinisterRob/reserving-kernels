@@ -29,6 +29,7 @@
 //! variance, and cross-origin covariance (Liu & Verrall 2009, §3). When
 //! $N_{i,j} = 0$ for all $j \ge 1$, the model reduces identically to Mack (1993).
 
+use crate::deterministic::ldf::extrapolate_mack_min_rule;
 use crate::error::ReservingError;
 use crate::types::TriangleView;
 use crate::validate::validate_positive_finite_slice;
@@ -97,7 +98,7 @@ fn validate_square_signed_triangle_from_col(
     t: &TriangleView<'_>,
     start_col: usize,
 ) -> Result<(), ReservingError> {
-    if t.data.len() != t.n_origins * t.n_devs {
+    if t.n_origins.checked_mul(t.n_devs) != Some(t.data.len()) {
         return Err(ReservingError::ShapeMismatch);
     }
     if t.n_origins != t.n_devs {
@@ -112,10 +113,6 @@ fn validate_square_signed_triangle_from_col(
         }
     }
     Ok(())
-}
-
-fn extrapolate_mack_min_rule(raw: &[Option<f64>]) -> Vec<f64> {
-    crate::deterministic::ldf::extrapolate_mack_min_rule(raw)
 }
 
 /// Fit Schnieper (1991) / Liu & Verrall (2009) True IBNR & IBNER separation.
@@ -160,6 +157,9 @@ pub fn analyze(
             }
             let dij = known_development.get(i, j);
             let next_c = cum[i * n + (j - 1)] + nij + dij;
+            if !next_c.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
             if next_c < 0.0 {
                 return Err(ReservingError::Negative);
             }
@@ -191,6 +191,9 @@ pub fn analyze(
             num_d += known_development.get(i, j);
             den_c += cum[i * n + (j - 1)];
         }
+        if !num_n.is_finite() || !den_e.is_finite() || !num_d.is_finite() || !den_c.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         if den_e <= 0.0 || den_c <= 0.0 {
             return Err(ReservingError::DivideByZero(
                 "exposure or prior cumulative sum",
@@ -199,6 +202,9 @@ pub fn analyze(
 
         let lam_j = num_n / den_e;
         let del_j = num_d / den_c;
+        if !lam_j.is_finite() || !del_j.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         lambda[l] = lam_j;
         delta[l] = del_j;
         sum_e[l] = den_e;
@@ -219,6 +225,9 @@ pub fn analyze(
                     acc_t += c_prev * (dij / c_prev - del_j).powi(2);
                     valid_c += 1;
                 }
+            }
+            if !acc_s.is_finite() || !acc_t.is_finite() {
+                return Err(ReservingError::NotFinite);
             }
             raw_sigma_sq[l] = Some(acc_s / (nk as f64 - 1.0));
             if valid_c >= 2 {
@@ -269,6 +278,9 @@ pub fn analyze(
             let n_hat = exposures[i] * lambda[l];
             r_ibnr += n_hat * g_factor[j];
 
+            if !c_prev.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
             pv = f2 * pv + exposures[i] * sigma_sq[l] + c_prev.max(0.0) * tau_sq[l];
             ev = f2 * ev
                 + exposures[i] * exposures[i] * (sigma_sq[l] / sum_e[l])
@@ -281,6 +293,15 @@ pub fn analyze(
         ibner_reserve[i] = r_ibner;
         total_reserve_by_origin[i] = r_ibnr + r_ibner;
         ultimate[i] = proj[i * n + (n - 1)];
+        if !r_ibnr.is_finite()
+            || !r_ibner.is_finite()
+            || !total_reserve_by_origin[i].is_finite()
+            || !ultimate[i].is_finite()
+            || !pv.is_finite()
+            || !ev.is_finite()
+        {
+            return Err(ReservingError::NotFinite);
+        }
         process_variance[i] = pv.max(0.0);
         parameter_variance[i] = ev.max(0.0);
         standard_error[i] = (process_variance[i] + parameter_variance[i]).sqrt();
@@ -307,11 +328,17 @@ pub fn analyze(
             total_mse += 2.0 * cov_im;
         }
     }
+    if !total_mse.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     total_mse = total_mse.max(0.0);
     let total_standard_error = total_mse.sqrt();
     let total_ibnr: f64 = ibnr_reserve.iter().sum();
     let total_ibner: f64 = ibner_reserve.iter().sum();
     let total_reserve = total_ibnr + total_ibner;
+    if !total_ibnr.is_finite() || !total_ibner.is_finite() || !total_reserve.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let total_cv = if total_reserve.abs() > 0.0 {
         total_standard_error / total_reserve.abs()
     } else {

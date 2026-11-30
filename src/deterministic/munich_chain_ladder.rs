@@ -145,12 +145,24 @@ pub fn project(
 
     let sigma_paid: Vec<f64> = mack_sigma_sq_by_link(paid, &paid_ldfs)
         .into_iter()
-        .map(|v| v.max(0.0).sqrt())
-        .collect();
+        .map(|v| {
+            if v.is_finite() {
+                Ok(v.max(0.0).sqrt())
+            } else {
+                Err(ReservingError::NotFinite)
+            }
+        })
+        .collect::<Result<_, _>>()?;
     let sigma_incurred: Vec<f64> = mack_sigma_sq_by_link(incurred, &incurred_ldfs)
         .into_iter()
-        .map(|v| v.max(0.0).sqrt())
-        .collect();
+        .map(|v| {
+            if v.is_finite() {
+                Ok(v.max(0.0).sqrt())
+            } else {
+                Err(ReservingError::NotFinite)
+            }
+        })
+        .collect::<Result<_, _>>()?;
 
     // Paid-to-incurred ratios q_k and incurred-to-paid ratios q_k^{-1} = 1 / q_k,
     // plus conditional variance scales tau_k^P and tau_k^I (Quarg & Mack 2004 §4.2).
@@ -169,6 +181,9 @@ pub fn project(
         }
         let qk = sum_p / sum_i;
         let qk_inv = sum_i / sum_p;
+        if !sum_p.is_finite() || !sum_i.is_finite() || !qk.is_finite() || !qk_inv.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         q_paid_to_incurred[k] = qk;
         q_incurred_to_paid[k] = qk_inv;
 
@@ -181,6 +196,9 @@ pub fn project(
                 acc_p += p * (inc / p - qk_inv).powi(2);
                 acc_i += inc * (p / inc - qk).powi(2);
             }
+            if !acc_p.is_finite() || !acc_i.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
             tau_paid_sq[k] = acc_p / (mk as f64 - 1.0);
             tau_incurred_sq[k] = acc_i / (mk as f64 - 1.0);
         }
@@ -188,11 +206,26 @@ pub fn project(
     extrapolate_last_sigma_sq(&mut tau_paid_sq);
     extrapolate_last_sigma_sq(&mut tau_incurred_sq);
 
-    let tau_paid: Vec<f64> = tau_paid_sq.into_iter().map(|v| v.max(0.0).sqrt()).collect();
+    let tau_paid: Vec<f64> = tau_paid_sq
+        .into_iter()
+        .map(|v| {
+            if v.is_finite() {
+                Ok(v.max(0.0).sqrt())
+            } else {
+                Err(ReservingError::NotFinite)
+            }
+        })
+        .collect::<Result<_, _>>()?;
     let tau_incurred: Vec<f64> = tau_incurred_sq
         .into_iter()
-        .map(|v| v.max(0.0).sqrt())
-        .collect();
+        .map(|v| {
+            if v.is_finite() {
+                Ok(v.max(0.0).sqrt())
+            } else {
+                Err(ReservingError::NotFinite)
+            }
+        })
+        .collect::<Result<_, _>>()?;
 
     // Estimate lambda^P and lambda^I via OLS through the origin over observed
     // links with >= 2 pairs (k = 0..n-2; at k = n-2 only 1 pair exists so link residual is 0).
@@ -229,8 +262,14 @@ pub fn project(
         }
     }
 
+    if !num_p.is_finite() || !den_p.is_finite() || !num_i.is_finite() || !den_i.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let lambda_paid = if den_p > 0.0 { num_p / den_p } else { 0.0 };
     let lambda_incurred = if den_i > 0.0 { num_i / den_i } else { 0.0 };
+    if !lambda_paid.is_finite() || !lambda_incurred.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
 
     // Complete lower triangles jointly step-by-step across development columns.
     let mut full_paid = vec![0.0; n * n];
@@ -257,7 +296,7 @@ pub fn project(
         for i in (n - 1 - k)..n {
             let p_prev = full_paid[i * n + k];
             let i_prev = full_incurred[i * n + k];
-            if !(p_prev > 0.0) || !(i_prev > 0.0) {
+            if !p_prev.is_finite() || !i_prev.is_finite() || p_prev <= 0.0 || i_prev <= 0.0 {
                 return Err(ReservingError::NotFinite);
             }
             let f_p_adj = paid_ldfs[k] + coeff_p * (i_prev / p_prev - q_incurred_to_paid[k]);
@@ -305,6 +344,10 @@ pub fn project(
         || !total_incurred_reserve.is_finite()
         || paid_ultimates.iter().any(|v| !v.is_finite())
         || incurred_ultimates.iter().any(|v| !v.is_finite())
+        || traditional_paid_ultimates.iter().any(|v| !v.is_finite())
+        || traditional_incurred_ultimates
+            .iter()
+            .any(|v| !v.is_finite())
     {
         return Err(ReservingError::NotFinite);
     }

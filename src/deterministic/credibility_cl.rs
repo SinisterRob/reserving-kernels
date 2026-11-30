@@ -33,7 +33,7 @@ use crate::preprocessing::triangle::latest_diagonal;
 use crate::stochastic::mack;
 use crate::types::TriangleView;
 use crate::validate::{
-    MonotonicityPolicy, validate_monotone_cumulative, validate_tail, validate_triangle,
+    MonotonicityPolicy, validate_monotone_cumulative, validate_tail_with_policy, validate_triangle,
 };
 
 /// Prior specification for Gisler & Wüthrich (2008) credibility chain ladder.
@@ -48,7 +48,7 @@ pub struct CredibilityClPrior {
     /// Optional override for within-risk variance parameters $\sigma_k^2$, length $n - 1$.
     /// If `None`, estimated from the target triangle via Mack (1993).
     pub sigma_sq_override: Option<Vec<f64>>,
-    /// Multiplicative tail factor $\ge 1.0$.
+    /// Multiplicative tail factor ($\ge 1.0$ under `Strict`, $> 0.0$ under `AllowNegativeDevelopment`).
     pub tail: f64,
     /// Monotonicity policy.
     pub policy: MonotonicityPolicy,
@@ -120,7 +120,7 @@ pub fn analyze(
     prior: &CredibilityClPrior,
 ) -> Result<CredibilityClResult, ReservingError> {
     validate_triangle(t)?;
-    validate_tail(prior.tail)?;
+    validate_tail_with_policy(prior.tail, prior.policy)?;
     if matches!(prior.policy, MonotonicityPolicy::Strict) {
         validate_monotone_cumulative(t)?;
     }
@@ -169,6 +169,9 @@ pub fn analyze(
         for i in 0..nk {
             s += t.get(i, k);
         }
+        if !s.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         col_sums[k] = s;
     }
 
@@ -188,14 +191,14 @@ pub fn analyze(
         } else if t2.is_infinite() {
             let vf = if sk > 0.0 { s2 / sk } else { 0.0 };
             (1.0, vf)
+        } else if sk <= 0.0 {
+            (0.0, t2)
         } else if s2 == 0.0 {
             (1.0, 0.0)
-        } else if sk > 0.0 {
+        } else {
             let kappa = s2 / t2;
             let a = sk / (sk + kappa);
             (a, a * s2 / sk)
-        } else {
-            (0.0, t2)
         };
 
         credibility_weight.push(alpha);
@@ -221,6 +224,9 @@ pub fn analyze(
         }
         ultimate[i] = c * prior.tail;
         reserve[i] = ultimate[i] - latest[i];
+        if !ultimate[i].is_finite() || !reserve[i].is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
     }
 
     // Analytical MSEP per origin and aggregate (Gisler & Wüthrich 2008 §5).
@@ -246,9 +252,14 @@ pub fn analyze(
         let u2 = ultimate[i] * ultimate[i];
         process_variance[i] = u2 * proc_sum;
         parameter_variance[i] = u2 * param_sum;
-        standard_error[i] = (process_variance[i] + parameter_variance[i])
-            .max(0.0)
-            .sqrt();
+        let mse_i = process_variance[i] + parameter_variance[i];
+        if !process_variance[i].is_finite()
+            || !parameter_variance[i].is_finite()
+            || !mse_i.is_finite()
+        {
+            return Err(ReservingError::NotFinite);
+        }
+        standard_error[i] = mse_i.max(0.0).sqrt();
     }
 
     let mut total_mse: f64 = (0..n)
@@ -266,6 +277,9 @@ pub fn analyze(
         for j in (i + 1)..n {
             total_mse += 2.0 * ultimate[i] * ultimate[j] * shared;
         }
+    }
+    if !total_mse.is_finite() {
+        return Err(ReservingError::NotFinite);
     }
     total_mse = total_mse.max(0.0);
     let total_standard_error = total_mse.sqrt();
@@ -340,16 +354,25 @@ pub fn estimate_collective_parameters(
             vols[r] = s;
         }
         let total_vol: f64 = vols.iter().sum();
+        if !total_vol.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         if total_vol <= 0.0 {
             return Err(ReservingError::DivideByZero("collective volume"));
         }
 
         // Volume-weighted collective LDF f_k^{(0)}.
         let f0: f64 = (0..m).map(|r| vols[r] * macks[r].ldf[k]).sum::<f64>() / total_vol;
+        if !f0.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         prior_ldf[k] = f0;
 
         // Average within-risk variance \hat{\sigma}_k^2.
         let s2: f64 = macks.iter().map(|mk| mk.sigma_sq[k]).sum::<f64>() / m as f64;
+        if !s2.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         sigma_sq[k] = s2;
 
         // Bühlmann–Straub between-risk structural variance estimator \hat{\tau}_k^2.
@@ -358,8 +381,15 @@ pub fn estimate_collective_parameters(
         let weighted_ss: f64 = (0..m)
             .map(|r| vols[r] * (macks[r].ldf[k] - f0).powi(2))
             .sum();
+        if !c_star.is_finite() || !weighted_ss.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         let t2 = if c_star > 0.0 {
-            ((weighted_ss - (m as f64 - 1.0) * s2) / c_star).max(0.0)
+            let raw = (weighted_ss - (m as f64 - 1.0) * s2) / c_star;
+            if !raw.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
+            raw.max(0.0)
         } else {
             0.0
         };
