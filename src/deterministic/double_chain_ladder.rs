@@ -111,9 +111,8 @@ pub fn analyze(
     )
 }
 
-/// Fit Double Chain Ladder with an explicit [`MonotonicityPolicy`] and optional
-/// custom severity inflation override (if `None`, uses empirical CL severity
-/// $\hat{\gamma}_i = \tilde{\alpha}_i / \hat{\alpha}_i$).
+/// Fit Double Chain Ladder with an explicit [`MonotonicityPolicy`], using
+/// empirical CL severity $\hat{\gamma}_i = \tilde{\alpha}_i / \hat{\alpha}_i$.
 pub fn analyze_with_policy(
     paid_cumulative: &TriangleView<'_>,
     counts_cumulative: &TriangleView<'_>,
@@ -170,7 +169,11 @@ pub fn analyze_with_inflation(
         for m in 0..l {
             rhs -= reporting_delay[l - m] * payment_delay[m];
         }
-        payment_delay[l] = rhs / reporting_delay[0];
+        let pi_l = rhs / reporting_delay[0];
+        if !pi_l.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        payment_delay[l] = pi_l;
     }
 
     // Severity inflation gamma_i = paid_cl_ultimate[i] / count_ultimate[i].
@@ -193,7 +196,11 @@ pub fn analyze_with_inflation(
             if alpha_i <= 0.0 {
                 return Err(ReservingError::DivideByZero("ultimate reported count"));
             }
-            gamma.push(paid_cl.ultimates[i] / alpha_i);
+            let g = paid_cl.ultimates[i] / alpha_i;
+            if !g.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
+            gamma.push(g);
         }
         gamma
     };
@@ -213,6 +220,9 @@ pub fn analyze_with_inflation(
     let mut pay_prefix = vec![0.0; n + 1];
     for l in 0..n {
         pay_prefix[l + 1] = pay_prefix[l] + payment_delay[l];
+        if !pay_prefix[l + 1].is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
     }
     let pay_total = pay_prefix[n];
 
@@ -269,6 +279,16 @@ pub fn analyze_with_inflation(
     let total_tail_reserve: f64 = (0..n).map(|i| rbns_tail[i] + ibnr_tail[i]).sum();
     let total_reserve_with_tail = total_in_triangle_reserve + total_tail_reserve;
     let paid_cl_total_reserve: f64 = paid_cl.reserves.iter().sum();
+    if !total_rbns.is_finite()
+        || !total_ibnr.is_finite()
+        || !total_in_triangle_reserve.is_finite()
+        || !total_tail_reserve.is_finite()
+        || !total_reserve_with_tail.is_finite()
+        || !paid_cl_total_reserve.is_finite()
+        || total_with_tail_by_origin.iter().any(|v| !v.is_finite())
+    {
+        return Err(ReservingError::NotFinite);
+    }
 
     Ok(DoubleChainLadderResult {
         count_ultimate: count_cl.ultimates,

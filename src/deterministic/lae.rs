@@ -305,9 +305,16 @@ fn compute_ulae_from_denominators(
         if d <= 0.0 {
             return Err(ReservingError::NonPositive("ULAE denominator"));
         }
-        annual_ratios.push(u / d);
+        let ratio = u / d;
+        if !ratio.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        annual_ratios.push(ratio);
         sum_u += u;
         sum_d += d;
+    }
+    if !sum_u.is_finite() || !sum_d.is_finite() {
+        return Err(ReservingError::NotFinite);
     }
     if sum_d <= 0.0 {
         return Err(ReservingError::NonPositive("ULAE denominator sum"));
@@ -321,12 +328,18 @@ fn compute_ulae_from_denominators(
     };
 
     let raw_base = (1.0 - options.opening_weight) * case_reserves + ibnr;
+    if !selected_ratio.is_finite() || !raw_base.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let reserve_base = if options.allow_negative_reserve {
         raw_base
     } else {
         raw_base.max(0.0)
     };
     let reserve = selected_ratio * reserve_base;
+    if !reserve.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
 
     Ok(UlaeRatioResult {
         annual_ratios,
@@ -414,6 +427,9 @@ pub fn expected_calendar_emergence(
             let lag = t - i;
             sum += ultimates[i] * incremental_pattern[lag];
         }
+        if !sum.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         cal[t] = sum;
     }
     Ok(cal)
@@ -480,9 +496,13 @@ pub fn ulae_johnson_count_based(
         if c.newly_reported < 0.0 || c.open < 0.0 || c.closed < 0.0 {
             return Err(ReservingError::Negative);
         }
-        Ok(weights.newly_reported * c.newly_reported
+        let total = weights.newly_reported * c.newly_reported
             + weights.open * c.open
-            + weights.closed * c.closed)
+            + weights.closed * c.closed;
+        if !total.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        Ok(total)
     };
 
     let mut historical_weighted_counts = Vec::with_capacity(t_len);
@@ -506,9 +526,15 @@ pub fn ulae_johnson_count_based(
         historical_unit_costs.push(unit_cost);
         let years_to_val = (t_len - 1 - idx) as i32;
         trended_sum += unit_cost * growth.powi(years_to_val);
+        if !unit_cost.is_finite() || !trended_sum.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
     }
 
     let base_unit_cost = trended_sum / t_len as f64;
+    if !base_unit_cost.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
 
     let mut projected_weighted_counts = Vec::with_capacity(projected_counts.len());
     let mut projected_unit_costs = Vec::with_capacity(projected_counts.len());
@@ -519,10 +545,16 @@ pub fn ulae_johnson_count_based(
         let n_star = weighted_count(cnt)?;
         let unit_cost = base_unit_cost * growth.powi((k_idx + 1) as i32);
         let payment = n_star * unit_cost;
+        if !unit_cost.is_finite() || !payment.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         projected_weighted_counts.push(n_star);
         projected_unit_costs.push(unit_cost);
         projected_ulae_payments.push(payment);
         reserve += payment;
+    }
+    if !reserve.is_finite() {
+        return Err(ReservingError::NotFinite);
     }
 
     Ok(JohnsonUlaeResult {
@@ -592,6 +624,9 @@ pub fn alae_ratio_triangle(
                         den += q0;
                     }
                 }
+                if !num.is_finite() || !den.is_finite() {
+                    return Err(ReservingError::NotFinite);
+                }
                 if den <= 0.0 {
                     return Err(ReservingError::DivideByZero("ALAE ratio column sum"));
                 }
@@ -612,18 +647,27 @@ pub fn alae_ratio_triangle(
                         l1 += lv1;
                     }
                 }
+                if !a0.is_finite() || !l0.is_finite() || !a1.is_finite() || !l1.is_finite() {
+                    return Err(ReservingError::NotFinite);
+                }
                 if l0 <= 0.0 || l1 <= 0.0 || a0 <= 0.0 {
                     return Err(ReservingError::DivideByZero("loss-weighted ALAE ratio"));
                 }
                 (a1 / l1) / (a0 / l0)
             }
         };
+        if !ldf.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         ldfs.push(ldf);
     }
 
     let mut cdfs = vec![tail; n];
     for j in (0..(n - 1)).rev() {
         cdfs[j] = ldfs[j] * cdfs[j + 1];
+        if !cdfs[j].is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
     }
 
     let mut ultimate_ratios = Vec::with_capacity(n);
@@ -643,10 +687,16 @@ pub fn alae_ratio_triangle(
         let a_ult = q_ult * ultimate_loss[i];
         let a_paid = paid_alae.get(i, last_j);
         let res = a_ult - a_paid;
+        if !q_ult.is_finite() || !a_ult.is_finite() || !res.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         ultimate_ratios.push(q_ult);
         ultimate_alae.push(a_ult);
         reserves.push(res);
         total_reserve += res;
+    }
+    if !total_reserve.is_finite() {
+        return Err(ReservingError::NotFinite);
     }
 
     Ok(AlaeRatioTriangleResult {
@@ -744,6 +794,9 @@ pub fn clark_alae_mle(
             obs.push((i, j, inc));
             sum_a += inc;
         }
+    }
+    if !sum_a.is_finite() {
+        return Err(ReservingError::NotFinite);
     }
     if sum_a <= 0.0 {
         return Err(ReservingError::NonPositive("total observed paid ALAE"));
@@ -881,9 +934,16 @@ pub fn clark_alae_mle(
         let paid_to_date = cumulative_paid_alae.get(i, last_j);
         let g_last = emergence_curve[last_j];
         let res = ultimate_loss[i] * elr_alae * (ultimate_emergence - g_last).max(0.0);
+        let ult = paid_to_date + res;
+        if !res.is_finite() || !ult.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         reserves.push(res);
-        ultimate_alae.push(paid_to_date + res);
+        ultimate_alae.push(ult);
         total_reserve += res;
+    }
+    if !total_reserve.is_finite() {
+        return Err(ReservingError::NotFinite);
     }
 
     Ok(ClarkAlaeResult {

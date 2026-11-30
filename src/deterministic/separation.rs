@@ -110,7 +110,11 @@ pub fn analyze(
             if !x.is_finite() {
                 return Err(ReservingError::NotFinite);
             }
-            s[i * n + j] = x / exposures[i];
+            let sij = x / exposures[i];
+            if !sij.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
+            s[i * n + j] = sij;
         }
     }
 
@@ -165,6 +169,9 @@ pub fn analyze(
             indices.clone()
         }
     };
+    if future_calendar_indices.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
 
     let latest = latest_diagonal(cumulative);
     let mut reserve = vec![0.0; n];
@@ -178,8 +185,14 @@ pub fn analyze(
         }
         reserve[i] = r_i;
         ultimate[i] = latest[i] + r_i;
+        if !r_i.is_finite() || !ultimate[i].is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
     }
     let total_reserve: f64 = reserve.iter().sum();
+    if !total_reserve.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
 
     Ok(SeparationResult {
         method,
@@ -206,6 +219,10 @@ fn fit_arithmetic(s: &[f64], n: usize) -> Result<(Vec<f64>, Vec<f64>), Reserving
         }
     }
 
+    if diag_sums.iter().any(|v| !v.is_finite()) || col_sums.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
+
     let mut r = vec![0.0; n];
     let mut lam = vec![0.0; n];
 
@@ -221,6 +238,9 @@ fn fit_arithmetic(s: &[f64], n: usize) -> Result<(Vec<f64>, Vec<f64>), Reserving
         }
         lam[k] = diag_sums[k] / rem_r;
         sum_lam_tail += lam[k];
+        if !lam[k].is_finite() || !sum_lam_tail.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         if sum_lam_tail.abs() <= 1e-14 {
             return Err(ReservingError::DivideByZero(
                 "arithmetic separation cumulative calendar index",
@@ -228,6 +248,9 @@ fn fit_arithmetic(s: &[f64], n: usize) -> Result<(Vec<f64>, Vec<f64>), Reserving
         }
         r[k] = col_sums[k] / sum_lam_tail;
         sum_r_tail += r[k];
+        if !r[k].is_finite() || !sum_r_tail.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
     }
 
     Ok((r, lam))

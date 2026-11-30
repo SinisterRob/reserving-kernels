@@ -94,7 +94,7 @@ pub struct AdlerKlineResult {
 }
 
 fn validate_square_incremental_paid(t: &TriangleView<'_>) -> Result<(), ReservingError> {
-    if t.data.len() != t.n_origins * t.n_devs {
+    if t.n_origins.checked_mul(t.n_devs) != Some(t.data.len()) {
         return Err(ReservingError::ShapeMismatch);
     }
     if t.n_origins != t.n_devs {
@@ -316,21 +316,21 @@ pub fn adler_kline_reserve(
                 }
             }
         } else {
-            // Most mature origin (i = 0): only tail remains if d_hat_J < 1.0.
+            // Most mature origin (i = 0): route any remaining open counts to the tail.
             let tail_c = match options.count_projection_mode {
-                CountProjectionMode::ExactConservation => {
-                    if selected_disposal_rates[n - 1] < 1.0 - 1e-12 {
-                        remaining_counts
-                    } else {
-                        0.0
-                    }
-                }
+                CountProjectionMode::ExactConservation => remaining_counts,
                 CountProjectionMode::AnchoredToActual => u * (1.0 - selected_disposal_rates[n - 1]),
             };
             tail_closed_counts[i] = tail_c;
             reserves[i] = tail_c * tail_severity * detrend;
         }
+        if !reserves[i].is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         total_reserve += reserves[i];
+    }
+    if !total_reserve.is_finite() {
+        return Err(ReservingError::NotFinite);
     }
 
     Ok(AdlerKlineResult {
@@ -610,7 +610,13 @@ pub fn wright_operational_time_reserve(
                 + calendar_inflation * (i + n) as f64;
             reserves[i] += c_tail * eta.clamp(-50.0, 50.0).exp();
         }
+        if !reserves[i].is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         total_reserve += reserves[i];
+    }
+    if !total_reserve.is_finite() {
+        return Err(ReservingError::NotFinite);
     }
 
     Ok(WrightOperationalTimeResult {
