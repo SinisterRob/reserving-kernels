@@ -86,6 +86,9 @@ impl DevelopmentFactors {
         }
         crate::validate::validate_positive_finite_slice(&ldfs, "LDF")?;
         let cdfs = cdf_from_ldf(&ldfs, 1.0);
+        if cdfs.iter().any(|cdf| !cdf.is_finite()) {
+            return Err(ReservingError::NotFinite);
+        }
         Ok(Self {
             ldfs,
             cdfs,
@@ -111,8 +114,12 @@ impl DevelopmentFactors {
         tail: impl Into<crate::deterministic::tail::Tail>,
     ) -> Result<Self, ReservingError> {
         let resolved_tail = tail.into().resolve(&self.ldfs)?;
+        let cdfs = cdf_from_ldf(&self.ldfs, resolved_tail);
+        if cdfs.iter().any(|cdf| !cdf.is_finite()) {
+            return Err(ReservingError::NotFinite);
+        }
         self.tail = resolved_tail;
-        self.cdfs = cdf_from_ldf(&self.ldfs, resolved_tail);
+        self.cdfs = cdfs;
         Ok(self)
     }
 }
@@ -140,7 +147,7 @@ pub struct LinkRatioDiagnostic {
 /// Return whether cell `(i, j)` is observed under right-triangle geometry.
 #[inline]
 pub const fn is_observed_right_triangle(i: usize, j: usize, n_dev: usize) -> bool {
-    i + j < n_dev
+    j < n_dev && i < n_dev - j
 }
 
 /// Volume-weighted age-to-age LDF for one development age.
@@ -164,7 +171,7 @@ fn diagnostic_from_sums(
     denominator: f64,
     included_rows: usize,
 ) -> LinkRatioDiagnostic {
-    let selected_ldf = if denominator > 0.0 {
+    let selected_ldf = if denominator.is_finite() && denominator > 0.0 && numerator.is_finite() {
         numerator / denominator
     } else {
         f64::NAN
@@ -188,7 +195,9 @@ pub fn volume_weighted_link_diagnostic(
     n_dev: usize,
     dev: usize,
 ) -> Result<LinkRatioDiagnostic, ReservingError> {
-    if cum.len() != n_origin * n_dev || dev + 1 >= n_dev {
+    if n_origin.checked_mul(n_dev) != Some(cum.len())
+        || dev.checked_add(1).is_none_or(|d| d >= n_dev)
+    {
         return Err(ReservingError::ShapeMismatch);
     }
 
@@ -232,7 +241,7 @@ pub fn try_volume_weighted_ldfs(
     out: &mut [f64],
 ) -> Result<(), ReservingError> {
     let m = n_dev.saturating_sub(1);
-    if cum.len() != n_origin * n_dev || out.len() != m {
+    if n_origin.checked_mul(n_dev) != Some(cum.len()) || out.len() != m {
         return Err(ReservingError::ShapeMismatch);
     }
     if m == 0 {
@@ -265,7 +274,7 @@ pub fn try_volume_weighted_ldfs(
     }
 
     for dev in 0..m {
-        out[dev] = if den[dev] > 0.0 {
+        out[dev] = if den[dev].is_finite() && den[dev] > 0.0 && out[dev].is_finite() {
             out[dev] / den[dev]
         } else {
             f64::NAN
@@ -280,7 +289,7 @@ fn observed_counts_shape_ok(
     n_dev: usize,
     observed_counts: &[usize],
 ) -> bool {
-    cum.len() == n_origin * n_dev && observed_counts.len() == n_origin
+    n_origin.checked_mul(n_dev) == Some(cum.len()) && observed_counts.len() == n_origin
 }
 
 /// Volume-weighted age-to-age LDF for arbitrary observed row widths.
@@ -308,7 +317,9 @@ pub fn volume_weighted_link_diagnostic_observed_counts(
     observed_counts: &[usize],
     dev: usize,
 ) -> Result<LinkRatioDiagnostic, ReservingError> {
-    if !observed_counts_shape_ok(cum, n_origin, n_dev, observed_counts) || dev + 1 >= n_dev {
+    if !observed_counts_shape_ok(cum, n_origin, n_dev, observed_counts)
+        || dev.checked_add(1).is_none_or(|d| d >= n_dev)
+    {
         return Err(ReservingError::ShapeMismatch);
     }
     let pairs = averaging::link_pairs_observed_counts(cum, n_origin, n_dev, observed_counts, dev);
@@ -386,7 +397,7 @@ pub fn cdfs_from_ldfs(ldfs: &[f64], tail: f64, out: &mut [f64]) {
 /// Checked variant of [`cdfs_from_ldfs`]; returns `ShapeMismatch` when
 /// `out.len() != ldfs.len() + 1`.
 pub fn try_cdfs_from_ldfs(ldfs: &[f64], tail: f64, out: &mut [f64]) -> Result<(), ReservingError> {
-    if out.len() != ldfs.len() + 1 {
+    if ldfs.len().checked_add(1) != Some(out.len()) {
         return Err(ReservingError::ShapeMismatch);
     }
     let last = ldfs.len();
@@ -448,7 +459,10 @@ pub fn volume_weighted(t: &TriangleView<'_>) -> Vec<f64> {
         return Vec::new();
     }
     let m = n - 1;
-    if t.data.len() < t.n_origins * t.n_devs {
+    if t.n_origins
+        .checked_mul(t.n_devs)
+        .is_none_or(|len| t.data.len() < len)
+    {
         return vec![f64::NAN; m];
     }
     let mut out = vec![0.0; m];
@@ -469,7 +483,7 @@ pub fn volume_weighted(t: &TriangleView<'_>) -> Vec<f64> {
         }
     }
     for j in 0..m {
-        out[j] = if den[j] > 0.0 {
+        out[j] = if den[j].is_finite() && den[j] > 0.0 && out[j].is_finite() {
             out[j] / den[j]
         } else {
             f64::NAN
@@ -558,7 +572,10 @@ pub fn weighted_volume_ldfs(
     t: &TriangleView<'_>,
     weights: &[f64],
 ) -> Result<Vec<f64>, ReservingError> {
-    if t.data.len() != t.n_origins * t.n_devs || weights.len() != t.n_origins * t.n_devs {
+    let Some(expected) = t.n_origins.checked_mul(t.n_devs) else {
+        return Err(ReservingError::ShapeMismatch);
+    };
+    if t.data.len() != expected || weights.len() != expected {
         return Err(ReservingError::ShapeMismatch);
     }
     for &w in weights {
@@ -589,12 +606,19 @@ pub fn weighted_volume_ldfs(
                 den += w * a;
             }
         }
+        if !den.is_finite() || !num.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         if den <= 0.0 {
             return Err(ReservingError::DivideByZero(
                 "weighted development denominator",
             ));
         }
-        out[j] = num / den;
+        let ratio = num / den;
+        if !ratio.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        out[j] = ratio;
     }
     Ok(out)
 }
@@ -614,7 +638,7 @@ pub(crate) fn extrapolate_mack_min_rule(raw: &[Option<f64>]) -> Vec<f64> {
             let a = out[k - 1];
             let b = out[k - 2];
             out[k] = if a > 0.0 && b > 0.0 {
-                (a * a / b).min(a).min(b).max(0.0)
+                if a >= b { b } else { (a * (a / b)).max(0.0) }
             } else {
                 0.0
             };
@@ -871,7 +895,7 @@ impl DevelopmentFactorEngine {
         tail: f64,
         policy: MonotonicityPolicy,
     ) -> Result<DevelopmentFactors, ReservingError> {
-        Self::select_validated(tri, tail, policy, geometric_average)
+        Self::select_with_policy(tri, tail, LdfSelectionMethod::Geometric, policy)
     }
 
     /// Select volume-weighted factors with a per-cell weight / outlier-exclusion

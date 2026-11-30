@@ -188,3 +188,49 @@ fn engine_rejects_non_cumulative_rows() {
         })
     );
 }
+
+#[test]
+fn from_ldfs_and_with_tail_reject_cdf_overflow() {
+    assert_eq!(
+        DevelopmentFactors::from_ldfs(vec![1e200, 1e200]),
+        Err(ReservingError::NotFinite)
+    );
+    let factors = DevelopmentFactors::from_ldfs(vec![1e200, 1.0]).expect("finite factors");
+    assert_eq!(factors.with_tail(1e200), Err(ReservingError::NotFinite));
+}
+
+#[test]
+fn l0_and_l1_kernels_guard_dimension_overflow_and_non_finite_sums() {
+    assert!(!is_observed_right_triangle(usize::MAX, 1, 3));
+    assert!(!is_observed_right_triangle(1, usize::MAX, 3));
+
+    let data = [100.0, 150.0, 180.0, f64::NAN];
+    let mut out = [0.0; 1];
+    assert_eq!(
+        volume_weighted_link_diagnostic(&data, usize::MAX, 2, 0),
+        Err(ReservingError::ShapeMismatch)
+    );
+    assert_eq!(
+        volume_weighted_link_diagnostic(&data, 2, 2, usize::MAX),
+        Err(ReservingError::ShapeMismatch)
+    );
+    assert_eq!(
+        try_volume_weighted_ldfs(&data, usize::MAX, 2, &mut out),
+        Err(ReservingError::ShapeMismatch)
+    );
+
+    let inf_den = [f64::INFINITY, 150.0, 120.0, f64::NAN];
+    assert!(
+        volume_weighted_ldf(&inf_den, 2, 2, 0)
+            .expect("ok nan")
+            .is_nan()
+    );
+    try_volume_weighted_ldfs(&inf_den, 2, 2, &mut out).expect("ok nan");
+    assert!(out[0].is_nan());
+    let view = TriangleView {
+        n_origins: 2,
+        n_devs: 2,
+        data: &inf_den,
+    };
+    assert!(volume_weighted(&view)[0].is_nan());
+}

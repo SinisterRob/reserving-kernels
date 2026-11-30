@@ -148,6 +148,7 @@ pub fn project_unchecked(
 
     let mut latest_dev = vec![0_usize; n];
     let mut maturity = vec![0.0; n];
+    let mut expected_vec = vec![f64::NAN; n];
     let mut ultimates = vec![0.0; n];
     let mut reserve_values = vec![0.0; n];
     for i in 0..n {
@@ -155,14 +156,16 @@ pub fn project_unchecked(
         latest_dev[i] = age;
         let pct_age = pct.get(age).copied().unwrap_or(f64::NAN);
         maturity[i] = pct_age;
+        let exp_i = expected_ultimate.get(i).copied().unwrap_or(f64::NAN);
+        expected_vec[i] = exp_i;
         let unreported = 1.0 - pct_age;
-        let r = unreported * expected_ultimate.get(i).copied().unwrap_or(f64::NAN);
+        let r = unreported * exp_i;
         reserve_values[i] = r;
         ultimates[i] = latest[i] + r;
     }
 
     let total_latest: f64 = latest.iter().sum();
-    let total_expected_ultimate: f64 = expected_ultimate.iter().sum();
+    let total_expected_ultimate: f64 = expected_vec.iter().sum();
     let total_reserve: f64 = reserve_values.iter().sum();
     let total_ultimate: f64 = ultimates.iter().sum();
 
@@ -170,7 +173,7 @@ pub fn project_unchecked(
         latest,
         latest_dev,
         maturity,
-        expected_ultimate: expected_ultimate.to_vec(),
+        expected_ultimate: expected_vec,
         reserves: reserve_values,
         ultimates,
         total_latest,
