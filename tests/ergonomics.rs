@@ -234,6 +234,58 @@ fn excess_severity_preprocessing_and_extended_stochastic_ergonomics() {
     let summary = PortfolioSummary::from_results(&[&murphy, &hertig, &kalman, &mw]);
     assert_eq!(summary.n_lines, 4);
     assert!(summary.total_reserve.is_finite());
+
+    // Additional Triangle shorthand methods & consistent Display formatting
+    let factors = tri.ldfs(LdfSelectionMethod::VolumeWeighted).expect("ldfs");
+    let prem = [250.0, 280.0, 310.0, 340.0];
+    let cl = tri.chain_ladder_with(&factors).expect("cl");
+    let bf = tri
+        .bf(
+            &factors,
+            APriori::ScalarElr {
+                premium: &prem,
+                elr: 0.70,
+            },
+        )
+        .expect("bf shorthand");
+    let ia = tri.incremental_additive(&prem).expect("ia");
+    let mack_bf = tri
+        .mack_bf(
+            APriori::ScalarElr {
+                premium: &prem,
+                elr: 0.70,
+            },
+            &[15.0, 18.0, 20.0, 22.0],
+        )
+        .expect("mack_bf");
+    let bayes = tri.bayesian_odp().expect("bayesian_odp");
+    assert!(ia.total_reserve().is_finite());
+    assert!(mack_bf.total_reserve().is_finite());
+    assert!(bayes.total_reserve.is_finite());
+
+    let paid = tri.clone();
+    let incurred =
+        triangle![[120, 175, 200, 205], [145, 210, 240], [165, 235], [185],].expect("incurred");
+    let pic = paid.paid_incurred_chain(&incurred).expect("pic");
+    assert!(pic.total_reserve().is_finite());
+
+    assert!(factors.to_string().starts_with("DevelopmentFactors("));
+    assert!(cl.to_string().starts_with("ChainLadder("));
+    assert!(bf.to_string().starts_with("BornhuetterFerguson("));
+    assert!(summary.to_string().starts_with("PortfolioSummary("));
+    assert!(
+        tri.diagnostics()
+            .summary()
+            .to_string()
+            .starts_with("DiagnosticsSummary(")
+    );
+    assert!(
+        tri.backtest()
+            .run()
+            .expect("bt")
+            .to_string()
+            .starts_with("BacktestReport(")
+    );
 }
 
 #[test]

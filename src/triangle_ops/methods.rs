@@ -10,6 +10,9 @@ use crate::deterministic::chain_ladder::{
 use crate::deterministic::generalized_cape_cod::{
     GeneralizedCapeCodEngine, GeneralizedCapeCodProjection,
 };
+use crate::deterministic::incremental_additive::{
+    self, IncrementalAdditiveOptions, IncrementalAdditiveProjection,
+};
 use crate::deterministic::ldf::{
     DevelopmentFactors, LdfSelectionMethod, cdf_from_ldf, volume_weighted_ldfs_observed_counts,
 };
@@ -24,13 +27,18 @@ use crate::preprocessing::ragged::{
     simple_average_observed_counts, volume_weighted_last_n_observed_counts,
 };
 use crate::preprocessing::trend;
+use crate::stochastic::bayesian_reserving::{
+    BayesianOdpOptions, BayesianOdpResult, bayesian_odp_laplace,
+};
 use crate::stochastic::bootstrap_odp::{OdpBootstrapOptions, OdpFit, fit_odp};
 use crate::stochastic::clark_mle::{self, ClarkMleResult, ClarkOptions};
 use crate::stochastic::glm_reserving::{self, GlmOptions, GlmReservingResult};
 use crate::stochastic::hertig::{self, HertigOptions, HertigResult};
 use crate::stochastic::kalman_reserving::{self, KalmanReservingOptions, KalmanReservingResult};
 use crate::stochastic::mack::{Mack, MackTailSpec};
+use crate::stochastic::mack_bf::{self, MackBfOptions, MackBfResult};
 use crate::stochastic::merz_wuthrich::MerzWuthrichResult;
+use crate::stochastic::paid_incurred_chain::{self, PaidIncurredChainResult, PicOptions};
 use crate::stochastic::ptf_regression::{self, PtfOptions, PtfResult};
 use crate::types::Triangle;
 use crate::validate::{
@@ -393,6 +401,16 @@ impl Triangle {
         })
     }
 
+    /// Shorthand alias for [`Self::bornhuetter_ferguson`].
+    #[inline]
+    pub fn bf(
+        &self,
+        factors: &DevelopmentFactors,
+        apriori: APriori<'_>,
+    ) -> Result<BornhuetterFergusonProjection, ReservingError> {
+        self.bornhuetter_ferguson(factors, apriori)
+    }
+
     /// Run iterated Benktander–Hovinen credibility reserving (`iterations = 1` is BF,
     /// `iterations = 2` is classical Benktander, `iterations -> ∞` approaches Chain Ladder).
     pub fn benktander(
@@ -728,6 +746,77 @@ impl Triangle {
         options: KalmanReservingOptions,
     ) -> Result<KalmanReservingResult, ReservingError> {
         kalman_reserving::analyze(&self.view(), options)
+    }
+
+    /// Run Incremental Additive reserving using `exposures` and default options.
+    pub fn incremental_additive(
+        &self,
+        exposures: &[f64],
+    ) -> Result<IncrementalAdditiveProjection, ReservingError> {
+        let options = IncrementalAdditiveOptions {
+            policy: self.monotonicity(),
+            ..IncrementalAdditiveOptions::default()
+        };
+        incremental_additive::project_incremental_additive(&self.view(), exposures, &options)
+    }
+
+    /// Run Incremental Additive reserving with explicit [`IncrementalAdditiveOptions`].
+    pub fn incremental_additive_with(
+        &self,
+        exposures: &[f64],
+        options: &IncrementalAdditiveOptions,
+    ) -> Result<IncrementalAdditiveProjection, ReservingError> {
+        incremental_additive::project_incremental_additive(&self.view(), exposures, options)
+    }
+
+    /// Run Mack (2008) stochastic Bornhuetter–Ferguson with default [`MackBfOptions`].
+    pub fn mack_bf(
+        &self,
+        apriori: APriori<'_>,
+        prior_se: &[f64],
+    ) -> Result<MackBfResult, ReservingError> {
+        self.mack_bf_with(apriori, prior_se, MackBfOptions::default())
+    }
+
+    /// Run Mack (2008) stochastic Bornhuetter–Ferguson with explicit [`MackBfOptions`].
+    pub fn mack_bf_with(
+        &self,
+        apriori: APriori<'_>,
+        prior_se: &[f64],
+        options: MackBfOptions,
+    ) -> Result<MackBfResult, ReservingError> {
+        let prior_ultimate = apriori.resolve(self.n_origins())?;
+        mack_bf::analyze_from_triangle(&self.view(), &prior_ultimate, prior_se, options)
+    }
+
+    /// Run Bayesian ODP Laplace approximation reserving with default [`BayesianOdpOptions`].
+    pub fn bayesian_odp(&self) -> Result<BayesianOdpResult, ReservingError> {
+        bayesian_odp_laplace(&self.view(), &BayesianOdpOptions::default())
+    }
+
+    /// Run Bayesian ODP Laplace approximation reserving with explicit [`BayesianOdpOptions`].
+    pub fn bayesian_odp_with(
+        &self,
+        options: &BayesianOdpOptions,
+    ) -> Result<BayesianOdpResult, ReservingError> {
+        bayesian_odp_laplace(&self.view(), options)
+    }
+
+    /// Run Merz & Wüthrich (2010) Paid–Incurred Chain (PIC) model with default [`PicOptions`].
+    pub fn paid_incurred_chain(
+        &self,
+        incurred: &Triangle,
+    ) -> Result<PaidIncurredChainResult, ReservingError> {
+        paid_incurred_chain::analyze(&self.view(), &incurred.view(), &PicOptions::default())
+    }
+
+    /// Run Merz & Wüthrich (2010) Paid–Incurred Chain (PIC) model with explicit [`PicOptions`].
+    pub fn paid_incurred_chain_with(
+        &self,
+        incurred: &Triangle,
+        options: &PicOptions,
+    ) -> Result<PaidIncurredChainResult, ReservingError> {
+        paid_incurred_chain::analyze(&self.view(), &incurred.view(), options)
     }
 
     /// Access triangle-level diagnostics (health, Mack Appendix G/H tests,

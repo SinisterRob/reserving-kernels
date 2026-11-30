@@ -27,6 +27,7 @@ pub use crate::datasets::{
 };
 pub use crate::deterministic::benktander::{BenktanderEngine, BenktanderProjection};
 pub use crate::deterministic::bf::{BornhuetterFergusonEngine, BornhuetterFergusonProjection};
+pub use crate::deterministic::brosius::Brosius;
 pub use crate::deterministic::cape_cod::{CapeCodEngine, CapeCodProjection};
 pub use crate::deterministic::case_outstanding::{
     CaseOutstandingOptions, CaseOutstandingProjection, CaseRatioAverage, project_case_outstanding,
@@ -41,6 +42,7 @@ pub use crate::deterministic::freq_sev::{
     AdlerKlineOptions, AdlerKlineResult, CountProjectionMode, WrightOperationalTimeOptions,
     WrightOperationalTimeResult, adler_kline_reserve, wright_operational_time_reserve,
 };
+pub use crate::deterministic::generalized_cape_cod::GeneralizedCapeCodProjection;
 pub use crate::deterministic::incremental_additive::{
     IncrementalAdditiveOptions, IncrementalAdditiveProjection, IncrementalRatioAverage,
     project_incremental_additive,
@@ -61,12 +63,14 @@ pub use crate::deterministic::separation::{
     InflationProjection, SeparationMethod, SeparationResult,
 };
 pub use crate::deterministic::tail::{Tail, TailCurveKind, TailFit};
+pub use crate::diagnostics::mack_diagnostics::MackDiagnostics;
+pub use crate::diagnostics::mack_tests::{MackCalendarYearTest, MackCorrelationTest};
 pub use crate::diagnostics::triangle_diagnostics::TriangleDiagnostics;
 pub use crate::error::ReservingError;
 pub use crate::excess::excess_development::{
     ExcessDevelopmentFactors, ExcessProjection, LayerDevelopmentFactors,
 };
-pub use crate::excess::excess_layers::LayerSpec;
+pub use crate::excess::excess_layers::{LayerSpec, LognormalLayerModel, LognormalLayerSampler};
 pub use crate::excess::severity::SeverityDistribution;
 pub use crate::preprocessing::aggregate::PortfolioSummary;
 pub use crate::preprocessing::apriori::APriori;

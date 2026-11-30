@@ -36,18 +36,18 @@ Add `reserving-kernels` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-reserving-kernels = "0.3"
+reserving-kernels = "0.5"
 ```
 
 Run Mack's chain-ladder directly on the built-in RAA benchmark triangle (with unit tail factor `1.0`):
 
 ```rust
 use reserving_kernels::datasets;
-use reserving_kernels::ReservingError;
+use reserving_kernels::prelude::*;
 
 fn main() -> Result<(), ReservingError> {
     let raa = datasets::raa();
-    let mack = raa.mack(1.0)?;
+    let mack = raa.mack()?;
 
     println!(
         "Total reserve: {:.2}, Mack SE: {:.2}, CV: {:.1}%",
@@ -59,7 +59,7 @@ fn main() -> Result<(), ReservingError> {
 }
 ```
 
-For your own data, construct a triangle from upper-row slices without manual `NaN` padding via `Triangle::try_from_upper_rows(&[&[...], ...])?`. To reproduce every table in this document from the repository, run:
+For your own data, construct a triangle from row slices without manual `NaN` padding via `triangle![[...], ...]?` or `Triangle::from_rows(&[&[...], ...])?`. To reproduce every table in this document from the repository, run:
 
 ```bash
 cargo run --example mack_raa

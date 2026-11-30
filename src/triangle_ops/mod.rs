@@ -7,6 +7,7 @@
 
 mod builders;
 mod diagnostics;
+mod display;
 mod methods;
 mod reserve_result;
 mod view;
