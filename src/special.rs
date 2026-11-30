@@ -110,6 +110,7 @@ pub(crate) fn erfc(x: f64) -> f64 {
 }
 
 /// Natural log of the gamma function for `z > 0` (Lanczos, `g = 7`, `n = 9`).
+/// Returns `NaN` for non-positive or non-finite input.
 pub(crate) fn ln_gamma(z: f64) -> f64 {
     const COEFFS: [f64; 9] = [
         0.999_999_999_999_809_9,
@@ -122,6 +123,9 @@ pub(crate) fn ln_gamma(z: f64) -> f64 {
         9.984_369_578_019_572e-6,
         1.505_632_735_149_311_6e-7,
     ];
+    if !(z > 0.0) || !z.is_finite() {
+        return f64::NAN;
+    }
     let x = z - 1.0;
     let mut sum = COEFFS[0];
     for (idx, &coeff) in COEFFS.iter().enumerate().skip(1) {
@@ -231,18 +235,35 @@ pub(crate) fn pearson_correlation(x: &[f64], y: &[f64]) -> f64 {
     let nf = n as f64;
     let mx = x.iter().sum::<f64>() / nf;
     let my = y.iter().sum::<f64>() / nf;
+    if !mx.is_finite() || !my.is_finite() {
+        return f64::NAN;
+    }
+    let mut scale_x = 0.0_f64;
+    let mut scale_y = 0.0_f64;
+    for (&a, &b) in x.iter().zip(y.iter()) {
+        let ax = (a - mx).abs();
+        let ay = (b - my).abs();
+        if !ax.is_finite() || !ay.is_finite() {
+            return f64::NAN;
+        }
+        scale_x = scale_x.max(ax);
+        scale_y = scale_y.max(ay);
+    }
+    if !(scale_x > 0.0) || !(scale_y > 0.0) {
+        return f64::NAN;
+    }
     let mut sxx = 0.0;
     let mut syy = 0.0;
     let mut sxy = 0.0;
     for (&a, &b) in x.iter().zip(y.iter()) {
-        let dx = a - mx;
-        let dy = b - my;
+        let dx = (a - mx) / scale_x;
+        let dy = (b - my) / scale_y;
         sxx += dx * dx;
         syy += dy * dy;
         sxy += dx * dy;
     }
     let denom = sxx.sqrt() * syy.sqrt();
-    if denom > 0.0 {
+    if denom.is_finite() && denom > 0.0 && sxy.is_finite() {
         (sxy / denom).clamp(-1.0, 1.0)
     } else {
         f64::NAN
@@ -309,9 +330,21 @@ mod tests {
         assert!(q_lo.is_finite() && q_lo > 0.5 && q_lo < 1.0, "q_lo={q_lo}");
         assert!(q_hi.is_finite() && q_hi > 0.0 && q_hi < 0.5, "q_hi={q_hi}");
 
-        // Large-magnitude inputs where sxx and syy are finite (~1e200) but sxx * syy would overflow.
+        // Large-magnitude inputs where sxx and syy are finite (~1e200) or would overflow (~1e400).
         let x = [1e100, 2e100, 3e100];
         let y = [1e100, 2e100, 3e100];
         assert!((pearson_correlation(&x, &y) - 1.0).abs() < 1e-12);
+
+        let x_huge = [1e200, 2e200, 3e200];
+        let y_unit = [1.0, 2.0, 3.0];
+        assert!((pearson_correlation(&x_huge, &y_unit) - 1.0).abs() < 1e-12);
+
+        let x_tiny = [1e-200, 2e-200, 3e-200];
+        assert!((pearson_correlation(&x_tiny, &y_unit) - 1.0).abs() < 1e-12);
+
+        // Domain guards for ln_gamma.
+        for bad in [0.0, -0.5, -10.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(ln_gamma(bad).is_nan(), "ln_gamma({bad}) should be NaN");
+        }
     }
 }

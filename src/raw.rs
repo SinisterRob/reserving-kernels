@@ -8,11 +8,11 @@
 /// L0/L1 unchecked age-to-age development factor and CDF kernels.
 pub mod ldf {
     pub use crate::deterministic::ldf::{
-        cdf_from_ldf, cdfs_from_ldfs, ex_hi_lo, latest_maturity_percentages, median, pct_reported,
-        simple_average, simple_average_last_n, volume_weighted, volume_weighted_last_n,
-        volume_weighted_ldf, volume_weighted_ldf_observed_counts, volume_weighted_ldfs,
-        volume_weighted_ldfs_observed_counts, volume_weighted_link_diagnostic,
-        volume_weighted_link_diagnostic_observed_counts,
+        cdf_from_ldf, cdfs_from_ldfs, ex_hi_lo, geometric_average, latest_maturity_percentages,
+        median, pct_reported, simple_average, simple_average_last_n, volume_weighted,
+        volume_weighted_last_n, volume_weighted_ldf, volume_weighted_ldf_observed_counts,
+        volume_weighted_ldfs, volume_weighted_ldfs_observed_counts,
+        volume_weighted_link_diagnostic, volume_weighted_link_diagnostic_observed_counts,
     };
 }
 
@@ -50,8 +50,8 @@ pub mod mack {
 /// L0 ragged / observed-count LDF kernels.
 pub mod ragged {
     pub use crate::preprocessing::ragged::{
-        ex_hi_lo_observed_counts, simple_average_observed_counts,
-        volume_weighted_last_n_observed_counts,
+        ex_hi_lo_observed_counts, geometric_average_observed_counts, median_observed_counts,
+        simple_average_observed_counts, volume_weighted_last_n_observed_counts,
     };
 }
 
