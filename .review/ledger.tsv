@@ -1,11 +1,11 @@
 # Manual review ledger, maintained by scripts/review.py. One row per reviewed file.
 # blob = git blob hash of the reviewed contents; commit = HEAD when marked.
 path	blob	reviewed_on	commit
-Cargo.toml	5ec93e298934eb71e57ba5abd4b5f0cc661ada90	2026-11-29	3dd85ef0d7e8
+Cargo.toml	553ef2bf01f8188c2b52b6a892cee01392d58a2f	2026-11-29	a48634de6711
 benches/common/mod.rs	b502bc5abc5ee9d4baf6bca7c77c9a8591e10776	2026-11-28	00a15f7214c7
 benches/kernels.rs	4652b6e6065db5f60f36144b8eac17c7b1a0df5e	2026-11-29	cf3044781f6f
 benches/triangle_algebra.rs	6a49683a90975a2b2bb1f3fe6652bb4160dc7967	2026-11-28	00a15f7214c7
-bindings/xll/Cargo.toml	c4a424ff049fe5ad6e32d806af380632e4cdb211	2026-11-29	3dd85ef0d7e8
+bindings/xll/Cargo.toml	592027b8cc10faf1fce1026343cba284a691c4eb	2026-11-29	a48634de6711
 bindings/xll/src/excel.rs	ceda24961f13f6f98f6453964cce8c85e8ce74c5	2026-11-29	3dd85ef0d7e8
 bindings/xll/src/excel/tests.rs	d06a36cd8b095ff57b1f233c8f238a932768a5c3	2026-11-29	d94d5144b948
 bindings/xll/src/lib.rs	259c646d3189861bae3f134240c3881b2f0bd374	2026-11-29	3dd85ef0d7e8
@@ -30,12 +30,17 @@ src/deterministic/cape_cod.rs	767a6953a95b210bd0dd78af5d1711c962d97938	2026-11-2
 src/deterministic/case_outstanding.rs	3d62074c8e6ccd2df4dd4b5f2ae82613f23309ff	2026-11-29	23b205b333df
 src/deterministic/chain_ladder.rs	5bda4a84825157eb8bd9c00bb8b2af55e658cf77	2026-11-29	be5c088d8832
 src/deterministic/credibility_cl.rs	2e1609a41e51224118a4c34d7b53a237334a220c	2026-11-29	a765707f7d75
+src/deterministic/double_chain_ladder.rs	2d801f1404ffff814c869fba3bebfde1c7ed9e2e	2026-11-29	a48634de6711
+src/deterministic/freq_sev.rs	7562a3490c7a3a4dc8f66b8fc686a9146986979d	2026-11-29	a48634de6711
 src/deterministic/generalized_cape_cod.rs	a5f84bae1a7a86071b4ddafab0ed7fc24832a825	2026-11-29	90b3a195860f
 src/deterministic/incremental_additive.rs	6279be478db0b67c8358ee5fc32a7e6aeb23226f	2026-11-29	23b205b333df
+src/deterministic/lae.rs	a05e192546aeb4b75703d6a895168dcc964154f6	2026-11-29	a48634de6711
 src/deterministic/ldf.rs	8de3c840738238a0f06f03a0b631112a139d5f63	2026-11-29	be5c088d8832
+src/deterministic/mod.rs	2a7e1c39f757e01a4aa7a2c86becd08168339570	2026-11-29	a48634de6711
 src/deterministic/munich_chain_ladder.rs	1af87986e67d58474f5778e8ed24108636e6227a	2026-11-29	a765707f7d75
 src/deterministic/murphy.rs	3c30d241e1b2116a0345bd674a3286b7be0d83fb	2026-11-29	90b3a195860f
 src/deterministic/schnieper.rs	9d023874ae6d90553f1d79f4d0e216de67a5337b	2026-11-29	a765707f7d75
+src/deterministic/separation.rs	b956cf7880f40dac4440f6bea6dd1d37cda7f0eb	2026-11-29	a48634de6711
 src/deterministic/tail.rs	85ce573ee358c0ab1add033d0db37ddfaf0bbad1	2026-11-29	da0f5128308f
 src/error.rs	7be605f5707dfc900b909a2dcd77a72f813ffbd8	2026-11-29	cf3044781f6f
 src/excess/mod.rs	0e22a5915fe953f7ef83c1183533010835e64b40	2026-11-29	3dd85ef0d7e8
