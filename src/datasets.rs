@@ -10,7 +10,7 @@ use crate::types::Triangle;
 
 // Each function below builds its triangle with `Triangle::new` instead of returning a
 // `Result`: the tables are fixed `n × n` constants with finite, non-negative observed
-// values, checked by `tests::datasets_pass_try_new_validation`.
+// values, checked by `tests/core_unit/datasets.rs::datasets_pass_try_new_validation`.
 
 /// Short name for unobserved lower-right cells so the table columns line up.
 const NAN: f64 = f64::NAN;

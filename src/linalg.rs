@@ -170,7 +170,7 @@ pub(crate) fn invert_spd(a: &[f64], dim: usize) -> Result<Vec<f64>, ReservingErr
 // ===========================================================================
 
 /// Solve a general `dim × dim` linear system `A x = b` via Gaussian elimination
-/// with partial pivoting.
+/// with scaled partial pivoting.
 pub(crate) fn solve_general(a: &[f64], dim: usize, b: &[f64]) -> Result<Vec<f64>, ReservingError> {
     if dim == 0 || dim.checked_mul(dim) != Some(a.len()) || b.len() != dim {
         return Err(ReservingError::ShapeMismatch);
@@ -725,21 +725,22 @@ pub(crate) fn qr_cov_and_leverages_from_factored(
 
     let xtwx_inv = xtwx_inv_from_r(ws, n, p)?;
 
-    // Leverages h_i = w_i * || x_i^T R^{-1} ||^2.
+    // Leverages h_i = || (W^{1/2} X R^{-1})_i ||^2; folding sqrt(w_i) in before squaring
+    // keeps every term bounded by 1 and avoids spurious z^2 overflow under extreme weights.
     let mut leverages = vec![0.0; n];
     for i in 0..n {
-        let w_i = ws.sqrt_w[i] * ws.sqrt_w[i];
+        let sw = ws.sqrt_w[i];
         let x_row = &x_row_major[i * p..(i + 1) * p];
-        let mut norm_sq = 0.0;
+        let mut h_i = 0.0;
         for col in 0..p {
             let col_slice = &ws.r_inv_cm[(col * p)..=(col * p + col)];
             let mut z = 0.0;
             for (&xk, &rk) in x_row[..=col].iter().zip(col_slice.iter()) {
                 z += xk * rk;
             }
-            norm_sq += z * z;
+            let q_ic = sw * z;
+            h_i += q_ic * q_ic;
         }
-        let h_i = w_i * norm_sq;
         if !h_i.is_finite() {
             return Err(ReservingError::NotFinite);
         }
@@ -946,13 +947,20 @@ pub(crate) fn jacobi_eigen_symmetric(
         }
     }
 
-    if max_offdiag(&mat) > off_tol {
+    let max_off = max_offdiag(&mat);
+    if !max_off.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
+    if max_off > off_tol {
         return Err(ReservingError::InvalidParameter(
             "Jacobi eigen-decomposition did not converge within max_sweeps",
         ));
     }
 
     let eigenvalues: Vec<f64> = (0..dim).map(|i| mat[i * dim + i]).collect();
+    if eigenvalues.iter().any(|v| !v.is_finite()) || q.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
     Ok((eigenvalues, q))
 }
 
@@ -1281,5 +1289,26 @@ mod tests {
             jacobi_eigen_symmetric(&[1.0, f64::NAN, 0.0, 1.0], 2).unwrap_err(),
             ReservingError::NotFinite
         );
+    }
+
+    #[test]
+    fn qr_leverages_avoid_z_squared_overflow_under_extreme_weights() {
+        // Row 4 has tiny weight 1e-320 (sw = 1e-160) and large x_1 = 1e120, so
+        // sqrt(w_4) * x_4 = [1e-160, 1e-40] is well-scaled alongside rows 0..4
+        // (weight 1e-100, sqrt(w) = 1e-50), whereas unscaled z = x_4 R^{-1} ~ 1e160
+        // would overflow z^2 before multiplying by w_4.
+        let x = [1.0, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0, 3.0, 1.0, 1e120];
+        let y = [2.0, 5.0, 8.0, 11.0, 1.0];
+        let w = [1e-100, 1e-100, 1e-100, 1e-100, 1e-320];
+        let mut ws = QrWorkspace::default();
+        qr_factorize_weighted_into(&x, &y, &w, 5, 2, &mut ws).expect("factor");
+        let (_cov, leverages) = qr_cov_and_leverages_from_factored(&x, 5, 2, &mut ws).expect("cov");
+        assert!(
+            leverages
+                .iter()
+                .all(|h| h.is_finite() && (0.0..=1.0).contains(h))
+        );
+        let h_sum: f64 = leverages.iter().sum();
+        assert!((h_sum - 2.0).abs() < 1e-12, "sum(h) = {h_sum}");
     }
 }
