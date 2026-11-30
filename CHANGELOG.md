@@ -5,6 +5,13 @@ All notable changes to `reserving-kernels` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-11-30
+
+### Added
+- **Excel XLL 7-module finalization (`bindings/xll`, 51 `RK.*` UDFs):**
+  - Refactored the XLL into 7 modules matching `src/` 1:1 (`udf_triangle`, `udf_deterministic`, `udf_stochastic`, `udf_diagnostics`, `udf_subannual`, `udf_capital`, `udf_excess`).
+  - Added 12 final institutional UDFs: `RK.TREND`, `RK.LAYER_TRIANGLE`, `RK.ONLEVEL`, `RK.ALAE_RATIO`, `RK.GLM`, `RK.KALMAN`, `RK.PTF`, `RK.INTERIM_BF`, `RK.INTERIM_CAPE_COD`, `RK.CLARK_EXACT_AGE`, `RK.MYERS_READ`, and `RK.ILF`, with full Formula Wizard metadata, unit tests, and grouped `README.md` tables.
+
 ## [0.6.0] - 2026-11-30
 
 ### Added

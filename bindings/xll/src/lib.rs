@@ -1,17 +1,26 @@
-//! Windows x64 Excel XLL add-in exposing the institutional `reserving-kernels` suite (39 UDFs):
+//! Windows x64 Excel XLL add-in exposing the complete institutional `reserving-kernels` suite
+//! (**51 UDFs across 7 modules**, matching `src/` 1:1):
 //!
-//! * Triangle transforms, LDFs & cashflows: `RK.LDFS`, `RK.TAIL_FIT`, `RK.PROJECT_TRIANGLE`,
-//!   `RK.INCREMENTAL`, `RK.CUMULATIVE`, `RK.CASHFLOWS`
-//! * Deterministic reserving & LAE: `RK.CHAIN_LADDER`, `RK.BF`, `RK.BENKTANDER`, `RK.CAPE_COD`,
-//!   `RK.BROSIUS`, `RK.MUNICH_CL`, `RK.INCREMENTAL_ADDITIVE`, `RK.CASE_OUTSTANDING`,
-//!   `RK.SEPARATION`, `RK.MURPHY`, `RK.CREDIBILITY_CL`, `RK.ULAE`
-//! * Stochastic, Bayesian & Solvency II: `RK.MACK`, `RK.MERZ_WUTHRICH`, `RK.BOOTSTRAP_ODP`,
-//!   `RK.BOOTSTRAP_CDR`, `RK.CLARK_MLE`, `RK.MACK_BF`, `RK.PAID_INCURRED_CHAIN`, `RK.HERTIG`,
-//!   `RK.BAYESIAN_ODP`
-//! * Diagnostics, backtesting, roll-forward & subannual: `RK.MACK_TESTS`, `RK.DIAGNOSTICS`,
-//!   `RK.BACKTEST`, `RK.ROLLFORWARD`, `RK.INTERP_PATTERN`, `RK.ASYMMETRIC_CL`
-//! * Capital, dependence & excess layer pricing: `RK.RISK_METRICS`, `RK.EULER_ALLOCATION`,
-//!   `RK.IMAN_CONOVER`, `RK.LAYER_LOGNORMAL`, `RK.LAYER_SEVERITY`, `RK.AGGREGATE_LOSS`
+//! 1. **Triangle transforms, LDFs, preprocessing & cashflows (`udf_triangle`, 9):**
+//!    `RK.LDFS`, `RK.TAIL_FIT`, `RK.PROJECT_TRIANGLE`, `RK.INCREMENTAL`, `RK.CUMULATIVE`,
+//!    `RK.CASHFLOWS`, `RK.TREND`, `RK.LAYER_TRIANGLE`, `RK.ONLEVEL`
+//! 2. **Deterministic reserving & LAE (`udf_deterministic`, 13):**
+//!    `RK.CHAIN_LADDER`, `RK.BF`, `RK.BENKTANDER`, `RK.CAPE_COD`, `RK.BROSIUS`, `RK.MUNICH_CL`,
+//!    `RK.INCREMENTAL_ADDITIVE`, `RK.CASE_OUTSTANDING`, `RK.SEPARATION`, `RK.MURPHY`,
+//!    `RK.CREDIBILITY_CL`, `RK.ULAE`, `RK.ALAE_RATIO`
+//! 3. **Stochastic, GLM, state-space & Bayesian (`udf_stochastic`, 12):**
+//!    `RK.MACK`, `RK.MERZ_WUTHRICH`, `RK.BOOTSTRAP_ODP`, `RK.BOOTSTRAP_CDR`, `RK.CLARK_MLE`,
+//!    `RK.MACK_BF`, `RK.PAID_INCURRED_CHAIN`, `RK.HERTIG`, `RK.BAYESIAN_ODP`, `RK.GLM`,
+//!    `RK.KALMAN`, `RK.PTF`
+//! 4. **Diagnostics, backtesting & roll-forward (`udf_diagnostics`, 4):**
+//!    `RK.MACK_TESTS`, `RK.DIAGNOSTICS`, `RK.BACKTEST`, `RK.ROLLFORWARD`
+//! 5. **Subannual & interim valuation (`udf_subannual`, 5):**
+//!    `RK.INTERP_PATTERN`, `RK.ASYMMETRIC_CL`, `RK.INTERIM_BF`, `RK.INTERIM_CAPE_COD`,
+//!    `RK.CLARK_EXACT_AGE`
+//! 6. **Capital, risk measures & dependence (`udf_capital`, 4):**
+//!    `RK.RISK_METRICS`, `RK.EULER_ALLOCATION`, `RK.MYERS_READ`, `RK.IMAN_CONOVER`
+//! 7. **Excess layer pricing, ILFs & aggregate loss (`udf_excess`, 4):**
+//!    `RK.LAYER_LOGNORMAL`, `RK.LAYER_SEVERITY`, `RK.ILF`, `RK.AGGREGATE_LOSS`
 
 #![cfg(all(target_os = "windows", target_arch = "x86_64"))]
 
@@ -19,7 +28,9 @@ mod excel;
 mod udf_capital;
 mod udf_deterministic;
 mod udf_diagnostics;
+mod udf_excess;
 mod udf_stochastic;
+mod udf_subannual;
 mod udf_triangle;
 
 use std::panic::catch_unwind;

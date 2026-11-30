@@ -1,8 +1,8 @@
-//! Diagnostics, holdout backtesting, reserve roll-forward, and subannual UDFs.
+//! Diagnostics, holdout backtesting, and reserve roll-forward UDFs.
 
 use reserving_kernels::prelude::*;
 
-use crate::excel::{self, XLERR_NUM, XLERR_VALUE, XlCell, Xloper12};
+use crate::excel::{self, XLERR_NUM, XlCell, Xloper12};
 use crate::{run_table_udf, run_udf};
 
 /// `RK.MACK_TESTS(triangle)` -> `[corr_t_stat, corr_p_value, cal_z_stat, cal_p_value]`.
@@ -168,104 +168,6 @@ pub(crate) unsafe extern "system" fn rk_xll_rollforward(
             t.new_reserve,
             t.change_in_reserve,
         ]);
-        Ok(rows)
-    })
-}
-
-/// `RK.INTERP_PATTERN(anchor_ages, anchor_cdfs, target_ages, [method])` ->
-/// `[age_months, cdf, pct_reported]` per target age.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "system" fn rk_xll_interp_pattern(
-    anchor_ages: *const Xloper12,
-    anchor_cdfs: *const Xloper12,
-    target_ages: *const Xloper12,
-    method: *const Xloper12,
-) -> *mut Xloper12 {
-    run_udf(|| {
-        // SAFETY: Excel registers all arguments as borrowed XLOPER12 values (type Q).
-        let (a_ages, a_cdfs, t_ages, method_name) = unsafe {
-            (
-                excel::vector_any(anchor_ages)?,
-                excel::vector_any(anchor_cdfs)?,
-                excel::vector_any(target_ages)?,
-                excel::opt_string(method)?,
-            )
-        };
-        let interp_method = match method_name.as_deref().unwrap_or("exp") {
-            "exp" | "exponential" => SubannualInterpMethod::Exponential,
-            "invpower" | "inverse_power" | "inverse-power" => SubannualInterpMethod::InversePower,
-            "swimon" => SubannualInterpMethod::Swimon,
-            "weibull" | "spliced_weibull" | "spliced-weibull" => {
-                SubannualInterpMethod::SplicedWeibull
-            }
-            "ivf12" => SubannualInterpMethod::Ivf12,
-            "linear_cdf" | "linear-cdf" => SubannualInterpMethod::LinearCdf,
-            "linear_pct" | "linear_pct_reported" | "linear-pct" => {
-                SubannualInterpMethod::LinearPctReported
-            }
-            _ => return Err(XLERR_VALUE),
-        };
-        let pat =
-            interpolate_pattern(interp_method, &a_ages, &a_cdfs, &t_ages).map_err(|_| XLERR_NUM)?;
-        let rows = pat
-            .ages_months
-            .into_iter()
-            .zip(pat.cdfs)
-            .zip(pat.pct_reported)
-            .map(|((age, cdf), pct)| [age, cdf, pct])
-            .collect();
-        Ok(rows)
-    })
-}
-
-/// `RK.ASYMMETRIC_CL(triangle, origin_step, dev_step, val_offset, [method], [tail])` ->
-/// `[latest_age_months, cdf, ultimate, ibnr]` + total row.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "system" fn rk_xll_asymmetric_cl(
-    triangle: *const Xloper12,
-    origin_step: *const Xloper12,
-    dev_step: *const Xloper12,
-    val_offset: *const Xloper12,
-    method: *const Xloper12,
-    tail_arg: *const Xloper12,
-) -> *mut Xloper12 {
-    run_udf(|| {
-        // SAFETY: Excel registers all arguments as borrowed XLOPER12 values (type Q).
-        let (tri, o_step, d_step, first_age, ldf_m, tail) = unsafe {
-            (
-                excel::triangle(triangle)?,
-                excel::required_f64(origin_step)?,
-                excel::required_f64(dev_step)?,
-                excel::required_f64(val_offset)?,
-                excel::ldf_method(method)?,
-                excel::tail_factor(tail_arg)?,
-            )
-        };
-        let grid = asymmetric_age_grid(
-            tri.n_origins(),
-            tri.n_devs(),
-            o_step,
-            d_step,
-            first_age,
-            None,
-        )
-        .map_err(|_| XLERR_NUM)?;
-        let proj = asymmetric_chain_ladder(tri.data(), &grid, ldf_m, tail, tri.monotonicity())
-            .map_err(|_| XLERR_NUM)?;
-        let total_cdf = if proj.total_latest > 0.0 {
-            proj.total_ultimate / proj.total_latest
-        } else {
-            1.0
-        };
-        let mut rows: Vec<_> = proj
-            .latest_ages_months
-            .into_iter()
-            .zip(proj.origin_cdfs)
-            .zip(proj.ultimates)
-            .zip(proj.ibnr)
-            .map(|(((age, cdf), ult), ibnr)| [age, cdf, ult, ibnr])
-            .collect();
-        rows.push([0.0, total_cdf, proj.total_ultimate, proj.total_ibnr]);
         Ok(rows)
     })
 }

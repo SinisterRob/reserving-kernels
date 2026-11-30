@@ -460,3 +460,50 @@ pub(crate) unsafe extern "system" fn rk_xll_ulae(
         Ok(vec![[res.selected_ratio, res.reserve_base, res.reserve]])
     })
 }
+
+/// `RK.ALAE_RATIO(paid_loss, paid_alae, ultimate_loss, [tail])` ->
+/// `[ultimate_ratio, ultimate_alae, alae_reserve]` + total row.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "system" fn rk_xll_alae_ratio(
+    paid_loss: *const Xloper12,
+    paid_alae: *const Xloper12,
+    ultimate_loss: *const Xloper12,
+    tail_arg: *const Xloper12,
+) -> *mut Xloper12 {
+    run_udf(|| {
+        // SAFETY: Excel registers all arguments as borrowed XLOPER12 values (type Q).
+        let (loss_tri, alae_tri, tail) = unsafe {
+            (
+                excel::triangle(paid_loss)?,
+                excel::triangle(paid_alae)?,
+                excel::tail_factor(tail_arg)?,
+            )
+        };
+        // SAFETY: `ultimate_loss` is a borrowed XLOPER12 array live for this call.
+        let ult_loss = unsafe { excel::vector(ultimate_loss, loss_tri.n_origins())? };
+        let res = alae_ratio_triangle(
+            &loss_tri.view(),
+            &alae_tri.view(),
+            &ult_loss,
+            tail,
+            AlaeRatioWeighting::LossWeighted,
+        )
+        .map_err(|_| XLERR_NUM)?;
+        let total_ult_alae: f64 = res.ultimate_alae.iter().sum();
+        let total_ult_loss: f64 = ult_loss.iter().sum();
+        let total_ratio = if total_ult_loss > 0.0 {
+            total_ult_alae / total_ult_loss
+        } else {
+            0.0
+        };
+        let mut rows: Vec<_> = res
+            .ultimate_ratios
+            .into_iter()
+            .zip(res.ultimate_alae)
+            .zip(res.reserves)
+            .map(|((ratio, ult), r)| [ratio, ult, r])
+            .collect();
+        rows.push([total_ratio, total_ult_alae, res.total_reserve]);
+        Ok(rows)
+    })
+}

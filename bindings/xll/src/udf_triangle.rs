@@ -240,3 +240,99 @@ pub(crate) unsafe extern "system" fn rk_xll_cashflows(
         Ok(rows)
     })
 }
+
+fn triangle_to_table(tri: &Triangle) -> (usize, usize, Vec<XlCell>) {
+    let n_origins = tri.n_origins();
+    let n_devs = tri.n_devs();
+    let counts = tri.observed_counts();
+    let mut cells = Vec::with_capacity(n_origins * n_devs);
+    for (i, &obs) in counts.iter().enumerate() {
+        for j in 0..n_devs {
+            if j < obs {
+                cells.push(XlCell::Num(tri.get(i, j)));
+            } else {
+                cells.push(XlCell::Blank);
+            }
+        }
+    }
+    (n_origins, n_devs, cells)
+}
+
+/// `RK.TREND(triangle, origin_factors, [retrend])` -> detrended (default) or retrended triangle.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "system" fn rk_xll_trend(
+    triangle: *const Xloper12,
+    origin_factors: *const Xloper12,
+    retrend: *const Xloper12,
+) -> *mut Xloper12 {
+    run_table_udf(|| {
+        // SAFETY: Excel registers all arguments as borrowed XLOPER12 values (type Q).
+        let (tri, is_retrend) =
+            unsafe { (excel::triangle(triangle)?, excel::opt_bool(retrend, false)?) };
+        // SAFETY: `origin_factors` is a borrowed XLOPER12 array live for this call.
+        let factors = unsafe { excel::vector(origin_factors, tri.n_origins())? };
+        let out = if is_retrend {
+            tri.retrend(&factors)
+        } else {
+            tri.detrend(&factors)
+        }
+        .map_err(|_| XLERR_NUM)?;
+        Ok(triangle_to_table(&out))
+    })
+}
+
+/// `RK.LAYER_TRIANGLE(triangle, attachment, [limit])` -> capped, excess, or layered triangle.
+///
+/// * `attachment == 0` and `limit` supplied -> ground-up cap at `limit` (`Triangle::cap`).
+/// * `attachment > 0` and `limit` omitted -> unlimited excess above `attachment` (`Triangle::excess`).
+/// * `attachment >= 0` and `limit` supplied -> layer `limit xs attachment` (`Triangle::layer`).
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "system" fn rk_xll_layer_triangle(
+    triangle: *const Xloper12,
+    attachment: *const Xloper12,
+    limit: *const Xloper12,
+) -> *mut Xloper12 {
+    run_table_udf(|| {
+        // SAFETY: Excel registers all arguments as borrowed XLOPER12 values (type Q).
+        let (tri, att, lim_opt) = unsafe {
+            (
+                excel::triangle(triangle)?,
+                excel::required_f64(attachment)?,
+                excel::opt_f64(limit)?,
+            )
+        };
+        let out = match lim_opt {
+            None => tri.excess(att),
+            Some(lim) if att == 0.0 => tri.cap(lim),
+            Some(lim) => {
+                let spec = LayerSpec::from_attachment_limit(att, lim).map_err(|_| XLERR_NUM)?;
+                tri.layer(spec)
+            }
+        }
+        .map_err(|_| XLERR_NUM)?;
+        Ok(triangle_to_table(&out))
+    })
+}
+
+/// `RK.ONLEVEL(premium, onlevel_factors)` -> `[onlevel_premium]` column vector + total row.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "system" fn rk_xll_onlevel(
+    premium: *const Xloper12,
+    onlevel_factors: *const Xloper12,
+) -> *mut Xloper12 {
+    run_udf(|| {
+        // SAFETY: Excel registers both arguments as borrowed XLOPER12 values (type Q).
+        let (prem, factors) = unsafe {
+            (
+                excel::vector_any(premium)?,
+                excel::vector_any(onlevel_factors)?,
+            )
+        };
+        let adjusted = reserving_kernels::preprocessing::onlevel::onlevel_premium(&prem, &factors)
+            .map_err(|_| XLERR_NUM)?;
+        let total: f64 = adjusted.iter().sum();
+        let mut rows: Vec<[f64; 1]> = adjusted.into_iter().map(|v| [v]).collect();
+        rows.push([total]);
+        Ok(rows)
+    })
+}

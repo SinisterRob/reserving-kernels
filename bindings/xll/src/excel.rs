@@ -646,8 +646,8 @@ struct Function {
     help: &'static str,
 }
 
-const FUNCTIONS: [Function; 39] = [
-    // 1. Triangle Transforms, Development Factors & Cashflows (6)
+const FUNCTIONS: [Function; 51] = [
+    // 1. Triangle Transforms, Development Factors, Preprocessing & Cashflows (9)
     Function {
         export: "rk_xll_ldfs",
         signature: "QQQQ$",
@@ -690,7 +690,28 @@ const FUNCTIONS: [Function; 39] = [
         arguments: "triangle,tail,method",
         help: "Future calendar-year expected payout schedule [year_offset, payment, cum_pct_paid].",
     },
-    // 2. Deterministic Reserving & LAE (12)
+    Function {
+        export: "rk_xll_trend",
+        signature: "QQQQ$",
+        name: "RK.TREND",
+        arguments: "triangle,origin_factors,retrend",
+        help: "Detrend (default) or retrend a cumulative triangle by origin-level trend factors.",
+    },
+    Function {
+        export: "rk_xll_layer_triangle",
+        signature: "QQQQ$",
+        name: "RK.LAYER_TRIANGLE",
+        arguments: "triangle,attachment,limit",
+        help: "Cap (att=0, limit), excess (att>0, omit limit), or layer (limit xs att) a triangle.",
+    },
+    Function {
+        export: "rk_xll_onlevel",
+        signature: "QQQ$",
+        name: "RK.ONLEVEL",
+        arguments: "premium,onlevel_factors",
+        help: "On-level earned premium vector + total row.",
+    },
+    // 2. Deterministic Reserving & LAE (13)
     Function {
         export: "rk_xll_chain_ladder",
         signature: "QQQQ$",
@@ -775,7 +796,14 @@ const FUNCTIONS: [Function; 39] = [
         arguments: "paid_ulae,paid_loss,case_reserves,ibnr,opening_weight",
         help: "Paid-to-Paid ULAE estimator [selected_ratio, reserve_base, ulae_reserve].",
     },
-    // 3. Stochastic, Bayesian & Solvency II (9)
+    Function {
+        export: "rk_xll_alae_ratio",
+        signature: "QQQQQ$",
+        name: "RK.ALAE_RATIO",
+        arguments: "paid_loss,paid_alae,ultimate_loss,tail",
+        help: "Paid-to-paid ALAE ratio triangle [ultimate_ratio, ultimate_alae, alae_reserve] + total.",
+    },
+    // 3. Stochastic, GLM, State-Space & Bayesian (12)
     Function {
         export: "rk_xll_mack",
         signature: "QQQ$",
@@ -839,7 +867,28 @@ const FUNCTIONS: [Function; 39] = [
         arguments: "triangle",
         help: "Bayesian ODP Laplace [reserve, se] by origin + total row.",
     },
-    // 4. Diagnostics, Backtest, Roll-Forward & Subannual (6)
+    Function {
+        export: "rk_xll_glm",
+        signature: "QQQQ$",
+        name: "RK.GLM",
+        arguments: "triangle,family,power",
+        help: "GLM reserving [ultimate, reserve, proc_se, param_se, pred_err] + total (odp|gamma|tweedie|lognormal).",
+    },
+    Function {
+        export: "rk_xll_kalman",
+        signature: "QQ$",
+        name: "RK.KALMAN",
+        arguments: "triangle",
+        help: "State-space Kalman filter reserving [ultimate, reserve, se] + total row.",
+    },
+    Function {
+        export: "rk_xll_ptf",
+        signature: "QQ$",
+        name: "RK.PTF",
+        arguments: "triangle",
+        help: "Barnett-Zehnwirth (2000) PTF regression [ultimate, reserve, se] + total row.",
+    },
+    // 4. Diagnostics, Backtesting & Roll-Forward (4)
     Function {
         export: "rk_xll_mack_tests",
         signature: "QQ$",
@@ -868,6 +917,7 @@ const FUNCTIONS: [Function; 39] = [
         arguments: "prior_triangle,current_triangle,tail",
         help: "Reserve roll-forward [old_ult, new_ult, activity, d_ult, old_res, new_res, d_res] + total.",
     },
+    // 5. Subannual & Interim Valuation (5)
     Function {
         export: "rk_xll_interp_pattern",
         signature: "QQQQQ$",
@@ -879,10 +929,31 @@ const FUNCTIONS: [Function; 39] = [
         export: "rk_xll_asymmetric_cl",
         signature: "QQQQQQQ$",
         name: "RK.ASYMMETRIC_CL",
-        arguments: "triangle,origin_step,dev_step,val_offset,method,tail",
+        arguments: "triangle,origin_step,dev_step,first_age,method,tail",
         help: "Subannual asymmetric Chain Ladder [latest_age, cdf, ultimate, ibnr] + total row.",
     },
-    // 5. Capital, Dependence & Excess Layer Pricing (6)
+    Function {
+        export: "rk_xll_interim_bf",
+        signature: "QQQQQ$",
+        name: "RK.INTERIM_BF",
+        arguments: "latest,cdfs,expected_ultimates,exposure_fractions",
+        help: "Interim-date BF [earned_expected_ult, pct_reported, ultimate, ibnr] + total row.",
+    },
+    Function {
+        export: "rk_xll_interim_cape_cod",
+        signature: "QQQQQ$",
+        name: "RK.INTERIM_CAPE_COD",
+        arguments: "latest,cdfs,premium,exposure_fractions",
+        help: "Interim-date Cape Cod [earned_premium, elr, ultimate, ibnr] + total row.",
+    },
+    Function {
+        export: "rk_xll_clark_exact_age",
+        signature: "QQQQQQ$",
+        name: "RK.CLARK_EXACT_AGE",
+        arguments: "triangle,origin_step,dev_step,first_age,curve",
+        help: "Exact-age Clark MLE [latest_age, ultimate, reserve, proc_se, param_se, total_se] + total.",
+    },
+    // 6. Capital, Risk Measures & Dependence (4)
     Function {
         export: "rk_xll_risk_metrics",
         signature: "QQQ$",
@@ -898,12 +969,20 @@ const FUNCTIONS: [Function; 39] = [
         help: "Euler TVaR capital allocation [mean, standalone_tvar, alloc_total, alloc_cap, share, div_credit] + total.",
     },
     Function {
+        export: "rk_xll_myers_read",
+        signature: "QQQ$",
+        name: "RK.MYERS_READ",
+        arguments: "loss_matrix,total_assets",
+        help: "Myers-Read (2001) surplus allocation [liability, cond_tail, alloc_assets, alloc_surplus, surplus_ratio] + total.",
+    },
+    Function {
         export: "rk_xll_iman_conover",
         signature: "QQQQ$",
         name: "RK.IMAN_CONOVER",
         arguments: "marginals,corr_matrix,seed",
         help: "Iman-Conover rank-correlation reordering of S x L marginal simulation matrix.",
     },
+    // 7. Excess Layer Pricing, ILFs & Aggregate Loss (4)
     Function {
         export: "rk_xll_layer_lognormal",
         signature: "QQQQQ$",
@@ -917,6 +996,13 @@ const FUNCTIONS: [Function; 39] = [
         name: "RK.LAYER_SEVERITY",
         arguments: "dist,param1,param2,attachment,limit",
         help: "General excess layer (lognormal|lognormal_cv|pareto|spp|exp|gpd) [exp_loss, ratio, lev_att, lev_top, surv_att].",
+    },
+    Function {
+        export: "rk_xll_ilf",
+        signature: "QQQQQQ$",
+        name: "RK.ILF",
+        arguments: "dist,param1,param2,limit,basic_limit",
+        help: "Increased Limits Factor [ilf, lev_limit, lev_basic] (lognormal|lognormal_cv|pareto|spp|exp|gpd).",
     },
     Function {
         export: "rk_xll_aggregate_loss",

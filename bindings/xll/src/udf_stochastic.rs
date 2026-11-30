@@ -301,3 +301,98 @@ pub(crate) unsafe extern "system" fn rk_xll_bayesian_odp(
         Ok(rows)
     })
 }
+
+/// `RK.GLM(triangle, [family], [power])` ->
+/// `[ultimate, reserve, process_se, parameter_se, prediction_error]` + total row.
+///
+/// `family`: `"odp"` (default), `"gamma"`, `"tweedie"` (uses `power`, default `1.5`), or `"lognormal"`.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "system" fn rk_xll_glm(
+    triangle: *const Xloper12,
+    family: *const Xloper12,
+    power: *const Xloper12,
+) -> *mut Xloper12 {
+    run_udf(|| {
+        // SAFETY: Excel registers all arguments as borrowed XLOPER12 values (type Q).
+        let (tri, fam_opt, pow_opt) = unsafe {
+            (
+                excel::triangle(triangle)?,
+                excel::opt_string(family)?,
+                excel::opt_f64(power)?,
+            )
+        };
+        let glm_family = match fam_opt.as_deref().unwrap_or("odp") {
+            "odp" | "poisson" => GlmFamily::Odp,
+            "gamma" => GlmFamily::Gamma,
+            "tweedie" => GlmFamily::Tweedie {
+                power: pow_opt.unwrap_or(1.5),
+            },
+            "lognormal" | "ln" => GlmFamily::LogNormal,
+            _ => return Err(XLERR_VALUE),
+        };
+        let opts = GlmOptions {
+            family: glm_family,
+            monotonicity_policy: tri.monotonicity(),
+            ..GlmOptions::default()
+        };
+        let res = tri.glm(&opts).map_err(|_| XLERR_NUM)?;
+        let total_ultimate: f64 = res.ultimates.iter().sum();
+        let mut rows: Vec<_> = res
+            .ultimates
+            .into_iter()
+            .zip(res.reserves)
+            .zip(res.process_se)
+            .zip(res.parameter_se)
+            .zip(res.prediction_error)
+            .map(|((((u, r), pr), pa), pe)| [u, r, pr, pa, pe])
+            .collect();
+        rows.push([
+            total_ultimate,
+            res.total_reserve,
+            res.total_process_se,
+            res.total_parameter_se,
+            res.total_prediction_error,
+        ]);
+        Ok(rows)
+    })
+}
+
+/// `RK.KALMAN(triangle)` -> `[ultimate, reserve, standard_error]` + total row.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "system" fn rk_xll_kalman(triangle: *const Xloper12) -> *mut Xloper12 {
+    run_udf(|| {
+        // SAFETY: Excel registers the argument as a borrowed XLOPER12 value (type Q).
+        let tri = unsafe { excel::triangle(triangle)? };
+        let res = tri.kalman().map_err(|_| XLERR_NUM)?;
+        let total_ultimate: f64 = res.ultimate.iter().sum();
+        let mut rows: Vec<_> = res
+            .ultimate
+            .into_iter()
+            .zip(res.reserve)
+            .zip(res.standard_error)
+            .map(|((u, r), se)| [u, r, se])
+            .collect();
+        rows.push([total_ultimate, res.total_reserve, res.total_standard_error]);
+        Ok(rows)
+    })
+}
+
+/// `RK.PTF(triangle)` -> Barnett & Zehnwirth (2000) PTF regression `[ultimate, reserve, se]` + total.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "system" fn rk_xll_ptf(triangle: *const Xloper12) -> *mut Xloper12 {
+    run_udf(|| {
+        // SAFETY: Excel registers the argument as a borrowed XLOPER12 value (type Q).
+        let tri = unsafe { excel::triangle(triangle)? };
+        let res = tri.ptf(&PtfOptions::default()).map_err(|_| XLERR_NUM)?;
+        let total_ultimate: f64 = res.ultimates.iter().sum();
+        let mut rows: Vec<_> = res
+            .ultimates
+            .into_iter()
+            .zip(res.reserves)
+            .zip(res.standard_error)
+            .map(|((u, r), se)| [u, r, se])
+            .collect();
+        rows.push([total_ultimate, res.total_reserve, res.total_standard_error]);
+        Ok(rows)
+    })
+}

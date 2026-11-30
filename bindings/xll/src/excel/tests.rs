@@ -1,24 +1,30 @@
 use super::*;
 use crate::udf_capital::{
-    rk_xll_aggregate_loss, rk_xll_euler_allocation, rk_xll_iman_conover, rk_xll_layer_lognormal,
-    rk_xll_layer_severity, rk_xll_risk_metrics,
+    rk_xll_euler_allocation, rk_xll_iman_conover, rk_xll_myers_read, rk_xll_risk_metrics,
 };
 use crate::udf_deterministic::{
-    rk_xll_benktander, rk_xll_bf, rk_xll_brosius, rk_xll_cape_cod, rk_xll_case_outstanding,
-    rk_xll_chain_ladder, rk_xll_credibility_cl, rk_xll_incremental_additive, rk_xll_munich_cl,
-    rk_xll_murphy, rk_xll_separation, rk_xll_ulae,
+    rk_xll_alae_ratio, rk_xll_benktander, rk_xll_bf, rk_xll_brosius, rk_xll_cape_cod,
+    rk_xll_case_outstanding, rk_xll_chain_ladder, rk_xll_credibility_cl,
+    rk_xll_incremental_additive, rk_xll_munich_cl, rk_xll_murphy, rk_xll_separation, rk_xll_ulae,
 };
 use crate::udf_diagnostics::{
-    rk_xll_asymmetric_cl, rk_xll_backtest, rk_xll_diagnostics, rk_xll_interp_pattern,
-    rk_xll_mack_tests, rk_xll_rollforward,
+    rk_xll_backtest, rk_xll_diagnostics, rk_xll_mack_tests, rk_xll_rollforward,
+};
+use crate::udf_excess::{
+    rk_xll_aggregate_loss, rk_xll_ilf, rk_xll_layer_lognormal, rk_xll_layer_severity,
 };
 use crate::udf_stochastic::{
-    rk_xll_bayesian_odp, rk_xll_bootstrap_cdr, rk_xll_bootstrap_odp, rk_xll_clark_mle,
-    rk_xll_hertig, rk_xll_mack, rk_xll_mack_bf, rk_xll_merz_wuthrich, rk_xll_paid_incurred_chain,
+    rk_xll_bayesian_odp, rk_xll_bootstrap_cdr, rk_xll_bootstrap_odp, rk_xll_clark_mle, rk_xll_glm,
+    rk_xll_hertig, rk_xll_kalman, rk_xll_mack, rk_xll_mack_bf, rk_xll_merz_wuthrich,
+    rk_xll_paid_incurred_chain, rk_xll_ptf,
+};
+use crate::udf_subannual::{
+    rk_xll_asymmetric_cl, rk_xll_clark_exact_age, rk_xll_interim_bf, rk_xll_interim_cape_cod,
+    rk_xll_interp_pattern,
 };
 use crate::udf_triangle::{
-    rk_xll_cashflows, rk_xll_cumulative, rk_xll_incremental, rk_xll_ldfs, rk_xll_project_triangle,
-    rk_xll_tail_fit,
+    rk_xll_cashflows, rk_xll_cumulative, rk_xll_incremental, rk_xll_layer_triangle, rk_xll_ldfs,
+    rk_xll_onlevel, rk_xll_project_triangle, rk_xll_tail_fit, rk_xll_trend,
 };
 
 fn sample() -> [Xloper12; 16] {
@@ -591,5 +597,116 @@ fn capital_dependence_excess_and_aggregate_udfs_work() {
         );
         assert_close(agg[0], 50_000.0, 2_000.0); // E[S] ~= lambda * E[X]
         assert!(agg[4] >= agg[3]); // TVaR >= VaR
+    }
+}
+
+#[test]
+fn final_polish_12_udfs_work() {
+    let mut paid_cells = sample();
+    let paid = range_2d(&mut paid_cells, 4, 4);
+    let miss = missing();
+
+    let mut trend_cells = [1.0, 1.05, 1.10, 1.15].map(Xloper12::number);
+    let trend_vec = range_2d(&mut trend_cells, 4, 1);
+
+    let mut prem_cells = [100.0, 120.0, 140.0].map(Xloper12::number);
+    let prem = range_2d(&mut prem_cells, 3, 1);
+    let mut ol_cells = [1.10, 1.05, 1.0].map(Xloper12::number);
+    let ol = range_2d(&mut ol_cells, 3, 1);
+
+    let mut alae_cells = [
+        Some(10.0),
+        Some(17.0),
+        Some(21.0),
+        Some(23.0),
+        Some(12.0),
+        Some(20.0),
+        Some(25.0),
+        None,
+        Some(14.0),
+        Some(24.0),
+        None,
+        None,
+        Some(16.0),
+        None,
+        None,
+        None,
+    ]
+    .map(|v| v.map_or_else(Xloper12::nil, Xloper12::number));
+    let alae = range_2d(&mut alae_cells, 4, 4);
+    let mut ult_loss_cells = [205.0, 245.0, 280.0, 310.0].map(Xloper12::number);
+    let ult_loss = range_2d(&mut ult_loss_cells, 4, 1);
+
+    let mut latest_cells = [200.0, 150.0, 80.0].map(Xloper12::number);
+    let latest = range_2d(&mut latest_cells, 3, 1);
+    let mut cdfs_cells = [1.05, 1.25, 2.0].map(Xloper12::number);
+    let cdfs = range_2d(&mut cdfs_cells, 3, 1);
+    let mut exp_u_cells = [210.0, 200.0, 220.0].map(Xloper12::number);
+    let exp_u = range_2d(&mut exp_u_cells, 3, 1);
+    let mut exp_f_cells = [1.0, 1.0, 0.75].map(Xloper12::number);
+    let exp_f = range_2d(&mut exp_f_cells, 3, 1);
+
+    let mut loss_mat_cells = [
+        10.0, 20.0, 15.0, 25.0, 22.0, 18.0, 30.0, 35.0, 50.0, 60.0, 80.0, 90.0,
+    ]
+    .map(Xloper12::number);
+    let loss_mat = range_2d(&mut loss_mat_cells, 6, 2);
+
+    let mut pareto_buf = counted_string("pareto");
+    let pareto = string_arg(&mut pareto_buf);
+
+    // SAFETY: All XLOPER12 arguments and backing buffers are live for these calls.
+    unsafe {
+        verify_table_shape(rk_xll_trend(&paid, &trend_vec, &miss), Some(4), 4);
+        verify_table_shape(
+            rk_xll_layer_triangle(&paid, &Xloper12::number(0.0), &Xloper12::number(180.0)),
+            Some(4),
+            4,
+        );
+        let ol_res = copy_matrix(rk_xll_onlevel(&prem, &ol), 4, 1);
+        assert_close(ol_res[3], 110.0 + 126.0 + 140.0, 1e-9);
+
+        let alae_res = copy_matrix(rk_xll_alae_ratio(&paid, &alae, &ult_loss, &miss), 5, 3);
+        assert!(alae_res[14] > 0.0);
+
+        let glm = copy_matrix(rk_xll_glm(&paid, &miss, &miss), 5, 5);
+        let kalman = copy_matrix(rk_xll_kalman(&paid), 5, 3);
+        let ptf = copy_matrix(rk_xll_ptf(&paid), 5, 3);
+        assert!(glm[24] > 0.0 && kalman[14] > 0.0 && ptf[14] > 0.0);
+
+        let ibf = copy_matrix(rk_xll_interim_bf(&latest, &cdfs, &exp_u, &exp_f), 4, 4);
+        let icc = copy_matrix(
+            rk_xll_interim_cape_cod(&latest, &cdfs, &exp_u, &exp_f),
+            4,
+            4,
+        );
+        let cea = copy_matrix(
+            rk_xll_clark_exact_age(
+                &paid,
+                &Xloper12::number(12.0),
+                &Xloper12::number(12.0),
+                &Xloper12::number(12.0),
+                &miss,
+            ),
+            5,
+            6,
+        );
+        assert!(ibf[15] > 0.0 && icc[15] > 0.0 && cea[29] > 0.0);
+
+        let mr = copy_matrix(rk_xll_myers_read(&loss_mat, &Xloper12::number(120.0)), 3, 5);
+        assert_close(mr[2] + mr[7], mr[12], 1e-9);
+
+        let ilf = copy_matrix(
+            rk_xll_ilf(
+                &pareto,
+                &Xloper12::number(2.5),
+                &Xloper12::number(50_000.0),
+                &Xloper12::number(500_000.0),
+                &Xloper12::number(100_000.0),
+            ),
+            1,
+            3,
+        );
+        assert!(ilf[0] > 1.0);
     }
 }
