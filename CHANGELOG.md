@@ -5,9 +5,14 @@ All notable changes to `reserving-kernels` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] — 0.5.0
+## [0.5.0] - 2026-11-29
 
 ### Fixed
+- **QR leverages & Jacobi (`linalg`):** `qr_cov_and_leverages_from_factored` now folds `sqrt(w_i)` in before squaring so extreme IRLS weight disparities cannot overflow `z^2` into `NaN`; `jacobi_eigen_symmetric` checks finiteness of `max_off`, eigenvalues, and eigenvectors so extreme `~f64::MAX` rotations return `NotFinite` instead of silently passing `NaN > off_tol`.
+- **Special functions (`special`):** `ln_gamma` rejects non-positive and non-finite inputs with `NaN`; `pearson_correlation` normalizes deviations by their infinity norm before squaring so extreme magnitudes cannot overflow/underflow to `0.0`.
+- **Averaging & ODP tridiagonal (`averaging`, `odp_tridiagonal`):** Guarded against `+inf` link ratios, `usize` overflow in `link_pairs*`, and subnormal `b[0]` reciprocals; `geometric` uses `b.ln() - a.ln()` and `odp_tridiagonal` removes the dead `off_dt` slab slot.
+- **Core validation & triangle ops (`types`, `validate`, `triangle_ops`):** Added `checked_mul` in `try_from_rows` / `try_from_incremental_rows` and monotone validators, rejected `n_origins == 0` in ragged count validation, made `TriangleView::Display` / `is_valid_observed` / `Triangle::to_incremental` panic-free, and added finiteness guards on deterministic totals/CDFs.
+- **Excel XLL binding (`bindings/xll`):** Synced crate version to `0.5.0`, fixed Windows Clippy digit-grouping lints, and added explicit tail and error-path tests.
 - **QR rank test (`linalg`):** Rank deficiency was judged by the smallest diagonal of `R` relative to the largest, so it depended on column units. An independent column scaled by `1e-12` was rejected, and a collinear column scaled by `1e6` was accepted and returned coefficients near `1e13`. Each `|R_kk|` is now compared with its own column norm (as `pricing-kernels` does since its QR rank fix). Column norms are scaled by their largest entry, so magnitudes from `1e-170` to `1e160` factor correctly.
 - **QR workspace reuse (`linalg`):** `qr_solve_stored_unit_into` and `qr_cov_and_leverages_from_factored` now error when the workspace was never factored, was factored for another shape, or (for the stored solve) no longer holds stored reflectors. Before, a stale workspace silently returned wrong coefficients.
 - **GLM reserving (log link):** A design column with no positive observed increment, such as a development period with zero total increment under ODP, has no finite MLE. It is now rejected up front as "not estimable". Before, it was rejected only by accident, through the old QR rank tolerance.
@@ -78,8 +83,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New `OdpNumerics` (`exclude_zero_residuals`, `leverage_saturation_tol`, `max_failed_fraction`), with `fit_odp_with_numerics`, `bootstrap_odp_with_numerics` and `odp_one_year_runoff_with_numerics`.
 - **Internal:** The tridiagonal ODP solver now lives in one module (`stochastic::odp_tridiagonal`), shared by the bootstrap and the GLM. One log-normal MSEP helper.
 - **Determinism:** The stochastic docs claim bit-reproducibility only within the same platform.
+- **Internal (`triangle_ops`):** Split `src/triangle_ops.rs` into `src/triangle_ops/{mod,builders,diagnostics,methods,reserve_result,view}.rs` with zero public API change, and added crate-level `#![cfg_attr(not(test), deny(clippy::panic))]`.
 
 ### Added
+- **Worked examples:** Added `examples/odp_bootstrap_capital.rs`, `examples/multivariate_pic.rs`, and `examples/ragged_subannual.rs`.
+- **Raw LDF parity (`raw`):** Re-exported `geometric_average`, `median_observed_counts`, and `geometric_average_observed_counts`.
 - **Benchmarks:** `scaling` (Mack and ODP fit at n = 10, 20, 40, 80, reported per observed cell) and `scaling_bootstrap` (a 1,000-iteration ODP bootstrap at the same sizes, on slow-run sampling) and a `bayesian_selection` group (Meyers LCL and CCL on GenIns, Tweedie power selection over 5 powers).
 - **Review tracking:** `scripts/review.py` with `.review/config.toml` and `.review/ledger.tsv` records the git blob of each manually reviewed file. `status` lists files changed since review or never reviewed, with line counts; `mark` records reviewed files at HEAD; `diff` shows only the lines changed since the last review. Excluded from the crate package.
 - `tests/infra_regressions.rs` adds a seeded (seed `42069`) mutation fuzz over `Triangle` JSON. It covers truncation, byte flips, NaN/null/huge/negative values, shape and overflow mismatches, and structural damage, and checks that nothing panics and that every accepted triangle meets the invariants. The file also tests the `Triangle` construction invariants and the WASM status codes.
