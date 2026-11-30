@@ -117,7 +117,7 @@ impl std::error::Error for ReservingError {}
 mod tests {
     use super::*;
 
-    fn sample_cases() -> [(ReservingError, &'static str); 12] {
+    fn sample_cases() -> [(ReservingError, &'static str); 13] {
         [
             (
                 ReservingError::DivideByZero("development denominator"),
@@ -174,6 +174,14 @@ mod tests {
             (
                 ReservingError::ShapeMismatch,
                 "input dimensions do not match expected shape",
+            ),
+            (
+                ReservingError::ZeroToPositiveDevelopment {
+                    origin: 1,
+                    from_dev: 0,
+                    to_dev: 1,
+                },
+                "zero-to-positive development at origin 1, development 0 to 1",
             ),
         ]
     }
