@@ -29,10 +29,13 @@ src/deterministic/brosius.rs	a968fa2a93cfc132c921c728e7984c7c27048240	2026-11-29
 src/deterministic/cape_cod.rs	767a6953a95b210bd0dd78af5d1711c962d97938	2026-11-29	da0f5128308f
 src/deterministic/case_outstanding.rs	3d62074c8e6ccd2df4dd4b5f2ae82613f23309ff	2026-11-29	23b205b333df
 src/deterministic/chain_ladder.rs	5bda4a84825157eb8bd9c00bb8b2af55e658cf77	2026-11-29	be5c088d8832
+src/deterministic/credibility_cl.rs	2e1609a41e51224118a4c34d7b53a237334a220c	2026-11-29	a765707f7d75
 src/deterministic/generalized_cape_cod.rs	a5f84bae1a7a86071b4ddafab0ed7fc24832a825	2026-11-29	90b3a195860f
 src/deterministic/incremental_additive.rs	6279be478db0b67c8358ee5fc32a7e6aeb23226f	2026-11-29	23b205b333df
 src/deterministic/ldf.rs	8de3c840738238a0f06f03a0b631112a139d5f63	2026-11-29	be5c088d8832
+src/deterministic/munich_chain_ladder.rs	1af87986e67d58474f5778e8ed24108636e6227a	2026-11-29	a765707f7d75
 src/deterministic/murphy.rs	3c30d241e1b2116a0345bd674a3286b7be0d83fb	2026-11-29	90b3a195860f
+src/deterministic/schnieper.rs	9d023874ae6d90553f1d79f4d0e216de67a5337b	2026-11-29	a765707f7d75
 src/deterministic/tail.rs	85ce573ee358c0ab1add033d0db37ddfaf0bbad1	2026-11-29	da0f5128308f
 src/error.rs	7be605f5707dfc900b909a2dcd77a72f813ffbd8	2026-11-29	cf3044781f6f
 src/excess/mod.rs	0e22a5915fe953f7ef83c1183533010835e64b40	2026-11-29	3dd85ef0d7e8
