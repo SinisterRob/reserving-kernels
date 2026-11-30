@@ -1,6 +1,21 @@
 # Manual review ledger, maintained by scripts/review.py. One row per reviewed file.
 # blob = git blob hash of the reviewed contents; commit = HEAD when marked.
 path	blob	reviewed_on	commit
+Cargo.toml	5ec93e298934eb71e57ba5abd4b5f0cc661ada90	2026-11-29	3dd85ef0d7e8
 benches/common/mod.rs	b502bc5abc5ee9d4baf6bca7c77c9a8591e10776	2026-11-28	00a15f7214c7
 benches/kernels.rs	69c1368b0a7ac4b04bb293daa2e52e66f0a73891	2026-11-28	00a15f7214c7
 benches/triangle_algebra.rs	6a49683a90975a2b2bb1f3fe6652bb4160dc7967	2026-11-28	00a15f7214c7
+bindings/xll/Cargo.toml	c4a424ff049fe5ad6e32d806af380632e4cdb211	2026-11-29	3dd85ef0d7e8
+bindings/xll/src/excel.rs	ceda24961f13f6f98f6453964cce8c85e8ce74c5	2026-11-29	3dd85ef0d7e8
+bindings/xll/src/excel/tests.rs	4411ca15e0ab8e810ef8d1a87af7800ba6c2949f	2026-11-29	3dd85ef0d7e8
+bindings/xll/src/lib.rs	259c646d3189861bae3f134240c3881b2f0bd374	2026-11-29	3dd85ef0d7e8
+examples/export_exhibit.rs	c2ebc2d139b19c6d8cb1dfcad9e18e3bb0b6e9cb	2026-11-29	3dd85ef0d7e8
+scripts/bench-report.py	4590d3b6d8ada054073224b60437f6c949d47168	2026-11-29	3dd85ef0d7e8
+scripts/install-hooks.sh	0ce16ce6a879506841fe7d5db5693da3cf184555	2026-11-29	3dd85ef0d7e8
+scripts/parity_python.py	4bca92f3da6100c0b6862e2be3f885940ede1307	2026-11-29	3dd85ef0d7e8
+scripts/parity_r.R	fe789217a0619f3d0298b256fae1ac33b22594a1	2026-11-29	3dd85ef0d7e8
+scripts/wasm-smoke.mjs	ee36639f72fe6281de7e3edf87e56290e8cbba09	2026-11-29	3dd85ef0d7e8
+src/deterministic/averaging.rs	5d4e227120274c5b82bfef2082a25356af2bcfbc	2026-11-29	3dd85ef0d7e8
+src/excess/mod.rs	0e22a5915fe953f7ef83c1183533010835e64b40	2026-11-29	3dd85ef0d7e8
+src/stochastic/odp_tridiagonal.rs	26b1ffa1a89d7a54f0f4042d7f31219f9b7ff02d	2026-11-29	3dd85ef0d7e8
+src/wasm_exports.rs	e794332cd45684dfab2c0495e1fc7d3d11d8b271	2026-11-29	3dd85ef0d7e8
