@@ -72,6 +72,19 @@ impl<'a> TriangleDiagnosticsFacade<'a> {
         mack_tests::calendar_year_effect_test(&self.triangle.view())
     }
 
+    /// Check the standard square geometry before running the Mack calendar-year test.
+    pub fn try_mack_calendar_year_test(&self) -> Result<MackCalendarYearTest, ReservingError> {
+        mack_tests::try_calendar_year_effect_test(&self.triangle.view())
+    }
+
+    /// Run the Mack calendar-year test using caller-supplied, row-major calendar period IDs.
+    pub fn mack_calendar_year_test_with_periods(
+        &self,
+        periods: &[usize],
+    ) -> Result<MackCalendarYearTest, ReservingError> {
+        mack_tests::calendar_year_effect_test_with_periods(&self.triangle.view(), periods)
+    }
+
     /// Mack process vs. parameter variance decomposition with `tail = 1.0`,
     /// respecting `self.triangle.monotonicity()`.
     pub fn mack_variance(&self) -> Result<MackDiagnostics, ReservingError> {

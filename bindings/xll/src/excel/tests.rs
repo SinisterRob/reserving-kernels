@@ -274,6 +274,7 @@ fn all_extended_udfs_work_including_ragged_triangles() {
         );
         let ragged_cl = copy_matrix(rk_xll_chain_ladder(&ragged, &miss, &miss), 4, 2);
         let ragged_mack = copy_matrix(rk_xll_mack(&ragged, &miss), 4, 3);
+        assert_error(rk_xll_mack_tests(&ragged), XLERR_NUM);
 
         assert!(bf[9] > 0.0 && bk[13] > 0.0 && cc[13] > 0.0 && gcc[13] > 0.0);
         assert!(br[9].is_finite() && mcl[17].is_finite());
