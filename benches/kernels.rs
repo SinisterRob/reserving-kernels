@@ -605,8 +605,11 @@ fn bench_bayesian_and_selection(c: &mut Criterion) {
         };
         group.bench_function(name, |b| {
             b.iter(|| {
-                stochastic::bayesian_reserving::meyers_laplace_snis(black_box(&view), &opts)
-                    .expect(name)
+                stochastic::bayesian_reserving::meyers_laplace_snis(
+                    black_box(&view),
+                    black_box(&opts),
+                )
+                .expect(name)
             });
         });
     }

@@ -235,3 +235,56 @@ fn excess_severity_preprocessing_and_extended_stochastic_ergonomics() {
     assert_eq!(summary.n_lines, 4);
     assert!(summary.total_reserve.is_finite());
 }
+
+#[test]
+fn ragged_to_incremental_preserves_shape_counts_and_policy() {
+    let rect = Triangle::from_rows(&[
+        &[100.0, 160.0, 195.0, 210.0][..],
+        &[120.0, 190.0, 232.0][..],
+    ])
+    .expect("rect")
+    .with_monotonicity(MonotonicityPolicy::Strict);
+    let inc = rect.to_incremental();
+    assert_eq!(inc.n_origins(), 2);
+    assert_eq!(inc.n_devs(), 4);
+    assert_eq!(inc.observed_counts(), &[4, 3]);
+    assert_eq!(inc.monotonicity(), MonotonicityPolicy::Strict);
+    assert_eq!(inc.origin_row(0), &[100.0, 60.0, 35.0, 15.0]);
+    assert_eq!(inc.origin_row(1), &[120.0, 70.0, 42.0]);
+}
+
+#[test]
+fn triangle_benktander_closed_form_large_iterations_and_maturity_validation() {
+    let tri = sample_square().with_monotonicity(MonotonicityPolicy::Strict);
+    let factors = tri.ldfs(LdfSelectionMethod::VolumeWeighted).expect("ldfs");
+    let cl = tri.chain_ladder_with(&factors).expect("cl");
+    let apriori = [250.0, 280.0, 310.0, 340.0];
+
+    // Large iteration count must execute in O(1) without wrapping `as i32` and match CL.
+    let bk_inf = tri
+        .benktander(&factors, APriori::Ultimates(&apriori), usize::MAX)
+        .expect("bk_inf");
+    for (u_bk, u_cl) in bk_inf.ultimates().iter().zip(cl.ultimates().iter()) {
+        assert!((u_bk - u_cl).abs() < 1e-9, "{u_bk} vs {u_cl}");
+    }
+
+    // Maturity > 2.0 (cdf < 0.5) must be rejected even under AllowNegativeIncrements.
+    let tri_neg = sample_square().with_monotonicity(MonotonicityPolicy::AllowNegativeIncrements);
+    let bad_factors = DevelopmentFactors::from_ldfs(vec![0.4, 1.0, 1.0]).expect("factors");
+    assert!(matches!(
+        tri_neg.benktander(&bad_factors, APriori::Ultimates(&apriori), 2),
+        Err(ReservingError::InvalidMaturity { .. })
+    ));
+}
+
+#[test]
+fn backtest_builder_respects_triangle_monotonicity_policy() {
+    let strict_tri = sample_square().with_monotonicity(MonotonicityPolicy::Strict);
+    assert!(matches!(
+        strict_tri.backtest().tail(0.98).run(),
+        Err(ReservingError::InvalidTail { .. })
+    ));
+
+    let neg_tri = sample_square().with_monotonicity(MonotonicityPolicy::AllowNegativeIncrements);
+    assert!(neg_tri.backtest().tail(0.98).run().is_ok());
+}

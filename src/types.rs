@@ -9,7 +9,9 @@
 use std::fmt;
 
 use crate::error::ReservingError;
-use crate::validate::{MonotonicityPolicy, validate_monotone_cumulative, validate_triangle};
+use crate::validate::{
+    MonotonicityPolicy, validate_monotone_cumulative_observed_counts, validate_triangle,
+};
 
 /// Common interface for reserving method outputs.
 ///
@@ -70,7 +72,7 @@ impl TryFrom<RawTriangle> for Triangle {
     type Error = ReservingError;
 
     fn try_from(raw: RawTriangle) -> Result<Self, Self::Error> {
-        Self::try_new(raw.n_origins, raw.n_devs, raw.data)
+        Self::from_flat(raw.n_origins, raw.n_devs, raw.data)
     }
 }
 
@@ -332,9 +334,30 @@ impl Triangle {
             .any(|(i, &count)| count != n - i)
     }
 
+    /// Construct a triangle directly from pre-validated parts (crate-internal).
+    #[inline]
+    #[must_use]
+    pub(crate) fn from_parts(
+        n_origins: usize,
+        n_devs: usize,
+        data: Vec<f64>,
+        observed_counts: Vec<usize>,
+        monotonicity: MonotonicityPolicy,
+    ) -> Self {
+        debug_assert_eq!(data.len(), n_origins * n_devs);
+        debug_assert_eq!(observed_counts.len(), n_origins);
+        Self {
+            n_origins,
+            n_devs,
+            data,
+            observed_counts,
+            monotonicity,
+        }
+    }
+
     /// Validate that observed cumulative rows are monotonically non-decreasing.
     pub fn validate_monotonicity(&self) -> Result<(), ReservingError> {
-        validate_monotone_cumulative(&self.view())
+        validate_monotone_cumulative_observed_counts(&self.view(), &self.observed_counts)
     }
 
     /// Construct and validate a square cumulative triangle directly from
@@ -410,11 +433,10 @@ impl Triangle {
         self.data[i * self.n_devs + j]
     }
 
-    /// Observed cumulative slice for origin `i` (length `n - i`, excluding trailing `NaN`s).
+    /// Observed cumulative slice for origin `i` (length `observed_counts[i]`, excluding trailing `NaN`s).
     #[inline]
     pub fn origin_row(&self, i: usize) -> &[f64] {
-        let n = self.n();
-        let len = n.saturating_sub(i);
+        let len = self.observed_counts[i];
         let start = i * self.n_devs;
         &self.data[start..start + len]
     }

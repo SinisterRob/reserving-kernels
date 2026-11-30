@@ -44,8 +44,8 @@ use crate::preprocessing::apriori::APriori;
 use crate::preprocessing::exhibit::{ExhibitBundle, build_exhibit_bundle};
 use crate::preprocessing::large_loss;
 use crate::preprocessing::ragged::{
-    ex_hi_lo_observed_counts, simple_average_observed_counts,
-    volume_weighted_last_n_observed_counts,
+    ex_hi_lo_observed_counts, geometric_average_observed_counts, median_observed_counts,
+    simple_average_observed_counts, volume_weighted_last_n_observed_counts,
 };
 use crate::preprocessing::selection::{
     CandidateSelector,
@@ -53,7 +53,7 @@ use crate::preprocessing::selection::{
     scoring::{SelectorScore, score_selector_family},
 };
 use crate::preprocessing::trend;
-use crate::preprocessing::triangle::{cumulative_to_incremental, latest_diagonal};
+use crate::preprocessing::triangle::latest_diagonal;
 use crate::stochastic::bootstrap_odp::{
     OdpBootstrapOptions, OdpBootstrapResult, OdpCdrBootstrapResult, OdpFit, ProcessDistribution,
     ResidualAdjustment, bootstrap_odp, bootstrap_odp_cdr, fit_odp,
@@ -73,9 +73,9 @@ use crate::subannual::{
 };
 use crate::types::{ReserveResult, Triangle, TriangleView};
 use crate::validate::{
-    MonotonicityPolicy, validate_development_factor_slices_with_policy,
-    validate_observed_count_inputs_with_policy, validate_positive_finite_slice, validate_premium,
-    validate_tail,
+    MonotonicityPolicy, validate_development_factor_slices_with_policy, validate_finite_slice,
+    validate_nonnegative_finite_slice, validate_observed_count_inputs_with_policy,
+    validate_positive_finite_slice, validate_premium, validate_tail_with_policy,
 };
 
 // ===========================================================================
@@ -520,46 +520,6 @@ impl ReserveResult for InterimCapeCodProjection {
 }
 
 // ===========================================================================
-// Helpers for ragged median LDF selection
-// ===========================================================================
-
-fn median_observed_counts(
-    cum: &[f64],
-    n_origin: usize,
-    n_dev: usize,
-    observed_counts: &[usize],
-) -> Vec<f64> {
-    if n_dev < 2 {
-        return Vec::new();
-    }
-    let mut out = vec![f64::NAN; n_dev - 1];
-    let mut ratios = Vec::with_capacity(n_origin);
-    for dev in 0..(n_dev - 1) {
-        ratios.clear();
-        for i in 0..n_origin {
-            if observed_counts[i] > dev + 1 {
-                let c_k = cum[i * n_dev + dev];
-                let c_kp1 = cum[i * n_dev + dev + 1];
-                if c_k.is_finite() && c_kp1.is_finite() && c_k > 0.0 {
-                    ratios.push(c_kp1 / c_k);
-                }
-            }
-        }
-        if ratios.is_empty() {
-            continue;
-        }
-        ratios.sort_by(f64::total_cmp);
-        let mid = ratios.len() / 2;
-        out[dev] = if ratios.len() % 2 == 1 {
-            ratios[mid]
-        } else {
-            f64::midpoint(ratios[mid - 1], ratios[mid])
-        };
-    }
-    out
-}
-
-// ===========================================================================
 // Triangle ergonomic methods
 // ===========================================================================
 
@@ -579,10 +539,32 @@ impl Triangle {
         latest
     }
 
-    /// Convert this cumulative triangle to an incremental [`Triangle`].
+    /// Convert this cumulative triangle to an incremental [`Triangle`], preserving
+    /// shape (`n_origins × n_devs`), ragged observed counts, and monotonicity policy.
     pub fn to_incremental(&self) -> Self {
-        let n = self.n();
-        Self::new(n, n, cumulative_to_incremental(&self.view()))
+        let n_origins = self.n_origins();
+        let n_devs = self.n_devs();
+        let mut data = vec![f64::NAN; n_origins * n_devs];
+        let counts = self.observed_counts();
+        for i in 0..n_origins {
+            let row_start = i * n_devs;
+            let count = counts[i];
+            for j in 0..count {
+                let curr = self.data()[row_start + j];
+                data[row_start + j] = if j == 0 {
+                    curr
+                } else {
+                    curr - self.data()[row_start + j - 1]
+                };
+            }
+        }
+        Self::from_parts(
+            n_origins,
+            n_devs,
+            data,
+            counts.to_vec(),
+            self.monotonicity(),
+        )
     }
 
     /// Cap each observed cell at `cap` (cellwise per-claim semantics; see [`large_loss`]).
@@ -668,7 +650,15 @@ impl Triangle {
                 out
             }
             LdfSelectionMethod::Median => {
-                median_observed_counts(self.data(), self.n_origins(), self.n_devs(), counts)
+                let mut out = vec![0.0; n_links];
+                median_observed_counts(
+                    self.data(),
+                    self.n_origins(),
+                    self.n_devs(),
+                    counts,
+                    &mut out,
+                );
+                out
             }
             LdfSelectionMethod::ExHiLo => {
                 let mut out = vec![0.0; n_links];
@@ -712,24 +702,14 @@ impl Triangle {
                 out
             }
             LdfSelectionMethod::Geometric => {
-                let mut out = vec![f64::NAN; n_links];
-                for dev in 0..n_links {
-                    let mut log_sum = 0.0;
-                    let mut count = 0usize;
-                    for i in 0..self.n_origins() {
-                        if counts[i] > dev + 1 {
-                            let c_k = self.data()[i * self.n_devs() + dev];
-                            let c_kp1 = self.data()[i * self.n_devs() + dev + 1];
-                            if c_k.is_finite() && c_kp1.is_finite() && c_k > 0.0 && c_kp1 > 0.0 {
-                                log_sum += (c_kp1 / c_k).ln();
-                                count += 1;
-                            }
-                        }
-                    }
-                    if count > 0 {
-                        out[dev] = (log_sum / count as f64).exp();
-                    }
-                }
+                let mut out = vec![0.0; n_links];
+                geometric_average_observed_counts(
+                    self.data(),
+                    self.n_origins(),
+                    self.n_devs(),
+                    counts,
+                    &mut out,
+                );
                 out
             }
             LdfSelectionMethod::Selected => {
@@ -915,29 +895,53 @@ impl Triangle {
             &mut latest_dev,
         )?;
 
+        let policy = self.monotonicity();
         let mut maturity = Vec::with_capacity(self.n_origins());
         let mut credibility_weights = Vec::with_capacity(self.n_origins());
         let mut ultimates = Vec::with_capacity(self.n_origins());
         let mut reserve_values = Vec::with_capacity(self.n_origins());
 
         for i in 0..self.n_origins() {
-            let p = 1.0 / factors.cdfs[latest_dev[i]];
-            let q = 1.0 - p;
-            let z = 1.0 - q.powi(iterations as i32);
-            let mut u = expected_ultimate[i];
-            for _ in 0..iterations {
-                u = latest[i] + q * u;
+            let cdf = factors.cdfs[latest_dev[i]];
+            let p = 1.0 / cdf;
+            if !p.is_finite() {
+                return Err(ReservingError::NotFinite);
             }
+            let valid_p = match policy {
+                MonotonicityPolicy::Strict => (0.0..=1.0).contains(&p),
+                MonotonicityPolicy::AllowNegativeIncrements => (0.0..2.0).contains(&p),
+            };
+            if !valid_p {
+                return Err(ReservingError::InvalidMaturity { index: i, value: p });
+            }
+            let q = 1.0 - p;
+            let q_pow = q.powi(iterations.min(i32::MAX as usize) as i32);
+            let z = 1.0 - q_pow;
+            let cl_ult = latest[i] * cdf;
+            let u = z * cl_ult + q_pow * expected_ultimate[i];
             maturity.push(p);
             credibility_weights.push(z);
             ultimates.push(u);
             reserve_values.push(u - latest[i]);
         }
 
-        let total_latest = latest.iter().sum();
-        let total_expected_ultimate = expected_ultimate.iter().sum();
-        let total_reserve = reserve_values.iter().sum();
-        let total_ultimate = ultimates.iter().sum();
+        match policy {
+            MonotonicityPolicy::Strict => validate_nonnegative_finite_slice(&ultimates)?,
+            MonotonicityPolicy::AllowNegativeIncrements => validate_finite_slice(&ultimates)?,
+        }
+
+        let total_latest: f64 = latest.iter().sum();
+        let total_expected_ultimate: f64 = expected_ultimate.iter().sum();
+        let total_reserve: f64 = reserve_values.iter().sum();
+        let total_ultimate: f64 = ultimates.iter().sum();
+
+        if !total_latest.is_finite()
+            || !total_expected_ultimate.is_finite()
+            || !total_reserve.is_finite()
+            || !total_ultimate.is_finite()
+        {
+            return Err(ReservingError::NotFinite);
+        }
 
         Ok(BenktanderProjection {
             iterations,
@@ -1008,8 +1012,32 @@ impl Triangle {
         let elr = total_latest / total_used_premium;
         let expected_ultimate: Vec<f64> = premium.iter().map(|&p| p * elr).collect();
 
-        let bf_projection =
-            self.bornhuetter_ferguson(factors, APriori::Ultimates(&expected_ultimate))?;
+        let mut reserve_values = vec![0.0; self.n_origins()];
+        bf_reserves(
+            &expected_ultimate,
+            &reported_percentage,
+            &mut reserve_values,
+        )?;
+
+        let mut ultimates = vec![0.0; self.n_origins()];
+        bf_ultimates(&latest, &reserve_values, &mut ultimates)?;
+
+        let total_expected_ultimate = expected_ultimate.iter().sum();
+        let total_reserve = reserve_values.iter().sum();
+        let total_ultimate = ultimates.iter().sum();
+
+        let bf_projection = BornhuetterFergusonProjection {
+            latest: latest.clone(),
+            latest_dev: latest_dev.clone(),
+            maturity: reported_percentage.clone(),
+            expected_ultimate: expected_ultimate.clone(),
+            reserves: reserve_values,
+            ultimates,
+            total_latest,
+            total_expected_ultimate,
+            total_reserve,
+            total_ultimate,
+        };
 
         Ok(CapeCodProjection {
             elr,
@@ -1680,7 +1708,7 @@ impl BacktestBuilder<'_> {
                 "holdout_diagonals must be >= 1",
             ));
         }
-        validate_tail(self.tail)?;
+        validate_tail_with_policy(self.tail, self.triangle.monotonicity())?;
         let candidates = self
             .candidates
             .unwrap_or_else(CandidateSelector::standard_family);

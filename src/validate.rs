@@ -65,7 +65,7 @@ pub fn validate_premium(premium: &[f64], n_origins: usize) -> Result<(), Reservi
     Ok(())
 }
 
-/// Validate that observed cumulative rows are non-decreasing.
+/// Validate that observed cumulative rows are non-decreasing for a standard square view.
 pub(crate) fn validate_monotone_cumulative(t: &TriangleView<'_>) -> Result<(), ReservingError> {
     let n = t.n_origins.min(t.n_devs);
     for i in 0..n {
@@ -82,6 +82,35 @@ pub(crate) fn validate_monotone_cumulative(t: &TriangleView<'_>) -> Result<(), R
                 return Err(ReservingError::NonMonotoneCumulative {
                     origin: i,
                     dev: j,
+                    previous: prev_value,
+                    value,
+                });
+            }
+            prev = Some(value);
+        }
+    }
+    Ok(())
+}
+
+/// Validate that observed cumulative rows are non-decreasing using explicit per-origin counts.
+pub(crate) fn validate_monotone_cumulative_observed_counts(
+    t: &TriangleView<'_>,
+    observed_counts: &[usize],
+) -> Result<(), ReservingError> {
+    for (origin, &count) in observed_counts.iter().enumerate().take(t.n_origins) {
+        let row_len = count.min(t.n_devs);
+        let row = &t.data[origin * t.n_devs..origin * t.n_devs + row_len];
+        let mut prev: Option<f64> = None;
+        for (dev, &value) in row.iter().enumerate() {
+            if !value.is_finite() {
+                continue;
+            }
+            if let Some(prev_value) = prev
+                && value < prev_value
+            {
+                return Err(ReservingError::NonMonotoneCumulative {
+                    origin,
+                    dev,
                     previous: prev_value,
                     value,
                 });

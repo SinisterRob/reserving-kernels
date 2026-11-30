@@ -38,28 +38,37 @@ impl SplitMix64 {
 /// Invariants every successfully constructed `Triangle` must satisfy.
 fn assert_triangle_invariants(tri: &Triangle, context: &str) {
     let (no, nd) = (tri.n_origins(), tri.n_devs());
+    assert!(no > 0 && nd > 0, "{context}: non-empty");
     assert_eq!(
         Some(tri.data().len()),
         no.checked_mul(nd),
         "{context}: shape"
     );
-    assert_eq!(no, nd, "{context}: square");
-    let n = tri.n();
-    for i in 0..n {
+    assert_eq!(tri.observed_counts().len(), no, "{context}: counts len");
+    for i in 0..no {
+        let count = tri.observed_counts()[i];
+        assert!(count >= 1 && count <= nd, "{context}: count {count}");
+        assert_eq!(tri.origin_row(i).len(), count, "{context}: origin_row len");
         for &v in tri.origin_row(i) {
             assert!(v.is_finite() && v >= 0.0, "{context}: observed cell {v}");
+        }
+        for j in count..nd {
+            assert!(
+                tri.get(i, j).is_nan(),
+                "{context}: trailing unobserved cell ({i}, {j}) must be NaN"
+            );
         }
     }
     // Re-validation through the public constructor must agree.
     assert_eq!(
-        Triangle::try_new(no, nd, tri.data().to_vec()).as_ref(),
+        Triangle::from_flat(no, nd, tri.data().to_vec()).as_ref(),
         Ok(tri),
-        "{context}: try_new round-trip"
+        "{context}: from_flat round-trip"
     );
     // Accessors that index the buffer directly must not panic.
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        assert_eq!(tri.latest_diagonal().len(), n);
-        assert_eq!(tri.to_incremental().data().len(), n * n);
+        assert_eq!(tri.latest_diagonal().len(), no);
+        assert_eq!(tri.to_incremental().data().len(), no * nd);
         let _ = tri.diagnostics().health();
         let _ = tri.chain_ladder();
         let _ = tri.mack();

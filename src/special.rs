@@ -160,7 +160,7 @@ pub(crate) fn regularized_upper_gamma(a: f64, x: f64) -> f64 {
                 break;
             }
         }
-        (1.0 - sum * log_prefactor.exp()).clamp(0.0, 1.0)
+        (1.0 - (log_prefactor + sum.ln()).exp()).clamp(0.0, 1.0)
     } else {
         let mut b = x + 1.0 - a;
         let mut c = 1.0 / TINY;
@@ -184,7 +184,11 @@ pub(crate) fn regularized_upper_gamma(a: f64, x: f64) -> f64 {
                 break;
             }
         }
-        (log_prefactor.exp() * h).clamp(0.0, 1.0)
+        if h > 0.0 {
+            (log_prefactor + h.ln()).exp().clamp(0.0, 1.0)
+        } else {
+            (log_prefactor.exp() * h).clamp(0.0, 1.0)
+        }
     }
 }
 
@@ -237,7 +241,7 @@ pub(crate) fn pearson_correlation(x: &[f64], y: &[f64]) -> f64 {
         syy += dy * dy;
         sxy += dx * dy;
     }
-    let denom = (sxx * syy).sqrt();
+    let denom = sxx.sqrt() * syy.sqrt();
     if denom > 0.0 {
         (sxy / denom).clamp(-1.0, 1.0)
     } else {
@@ -295,5 +299,19 @@ mod tests {
         assert!((spearman_correlation(&[1.0, 2.0, 3.0], &[3.0, 2.0, 1.0]) + 1.0).abs() < 1e-15);
         assert_eq!(average_ranks(&[5.0, 1.0, 5.0]), vec![2.5, 1.0, 2.5]);
         assert!(spearman_correlation(&[1.0], &[1.0]).is_nan());
+    }
+
+    #[test]
+    fn regularized_upper_gamma_large_a_and_pearson_extreme_scale_stay_finite() {
+        // Large degrees of freedom across both series (x < a + 1) and CF (x >= a + 1).
+        let q_lo = regularized_upper_gamma(500.0, 480.0);
+        let q_hi = regularized_upper_gamma(500.0, 520.0);
+        assert!(q_lo.is_finite() && q_lo > 0.5 && q_lo < 1.0, "q_lo={q_lo}");
+        assert!(q_hi.is_finite() && q_hi > 0.0 && q_hi < 0.5, "q_hi={q_hi}");
+
+        // Large-magnitude inputs where sxx and syy are finite (~1e200) but sxx * syy would overflow.
+        let x = [1e100, 2e100, 3e100];
+        let y = [1e100, 2e100, 3e100];
+        assert!((pearson_correlation(&x, &y) - 1.0).abs() < 1e-12);
     }
 }

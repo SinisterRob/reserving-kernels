@@ -11,6 +11,10 @@
 
 use crate::error::ReservingError;
 
+// ===========================================================================
+// Symmetric positive-definite (Cholesky) solvers and inversion
+// ===========================================================================
+
 /// Compute the lower-triangular Cholesky factor `L` of symmetric positive-definite
 /// `dim × dim` matrix `a` (`A = L L^T`).
 ///
@@ -21,8 +25,13 @@ pub(crate) fn cholesky_lower(a: &[f64], dim: usize) -> Result<Vec<f64>, Reservin
         return Err(ReservingError::ShapeMismatch);
     }
     for i in 0..dim {
+        for j in 0..=i {
+            if !a[i * dim + j].is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
+        }
         let d = a[i * dim + i];
-        if !d.is_finite() || d <= 0.0 {
+        if d <= 0.0 {
             return Err(ReservingError::InvalidParameter(
                 "matrix is not positive definite",
             ));
@@ -39,10 +48,16 @@ pub(crate) fn cholesky_lower(a: &[f64], dim: usize) -> Result<Vec<f64>, Reservin
                 sum -= l[i * dim + k] * l[j * dim + k];
             }
             if i == j {
-                if !sum.is_finite() || sum <= row_tol {
+                // Check `<= row_tol` before `!is_finite()` so a finite non-SPD matrix
+                // whose off-diagonal squares overflow to `-inf` reports non-SPD rather
+                // than `NotFinite`.
+                if sum <= row_tol {
                     return Err(ReservingError::InvalidParameter(
                         "matrix is not positive definite",
                     ));
+                }
+                if !sum.is_finite() {
+                    return Err(ReservingError::NotFinite);
                 }
                 l[i * dim + j] = sum.sqrt();
             } else {
@@ -89,14 +104,20 @@ pub(crate) fn solve_upper_transpose_into(l: &[f64], dim: usize, y: &[f64], x: &m
 /// Solve `A x = b` for symmetric positive-definite row-major `dim × dim` matrix `A`
 /// via its Cholesky factor (`L y = b`, then `L^T x = y`).
 pub(crate) fn cholesky_solve(a: &[f64], dim: usize, b: &[f64]) -> Result<Vec<f64>, ReservingError> {
-    let l = cholesky_lower(a, dim)?;
     if b.len() != dim {
         return Err(ReservingError::ShapeMismatch);
     }
+    if b.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
+    let l = cholesky_lower(a, dim)?;
     let mut y = vec![0.0; dim];
     let mut x = vec![0.0; dim];
     solve_lower_into(&l, dim, b, &mut y);
     solve_upper_transpose_into(&l, dim, &y, &mut x);
+    if x.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
     Ok(x)
 }
 
@@ -138,8 +159,15 @@ pub(crate) fn invert_spd(a: &[f64], dim: usize) -> Result<Vec<f64>, ReservingErr
             inv[j * dim + i] = acc;
         }
     }
+    if inv.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
     Ok(inv)
 }
+
+// ===========================================================================
+// General dense linear solver (scaled partial pivoting)
+// ===========================================================================
 
 /// Solve a general `dim × dim` linear system `A x = b` via Gaussian elimination
 /// with partial pivoting.
@@ -209,10 +237,18 @@ pub(crate) fn solve_general(a: &[f64], dim: usize, b: &[f64]) -> Result<Vec<f64>
             sum -= mat[row * dim + k] * x[k];
         }
         // Non-zero and finite: the pivot test above bounds |diag| / row_scale > 1e-14.
-        x[row] = sum / mat[row * dim + row];
+        let val = sum / mat[row * dim + row];
+        if !val.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        x[row] = val;
     }
     Ok(x)
 }
+
+// ===========================================================================
+// Householder QR weighted least squares
+// ===========================================================================
 
 /// Output of a Householder QR weighted least squares solve.
 #[derive(Debug, Clone)]
@@ -221,9 +257,6 @@ pub(crate) struct WlsQrSolution {
     pub beta: Vec<f64>,
     /// Unscaled covariance matrix `(X^T W X)^{-1}` (`p × p` row-major).
     pub xtwx_inv: Vec<f64>,
-    /// Hat-matrix diagonal leverages `h_i = w_i x_i^T (X^T W X)^{-1} x_i` (length `n`).
-    #[allow(dead_code)]
-    pub leverages: Vec<f64>,
 }
 
 /// What a [`QrWorkspace`] currently holds, so the factor-reuse entry points can
@@ -438,19 +471,29 @@ fn qr_factorize_a_cm_in_place(
 
 /// Back-substitute `R beta = (Q^T b)[0..p]` from a factored workspace.
 #[inline]
-fn back_substitute_r(ws: &QrWorkspace, n: usize, p: usize, beta: &mut [f64]) {
+fn back_substitute_r(
+    ws: &QrWorkspace,
+    n: usize,
+    p: usize,
+    beta: &mut [f64],
+) -> Result<(), ReservingError> {
     for i in (0..p).rev() {
         let mut sum = ws.b[i];
         for j in (i + 1)..p {
             sum -= ws.a_cm[j * n + i] * beta[j];
         }
-        beta[i] = sum / ws.a_cm[i * n + i];
+        let val = sum / ws.a_cm[i * n + i];
+        if !val.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        beta[i] = val;
     }
+    Ok(())
 }
 
 /// Form `(X^T W X)^{-1} = R^{-1} R^{-T}` (row-major `p × p`) from the `R` factor held in
 /// `ws.a_cm` (column stride `n`), leaving column-major `R^{-1}` in `ws.r_inv_cm`.
-fn xtwx_inv_from_r(ws: &mut QrWorkspace, n: usize, p: usize) -> Vec<f64> {
+fn xtwx_inv_from_r(ws: &mut QrWorkspace, n: usize, p: usize) -> Result<Vec<f64>, ReservingError> {
     // Copy upper triangle of R into contiguous row-major `ws.r_rm` so `R^{-1}`
     // column back-substitutions use contiguous inner dot products.
     for row in 0..p {
@@ -492,7 +535,10 @@ fn xtwx_inv_from_r(ws: &mut QrWorkspace, n: usize, p: usize) -> Vec<f64> {
             xtwx_inv[j * p + i] = xtwx_inv[i * p + j];
         }
     }
-    xtwx_inv
+    if xtwx_inv.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
+    Ok(xtwx_inv)
 }
 
 /// Shared shape check for an `n × p` design with `p <= n`.
@@ -653,7 +699,7 @@ pub(crate) fn qr_solve_stored_unit_into(
         }
     }
 
-    back_substitute_r(ws, n, p, beta_out);
+    back_substitute_r(ws, n, p, beta_out)?;
     Ok(())
 }
 
@@ -677,7 +723,7 @@ pub(crate) fn qr_cov_and_leverages_from_factored(
         ));
     }
 
-    let xtwx_inv = xtwx_inv_from_r(ws, n, p);
+    let xtwx_inv = xtwx_inv_from_r(ws, n, p)?;
 
     // Leverages h_i = w_i * || x_i^T R^{-1} ||^2.
     let mut leverages = vec![0.0; n];
@@ -693,7 +739,11 @@ pub(crate) fn qr_cov_and_leverages_from_factored(
             }
             norm_sq += z * z;
         }
-        leverages[i] = (w_i * norm_sq).clamp(0.0, 1.0);
+        let h_i = w_i * norm_sq;
+        if !h_i.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        leverages[i] = h_i.clamp(0.0, 1.0);
     }
 
     Ok((xtwx_inv, leverages))
@@ -714,7 +764,7 @@ pub(crate) fn weighted_least_squares_qr_cm_beta_into(
         return Err(ReservingError::ShapeMismatch);
     }
     qr_factorize_weighted_cm_into(x_cm, Some(y), weights, n, p, ws)?;
-    back_substitute_r(ws, n, p, beta_out);
+    back_substitute_r(ws, n, p, beta_out)?;
     Ok(())
 }
 
@@ -744,7 +794,7 @@ pub(crate) fn weighted_least_squares_qr_beta_only(
     let mut ws = QrWorkspace::default();
     qr_factorize_weighted_into(x, y, weights, n, p, &mut ws)?;
     let mut beta = vec![0.0; p];
-    back_substitute_r(&ws, n, p, &mut beta);
+    back_substitute_r(&ws, n, p, &mut beta)?;
     Ok(beta)
 }
 
@@ -766,14 +816,14 @@ pub(crate) fn weighted_least_squares_qr(
     let mut ws = QrWorkspace::default();
     qr_factorize_weighted_into(x, y, weights, n, p, &mut ws)?;
     let mut beta = vec![0.0; p];
-    back_substitute_r(&ws, n, p, &mut beta);
-    let (xtwx_inv, leverages) = qr_cov_and_leverages_from_factored(x, n, p, &mut ws)?;
-    Ok(WlsQrSolution {
-        beta,
-        xtwx_inv,
-        leverages,
-    })
+    back_substitute_r(&ws, n, p, &mut beta)?;
+    let xtwx_inv = xtwx_inv_from_r(&mut ws, n, p)?;
+    Ok(WlsQrSolution { beta, xtwx_inv })
 }
+
+// ===========================================================================
+// Quadratic forms and symmetric eigendecomposition
+// ===========================================================================
 
 /// Evaluate quadratic form `v^T M v` for symmetric `dim × dim` matrix `M`.
 ///
@@ -863,7 +913,9 @@ pub(crate) fn jacobi_eigen_symmetric(
                 }
                 let app = mat[p * dim + p];
                 let arr = mat[r * dim + r];
-                let tau = (arr - app) / (2.0 * apr);
+                // Scaling by 0.5 is exact in binary64 and prevents `arr - app` or `2 * apr`
+                // from overflowing when entries sit near `f64::MAX`.
+                let tau = (0.5 * arr - 0.5 * app) / apr;
                 // Smaller-magnitude root of t^2 + 2 tau t - 1 = 0 (|theta| <= pi/4).
                 let t = if tau >= 0.0 { 1.0 } else { -1.0 } / (tau.abs() + tau.hypot(1.0));
                 let c = 1.0 / t.hypot(1.0);
@@ -953,7 +1005,14 @@ mod tests {
         let sol = weighted_least_squares_qr(&x, &y, &w, 4, 2).expect("wls");
         assert!((sol.beta[0] - 2.0).abs() < 1e-12);
         assert!((sol.beta[1] - 3.0).abs() < 1e-12);
-        let h_sum: f64 = sol.leverages.iter().sum();
+
+        let mut ws = QrWorkspace::default();
+        qr_factorize_weighted_into(&x, &y, &w, 4, 2, &mut ws).expect("factor");
+        let (cov, leverages) = qr_cov_and_leverages_from_factored(&x, 4, 2, &mut ws).expect("cov");
+        for (a, b) in cov.iter().zip(sol.xtwx_inv.iter()) {
+            assert!((a - b).abs() < 1e-12);
+        }
+        let h_sum: f64 = leverages.iter().sum();
         assert!((h_sum - 2.0).abs() < 1e-12);
     }
 
@@ -1004,9 +1063,8 @@ mod tests {
         for (a, b) in cov_s.iter().zip(sol.xtwx_inv.iter()) {
             assert!((a - b).abs() <= 1e-12 * b.abs().max(1.0));
         }
-        for (a, b) in lev_s.iter().zip(sol.leverages.iter()) {
-            assert!((a - b).abs() <= 1e-12);
-        }
+        let lev_sum: f64 = lev_s.iter().sum();
+        assert!((lev_sum - P as f64).abs() <= 1e-12);
     }
 
     #[test]
@@ -1068,6 +1126,160 @@ mod tests {
         assert_eq!(
             cholesky_lower(&[], usize::MAX).unwrap_err(),
             ReservingError::ShapeMismatch
+        );
+    }
+
+    #[test]
+    fn cholesky_and_spd_invert_reject_non_finite_and_overflow() {
+        // Non-finite diagonal and lower-triangle entries report NotFinite.
+        assert_eq!(
+            cholesky_lower(&[f64::NAN, 0.0, 0.0, 1.0], 2).unwrap_err(),
+            ReservingError::NotFinite
+        );
+        assert_eq!(
+            cholesky_lower(&[4.0, 0.0, f64::INFINITY, 4.0], 2).unwrap_err(),
+            ReservingError::NotFinite
+        );
+        // Non-finite RHS is rejected by cholesky_solve.
+        assert_eq!(
+            cholesky_solve(&[4.0, 2.0, 2.0, 3.0], 2, &[1.0, f64::NAN]).unwrap_err(),
+            ReservingError::NotFinite
+        );
+        // Extreme diagonal scale whose inverse overflows to inf reports NotFinite.
+        assert_eq!(
+            invert_spd(&[1e-315, 0.0, 0.0, 1e-315], 2).unwrap_err(),
+            ReservingError::NotFinite
+        );
+        // Finite non-SPD matrix whose off-diagonal squares overflow to `-inf` reports non-SPD.
+        assert_eq!(
+            cholesky_lower(&[1e-300, 1e200, 1e200, 1e300], 2).unwrap_err(),
+            ReservingError::InvalidParameter("matrix is not positive definite")
+        );
+        // Extreme QR column scale whose (X^T W X)^{-1} overflows reports NotFinite.
+        let (x_tiny, y) = design(1e-170, false);
+        assert_eq!(
+            weighted_least_squares_qr(&x_tiny, &y, &[1.0; N], N, P).unwrap_err(),
+            ReservingError::NotFinite
+        );
+        // Overflowing beta during QR back-substitution reports NotFinite.
+        let y_huge = [1e200; N];
+        assert_eq!(
+            weighted_least_squares_qr_beta_only(&x_tiny, &y_huge, &[1.0; N], N, P).unwrap_err(),
+            ReservingError::NotFinite
+        );
+    }
+
+    #[test]
+    fn qr_wls_zero_weight_row_contributes_nothing_and_has_zero_leverage() {
+        // y = 2 + 3*x on rows 0..4; row 4 has weight 0 and an outlier response.
+        let x = [1.0, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0, 3.0, 1.0, 100.0];
+        let y = [2.0, 5.0, 8.0, 11.0, -999_999.0];
+        let w = [1.0, 1.0, 1.0, 1.0, 0.0];
+        let mut ws = QrWorkspace::default();
+        qr_factorize_weighted_into(&x, &y, &w, 5, 2, &mut ws).expect("factor");
+        let mut beta = [0.0; 2];
+        back_substitute_r(&ws, 5, 2, &mut beta).expect("back_sub");
+        assert!((beta[0] - 2.0).abs() < 1e-12);
+        assert!((beta[1] - 3.0).abs() < 1e-12);
+
+        let (_cov, leverages) = qr_cov_and_leverages_from_factored(&x, 5, 2, &mut ws).expect("cov");
+        assert_eq!(leverages[4], 0.0);
+        let h_sum: f64 = leverages.iter().sum();
+        assert!((h_sum - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn solve_general_handles_pivoting_and_error_guards() {
+        // Zero leading diagonal forces partial pivoting.
+        let a = [0.0, 1.0, 2.0, 1.0, 0.0, 3.0, 4.0, 5.0, 6.0];
+        let b = [8.0, 10.0, 32.0]; // exact solution: x = [1, 2, 3]
+        let x = solve_general(&a, 3, &b).expect("solve");
+        assert!((x[0] - 1.0).abs() < 1e-12);
+        assert!((x[1] - 2.0).abs() < 1e-12);
+        assert!((x[2] - 3.0).abs() < 1e-12);
+
+        // Singular and zero-row systems are rejected.
+        assert!(matches!(
+            solve_general(&[1.0, 2.0, 2.0, 4.0], 2, &[3.0, 6.0]),
+            Err(ReservingError::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            solve_general(&[0.0, 0.0, 1.0, 2.0], 2, &[0.0, 3.0]),
+            Err(ReservingError::InvalidParameter(_))
+        ));
+        assert_eq!(
+            solve_general(&a, 3, &[1.0, 2.0]).unwrap_err(),
+            ReservingError::ShapeMismatch
+        );
+        assert_eq!(
+            solve_general(&[1.0, f64::NAN, 0.0, 1.0], 2, &[1.0, 1.0]).unwrap_err(),
+            ReservingError::NotFinite
+        );
+        assert_eq!(
+            solve_general(&[1.0, 0.0, 0.0, 1.0], 2, &[1.0, f64::INFINITY]).unwrap_err(),
+            ReservingError::NotFinite
+        );
+    }
+
+    #[test]
+    fn quad_form_matches_dense_product_and_skips_zero_entries() {
+        let m = [4.0, 1.0, -2.0, 1.0, 3.0, 0.5, -2.0, 0.5, 5.0];
+        for v in [[2.0, -1.5, 3.0], [0.0, 2.5, 0.0], [0.0, 0.0, 0.0]] {
+            let mut expected = 0.0;
+            for i in 0..3 {
+                for j in 0..3 {
+                    expected += v[i] * m[i * 3 + j] * v[j];
+                }
+            }
+            assert!((quad_form(&v, &m, 3) - expected).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn jacobi_eigen_symmetric_reconstructs_matrix_and_orthonormality() {
+        // Indefinite symmetric 3×3 matrix (has both positive and negative eigenvalues).
+        let a = [2.0, -1.0, 0.5, -1.0, -3.0, 1.5, 0.5, 1.5, 4.0];
+        let (vals, q) = jacobi_eigen_symmetric(&a, 3).expect("eigen");
+
+        // Q^T Q == I
+        for i in 0..3 {
+            for j in 0..3 {
+                let mut dot = 0.0;
+                for k in 0..3 {
+                    dot += q[k * 3 + i] * q[k * 3 + j];
+                }
+                let target = if i == j { 1.0 } else { 0.0 };
+                assert!((dot - target).abs() < 1e-12, "Q^T Q ({i},{j}) = {dot}");
+            }
+        }
+        // Q diag(vals) Q^T == A
+        for i in 0..3 {
+            for j in 0..3 {
+                let mut recon = 0.0;
+                for k in 0..3 {
+                    recon += q[i * 3 + k] * vals[k] * q[j * 3 + k];
+                }
+                assert!(
+                    (recon - a[i * 3 + j]).abs() < 1e-12,
+                    "recon ({i},{j}) = {recon} vs {}",
+                    a[i * 3 + j]
+                );
+            }
+        }
+
+        // Zero matrix, near-f64::MAX scale (no `arr - app` overflow), and error guards.
+        let (z_vals, z_q) = jacobi_eigen_symmetric(&[0.0; 4], 2).expect("zero");
+        assert_eq!(z_vals, vec![0.0, 0.0]);
+        assert_eq!(z_q, vec![1.0, 0.0, 0.0, 1.0]);
+        let (big_vals, _) = jacobi_eigen_symmetric(&[1e307, 5e306, 5e306, -1e307], 2).expect("big");
+        assert!(big_vals.iter().all(|v| v.is_finite()));
+        assert_eq!(
+            jacobi_eigen_symmetric(&[1.0, 0.0], 2).unwrap_err(),
+            ReservingError::ShapeMismatch
+        );
+        assert_eq!(
+            jacobi_eigen_symmetric(&[1.0, f64::NAN, 0.0, 1.0], 2).unwrap_err(),
+            ReservingError::NotFinite
         );
     }
 }

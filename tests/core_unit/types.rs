@@ -32,3 +32,54 @@ fn triangle_serde_json_roundtrips_nan_and_validates() {
     let malformed = r#"{"n_origins":3,"n_devs":3,"data":[1.0]}"#;
     assert!(serde_json::from_str::<Triangle>(malformed).is_err());
 }
+
+#[test]
+fn ragged_and_rectangular_triangle_serde_origin_row_and_monotonicity() {
+    let rect = Triangle::from_rows(&[
+        &[100.0, 160.0, 195.0, 210.0][..],
+        &[120.0, 190.0, 230.0][..],
+    ])
+    .expect("rect");
+    let json = serde_json::to_string(&rect).expect("serialize rect");
+    let decoded: Triangle = serde_json::from_str(&json).expect("deserialize rect");
+    assert_eq!(decoded, rect);
+    assert_eq!(decoded.observed_counts(), &[4, 3]);
+    assert_eq!(decoded.origin_row(0), &[100.0, 160.0, 195.0, 210.0]);
+    assert_eq!(decoded.origin_row(1), &[120.0, 190.0, 230.0]);
+    assert!(decoded.validate_monotonicity().is_ok());
+
+    // Square ragged triangle with extra observed cell below anti-diagonal.
+    let sq_ragged = Triangle::from_rows(&[
+        &[100.0, 160.0, 195.0][..],
+        &[120.0, 190.0, 180.0][..],
+        &[135.0][..],
+    ])
+    .expect("sq_ragged");
+    let sq_json = serde_json::to_string(&sq_ragged).expect("serialize sq_ragged");
+    let sq_dec: Triangle = serde_json::from_str(&sq_json).expect("deserialize sq_ragged");
+    assert_eq!(sq_dec.observed_counts(), &[3, 3, 1]);
+    assert_eq!(sq_dec.origin_row(1), &[120.0, 190.0, 180.0]);
+    assert_eq!(
+        sq_dec.validate_monotonicity(),
+        Err(ReservingError::NonMonotoneCumulative {
+            origin: 1,
+            dev: 2,
+            previous: 190.0,
+            value: 180.0,
+        })
+    );
+
+    // Tall rectangular triangle (n_origins > n_devs) catches non-monotone row past n_devs.
+    let tall = Triangle::from_rows(&[&[100.0, 120.0][..], &[110.0, 130.0][..], &[90.0, 80.0][..]])
+        .expect("tall");
+    assert_eq!(tall.origin_row(2), &[90.0, 80.0]);
+    assert_eq!(
+        tall.validate_monotonicity(),
+        Err(ReservingError::NonMonotoneCumulative {
+            origin: 2,
+            dev: 1,
+            previous: 90.0,
+            value: 80.0,
+        })
+    );
+}
