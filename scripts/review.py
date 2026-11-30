@@ -132,9 +132,10 @@ def write_ledger(cfg: Config, entries: dict[str, Entry]) -> None:
     cfg.ledger.write_text(LEDGER_HEADER + body, encoding="utf-8")
 
 
-def working_blob(path: str) -> str:
-    """Returns the blob hash of the working-tree file, storing it so later diffs can find it."""
-    return git("hash-object", "-w", "--", path)
+def working_blob(path: str, *, write: bool = False) -> str:
+    """Returns the git blob hash of the working-tree file, optionally storing it for diffs."""
+    args = ["hash-object", "-w", "--", path] if write else ["hash-object", "--", path]
+    return git(*args)
 
 
 def head_blob(path: str) -> str | None:
@@ -145,8 +146,11 @@ def head_blob(path: str) -> str | None:
 
 def count_lines(path: str) -> int:
     """Returns the number of non-blank lines; blank lines need no review."""
-    with open(path, encoding="utf-8", errors="replace") as f:
-        return sum(1 for line in f if line.strip())
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return sum(1 for line in f if line.strip())
+    except FileNotFoundError as e:
+        raise ReviewError(f"tracked file missing from working tree: {path}") from e
 
 
 def added_lines(old_blob: str, new_blob: str) -> int | None:
@@ -169,7 +173,7 @@ def file_status(path: str, entry: Entry | None) -> FileStatus:
     current = working_blob(path)
     if current == entry.blob:
         return FileStatus(path, "reviewed", total, 0, entry.reviewed_on)
-    added = added_lines(entry.blob, current)
+    added = added_lines(entry.blob, working_blob(path, write=True))
     pending = total if added is None else min(added, total)  # unknown history: assume all
     return FileStatus(path, "changed", total, pending, entry.reviewed_on)
 
@@ -207,13 +211,24 @@ def cmd_status(cfg: Config, show_all: bool, as_json: bool) -> int:
     return 0
 
 
+def normalize_target(target: str, caller_cwd: Path, repo_root: Path) -> str:
+    """Resolves a user-supplied path (relative to caller_cwd) to a repo-relative POSIX path."""
+    resolved = (caller_cwd / target).resolve()
+    try:
+        return resolved.relative_to(repo_root).as_posix()
+    except ValueError:
+        return Path(target).as_posix().rstrip("/")
+
+
 def expand_targets(cfg: Config, targets: list[str]) -> list[str]:
     """Expands directories to their in-scope tracked files; rejects out-of-scope paths."""
     scoped = scoped_files(cfg)
     out: list[str] = []
     for t in targets:
-        norm = t.rstrip("/")
-        if Path(norm).is_dir():
+        norm = Path(t).as_posix().rstrip("/")
+        if norm == ".":
+            out.extend(scoped)
+        elif Path(norm).is_dir():
             matches = [p for p in scoped if p.startswith(norm + "/")]
             if not matches:
                 raise ReviewError(f"{t}: no in-scope tracked files under this directory")
@@ -260,7 +275,9 @@ def cmd_diff(cfg: Config, target: str) -> int:
     if entry is None:
         raise ReviewError(f"{path} has never been reviewed; read the whole file")
     print(f"# {path}: last reviewed {entry.reviewed_on} at {entry.commit}", flush=True)
-    return subprocess.run(["git", "diff", entry.blob, working_blob(path)], check=False).returncode
+    return subprocess.run(
+        ["git", "diff", entry.blob, working_blob(path, write=True)], check=False
+    ).returncode
 
 
 def main(argv: list[str]) -> int:
@@ -277,19 +294,23 @@ def main(argv: list[str]) -> int:
     p_diff.add_argument("path")
     args = parser.parse_args(argv)
 
+    caller_cwd = Path.cwd().resolve()
     try:
         root = git("rev-parse", "--show-toplevel")
     except GitError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    os.chdir(root)  # all ledger paths are repo-relative
+    repo_root = Path(root).resolve()
+    os.chdir(repo_root)  # all ledger paths are repo-relative
     try:
         cfg = load_config(args.config)
         if args.cmd == "status":
             return cmd_status(cfg, args.all, args.json)
         if args.cmd == "mark":
-            return cmd_mark(cfg, args.paths, args.dry_run)
-        return cmd_diff(cfg, args.path)
+            paths = [normalize_target(p, caller_cwd, repo_root) for p in args.paths]
+            return cmd_mark(cfg, paths, args.dry_run)
+        target = normalize_target(args.path, caller_cwd, repo_root)
+        return cmd_diff(cfg, target)
     except ReviewError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

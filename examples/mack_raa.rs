@@ -15,7 +15,6 @@ use reserving_kernels::datasets;
 use reserving_kernels::diagnostics::mack_tests::{
     adjacent_factor_correlation_test, calendar_year_effect_test,
 };
-use reserving_kernels::preprocessing::triangle::latest_diagonal;
 
 const ORIGIN_YEARS: [u32; 10] = [1981, 1982, 1983, 1984, 1985, 1986, 1987, 1988, 1989, 1990];
 
@@ -38,7 +37,7 @@ fn main() -> Result<(), ReservingError> {
     // (including RAA origin 1982, dev 6 -> 7: 15,599 -> 15,496) can exhibit
     // minor negative development.
     let mack = raa.mack()?;
-    let latest = latest_diagonal(&view);
+    let latest = raa.latest_diagonal();
 
     println!("Mack (1993) Chain-Ladder Worked Example — RAA (1991) 10x10 ($000s)");
     println!("===================================================================\n");
