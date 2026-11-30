@@ -65,3 +65,32 @@ fn delta_2_recovers_simple_average_ldf() {
     let expected_f0 = f64::midpoint(150.0 / 100.0, 340.0 / 200.0);
     assert!((mu.links[0].slope - expected_f0).abs() < 1e-12);
 }
+
+#[test]
+fn murphy_respects_policy_for_sub_unity_tail_and_rejects_weight_overflow() {
+    let tri = Triangle::try_from_upper_rows(&[&[100.0, 150.0, 180.0], &[120.0, 180.0], &[140.0]])
+        .unwrap();
+
+    let mut strict_opts = MurphyOptions::mack_equivalent();
+    strict_opts.tail = 0.95;
+    assert_eq!(
+        analyze(&tri.view(), strict_opts).unwrap_err(),
+        ReservingError::InvalidTail { tail: 0.95 }
+    );
+
+    let mut relaxed_opts = strict_opts;
+    relaxed_opts.policy = MonotonicityPolicy::AllowNegativeIncrements;
+    let res = analyze(&tri.view(), relaxed_opts).expect("sub-unity tail allowed");
+    assert!((res.ultimate[0] - 180.0 * 0.95).abs() < 1e-12);
+    assert!(res.reserve[0] < 0.0);
+
+    let tiny_tri =
+        Triangle::try_from_upper_rows(&[&[1e-100, 2e-100, 3e-100], &[2e-100, 4e-100], &[3e-100]])
+            .unwrap();
+    let mut overflow_opts = MurphyOptions::mack_equivalent();
+    overflow_opts.variance_power = 5.0;
+    assert_eq!(
+        analyze(&tiny_tri.view(), overflow_opts).unwrap_err(),
+        ReservingError::NotFinite
+    );
+}

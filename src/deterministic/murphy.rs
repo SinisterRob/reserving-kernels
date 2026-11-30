@@ -27,7 +27,7 @@ use crate::error::ReservingError;
 use crate::preprocessing::triangle::latest_diagonal;
 use crate::types::TriangleView;
 use crate::validate::{
-    MonotonicityPolicy, validate_monotone_cumulative, validate_tail, validate_triangle,
+    MonotonicityPolicy, validate_monotone_cumulative, validate_tail_with_policy, validate_triangle,
 };
 
 /// Options controlling the Murphy (1994) weighted-regression model.
@@ -178,7 +178,7 @@ pub fn analyze(
     options: MurphyOptions,
 ) -> Result<MurphyResult, ReservingError> {
     validate_triangle(t)?;
-    validate_tail(options.tail)?;
+    validate_tail_with_policy(options.tail, options.policy)?;
     if !options.variance_power.is_finite() || options.variance_power < 0.0 {
         return Err(ReservingError::InvalidParameter(
             "variance_power must be finite and non-negative",
@@ -204,9 +204,13 @@ pub fn analyze(
             let x = t.get(i, j);
             let y = t.get(i, j + 1);
             if x > 0.0 {
+                let w = if delta == 0.0 { 1.0 } else { x.powf(-delta) };
+                if !w.is_finite() {
+                    return Err(ReservingError::NotFinite);
+                }
                 xs.push(x);
                 ys.push(y);
-                ws.push(if delta == 0.0 { 1.0 } else { x.powf(-delta) });
+                ws.push(w);
             } else if x == 0.0 && y == 0.0 {
                 // Zero-to-zero pairs contribute no ratio information.
             } else if delta == 0.0 {
@@ -368,6 +372,9 @@ pub fn analyze(
         let ult = c * options.tail;
         let pv_ult = pv * tail_sq;
         let ev_ult = ev * tail_sq;
+        if !pv_ult.is_finite() || !ev_ult.is_finite() || !(pv_ult + ev_ult).is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         let m_ult = (pv_ult + ev_ult).max(0.0);
 
         ultimate[i] = ult;
@@ -394,6 +401,9 @@ pub fn analyze(
             }
             total_mse += 2.0 * cov_ij * tail_sq;
         }
+    }
+    if !total_mse.is_finite() {
+        return Err(ReservingError::NotFinite);
     }
     total_mse = total_mse.max(0.0);
     let total_standard_error = total_mse.sqrt();

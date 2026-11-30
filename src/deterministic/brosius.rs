@@ -36,8 +36,8 @@
 use crate::error::ReservingError;
 use crate::types::TriangleView;
 use crate::validate::{
-    MonotonicityPolicy, validate_finite_slice, validate_monotone_cumulative, validate_tail,
-    validate_triangle,
+    MonotonicityPolicy, validate_finite_slice, validate_monotone_cumulative,
+    validate_tail_with_policy, validate_triangle,
 };
 
 /// Fallback rule applied to a single development link.
@@ -172,7 +172,11 @@ fn fit_link(dev: usize, pairs: &[(f64, f64)], rule: BrosiusFitRule) -> BrosiusLi
         diag.var_x = 0.0;
         diag.cov_xy = 0.0;
         diag.intercept = 0.0;
-        diag.slope = if x > 0.0 { y / x } else { f64::NAN };
+        diag.slope = if x.is_finite() && x > 0.0 && y.is_finite() {
+            y / x
+        } else {
+            f64::NAN
+        };
         diag.fallback = BrosiusFallback::SinglePairLinkRatio;
         return diag;
     }
@@ -209,7 +213,11 @@ fn fit_link(dev: usize, pairs: &[(f64, f64)], rule: BrosiusFitRule) -> BrosiusLi
             (mean_y, 0.0, BrosiusFallback::NegativeSlopeBudget)
         }
         BrosiusFitRule::Brosius1993 if a < 0.0 => {
-            let f = if sx > 0.0 { sy / sx } else { f64::NAN };
+            let f = if sx.is_finite() && sx > 0.0 && sy.is_finite() {
+                sy / sx
+            } else {
+                f64::NAN
+            };
             (0.0, f, BrosiusFallback::NegativeInterceptLinkRatio)
         }
         BrosiusFitRule::Brosius1993 | BrosiusFitRule::RawOls => (a, b, BrosiusFallback::None),
@@ -339,10 +347,7 @@ pub fn project_observed_counts_with_policy(
         tail,
         BrosiusFitRule::Brosius1993,
     );
-    validate_finite_slice(&projection.intercept)?;
-    validate_finite_slice(&projection.slope)?;
-    validate_finite_slice(&projection.ultimate)?;
-    validate_finite_slice(&projection.reserve)?;
+    validate_projection(&projection)?;
     Ok(projection)
 }
 
@@ -377,7 +382,7 @@ pub fn project_with_fit_rule(
     if policy == MonotonicityPolicy::Strict {
         validate_monotone_cumulative(t)?;
     }
-    validate_tail(tail)?;
+    validate_tail_with_policy(tail, policy)?;
     let n = t.n_origins;
     let counts: Vec<usize> = (0..n).map(|i| n - i).collect();
     let projection = fit_and_project(t, n, &counts, tail, rule);

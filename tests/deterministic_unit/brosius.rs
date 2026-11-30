@@ -78,3 +78,26 @@ fn project_observed_counts_projects_rectangular_triangle() {
     assert!(projection.ultimate[2] > projection.latest[2]);
     assert!(projection.diagnostics[2].fallback_used);
 }
+
+#[test]
+fn project_with_policy_accepts_sub_unity_tail_when_negative_increments_allowed() {
+    #[rustfmt::skip]
+    let triangle = Triangle::try_new(3, 3, vec![
+        100.0, 150.0, 180.0,
+        120.0, 180.0, f64::NAN,
+        140.0, f64::NAN, f64::NAN,
+    ]).unwrap();
+
+    assert_eq!(
+        project(&triangle.view(), 0.95).unwrap_err(),
+        ReservingError::InvalidTail { tail: 0.95 }
+    );
+    let proj = project_with_policy(
+        &triangle.view(),
+        0.95,
+        MonotonicityPolicy::AllowNegativeIncrements,
+    )
+    .expect("sub-unity tail allowed");
+    assert!((proj.ultimate[0] - 180.0 * 0.95).abs() < 1e-12);
+    assert!(proj.reserve[0] < 0.0);
+}
