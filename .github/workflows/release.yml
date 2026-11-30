@@ -184,6 +184,16 @@ jobs:
             gh release create "$TAG" dist/* --generate-notes "${EXTRA_FLAGS[@]}"
           fi
 
+          # On stable releases, prune older GitHub Releases so only the latest
+          # release remains listed (git tags are preserved).
+          if [[ "$TAG" != *-* ]]; then
+            OLD_RELEASES="$(gh release list --limit 100 --json tagName --jq ".[] | select(.tagName != \"$TAG\") | .tagName")"
+            for old_tag in $OLD_RELEASES; do
+              echo "Deleting older GitHub Release: ${old_tag}"
+              gh release delete "$old_tag" --yes
+            done
+          fi
+
   publish-crates:
     name: Publish to crates.io
     needs: [verify, github-release]

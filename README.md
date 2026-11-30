@@ -331,12 +331,23 @@ In 64-bit desktop Excel for Windows, go to **File → Options → Add-ins → Ma
 
 If Excel blocks a downloaded XLL, verify it against the release checksum before unblocking the file. [Microsoft's instructions for unblocking a single trusted XLL](https://support.microsoft.com/en-gb/excel/excel-is-blocking-untrusted-xll-add-ins-by-default)
 
-| Formula | Spill columns in order | Minimum input |
-| :--- | :--- | :---: |
-| `=RK.CHAIN_LADDER(A1:D4)` | Ultimate, reserve | 2×2 |
-| `=RK.MACK(A1:D4, 1.05)` | Ultimate, reserve, standard error | 3×3 |
+| Formula | Spill columns in order | Notes |
+| :--- | :--- | :--- |
+| `=RK.LDFS(A1:D4, [method], [tail])` | LDF, CDF, % reported | `method`: `vw`, `simple`, `median`, `exhilo`, `geo`, `lastN` |
+| `=RK.TAIL_FIT(A1:D4, [curve])` | Tail factor, intercept, slope, R² | `curve`: `bondy`, `gbondy`, `exp`, `invpower`, `weibull` |
+| `=RK.CHAIN_LADDER(A1:D4, [tail], [method])` | Ultimate, reserve (+ total row) | Supports square & ragged triangles |
+| `=RK.BF(A1:D4, F1:F4, [tail], [method])` | Ultimate, reserve (+ total row) | Bornhuetter–Ferguson (`F1:F4` = expected ultimates) |
+| `=RK.BENKTANDER(A1:D4, F1:F4, [iters], [tail])` | Ultimate, reserve, credibility Z (+ total) | `iters` defaults to `2` (classical Benktander) |
+| `=RK.CAPE_COD(A1:D4, F1:F4, [tail], [decay])` | Ultimate, reserve, ELR (+ total row) | Omit `decay` for Cape Cod; pass `(0,1]` for Gluck GCC |
+| `=RK.BROSIUS(A1:D4, [tail])` | Ultimate, reserve (+ total row) | Brosius (1993) OLS credibility |
+| `=RK.MUNICH_CL(A1:D4, F1:I4, [p_tail], [i_tail])` | Paid ult/res, incurred ult/res (+ total) | Quarg & Mack (2004) bivariate paid/incurred CL |
+| `=RK.MACK(A1:D4, [tail])` | Ultimate, reserve, SE (+ total row) | Mack (1993) distribution-free SE with covariance |
+| `=RK.MERZ_WUTHRICH(A1:D4)` | Ultimate, reserve, CDR SE, emergence (+ total) | Solvency II 1-year Claims Development Result |
+| `=RK.BOOTSTRAP_ODP(A1:D4, [iters], [seed], [tail], [preset])` | Mean, SD, p50/75/90/95/99, TVaR95/99 | `preset`: `shapland` (default) or `ev` |
+| `=RK.MACK_TESTS(A1:D4)` | Corr T-stat, corr p-val, cal Z-stat, cal p-val | Mack (1994) Appendix G & H assumption tests |
+| `=RK.LAYER_LOGNORMAL(mean, cv, att, limit)` | Layer loss, layer ratio, LEV(att), LEV(top), S(att) | Closed-form lognormal excess layer pricing |
 
-Use a square cumulative triangle of up to 512 origins with the oldest origin first, development ages from left to right, and blank cells below the observed triangle. Both functions use volume-weighted development factors and append a totals row. Mack's total standard error includes covariance across origins. The optional tail factor defaults to `1.0` and must be finite and at least `1.0`. Invalid layouts or input types return `#VALUE!`. Numeric validation failures return `#NUM!`.
+Use a square or ragged/rectangular cumulative triangle of up to 512×512 with the oldest origin first, development ages left to right, and blank cells to the right of each row's observed prefix (no interior gaps). Optional tail arguments accept either a numeric factor `>= 1.0` (default `1.0`) or a parametric curve name (`"bondy"`, `"gbondy"`, `"exp"`, `"invpower"`, `"weibull"`). Invalid layouts or input types return `#VALUE!`. Numeric validation failures return `#NUM!`.
 
 ## Ecosystem
 
