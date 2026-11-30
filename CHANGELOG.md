@@ -5,6 +5,19 @@ All notable changes to `reserving-kernels` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-11-29
+
+### Fixed
+- **LDF & CDF guards (`deterministic::ldf`):** Added CDF finiteness checks to `DevelopmentFactors::from_ldfs` and `with_tail`, switched all L0/L1 shape checks to `checked_mul`/`checked_add` (including overflow-safe `is_observed_right_triangle`), aligned L0/L1 volume-weighted and `weighted_volume_ldfs` non-finite denominator guards with `averaging::volume_weighted`, and made `extrapolate_mack_min_rule` overflow-safe (`a * (a / b)`).
+- **Bornhuetter–Ferguson (`deterministic::bf`):** `project_unchecked` now keeps `expected_ultimate` length `n` (padded with `NaN` if short / sliced if long) consistent with all other projection vectors.
+- **Tail fitting (`deterministic::tail`):** Added `slope`/`intercept` finiteness guard in `ols_fit`, `tail_factor` finiteness guard and overflow-safe `process_se` ratio in `clark_tail`, and upfront `validate_nonnegative_finite_slice` validation in `estimate_mack_tail_spec`.
+- **Policy-aware tail validation (`deterministic::brosius`, `murphy`, `berquist_sherman`):** Switched `brosius::project_with_fit_rule`, `murphy::analyze`, and `berquist_sherman::adjust_case_reserves` to `validate_tail_with_policy` so sub-unity tails (`0 < tail < 1`) are accepted under `MonotonicityPolicy::AllowNegativeIncrements`.
+- **Murphy (`deterministic::murphy`):** Guarded `m_ult` and `total_mse` finiteness *before* `.max(0.0)` so `NaN` cannot silently become `0.0`, and added fail-fast weight finiteness checks on `x.powf(-delta)`.
+- **Cape Cod, Generalized Cape Cod, Case Outstanding & Incremental Additive:** Aligned non-finite denominator guards (`NotFinite` vs `DivideByZero`), unified validation through `validate_cumulative_with_factors`, and guarded `fit_severity_trend` rate finiteness.
+
+### Changed
+- **Release workflow & docs:** Enabled automatic yanking of older active crates.io versions after stable publishes in `.github/workflows/release.yml`, and listed all five worked examples in `README.md`.
+
 ## [0.5.0] - 2026-11-29
 
 ### Fixed
