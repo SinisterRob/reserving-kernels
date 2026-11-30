@@ -5,6 +5,25 @@ All notable changes to `reserving-kernels` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-11-30
+
+### Added
+- **Ergonomic core API (`Triangle`, `prelude`, `triangle_ops`):**
+  - Ragged/rectangular `Triangle` constructors (`from_rows`, `from_incremental_rows`, `from_flat`, `triangle!` macro), `MonotonicityPolicy::AllowNegativeIncrements` default, `.with_monotonicity(...)`, `.observed_counts()`, and `.is_ragged()`.
+  - Composable `triangle.ldfs(method)?.with_tail(Tail::...)`, `DevelopmentFactors::from_ldfs(...)`, `APriori<'a>`, and unified `ReserveResult` trait across 23 deterministic, stochastic, and subannual models.
+  - Zero-argument defaults plus fluent builders (`mack`/`mack_with`, `merz_wuthrich`/`merz_wuthrich_with`, `brosius`/`brosius_with`, `bootstrap_odp` with `.run()`, `.run_cdr()`, `.run_one_year_runoff()`, `MunichChainLadder::new`, `murphy`/`hertig`/`kalman`, `bf`, `incremental_additive`, `mack_bf`, `bayesian_odp`, `paid_incurred_chain`).
+  - `triangle.diagnostics()` facade + `.summary()`, `triangle.backtest()` builder + `CandidateSelector::standard_family()`, `ReserveRollForward::between(...)`, `ReserveDistribution<'a>`, `SynchronizedBootstrap` & `ImanConover` builders, `PortfolioSummary`, `LayerSpec::xs`/`ground_up`, `SeverityDistribution::lev`/`layer`/`ilf`, `Triangle::cap`/`excess`/`layer`/`detrend`/`retrend`, grouped `raw::*` L0/L1 re-exports, and concise `fmt::Display` implementations across core result types.
+- **Excel XLL add-in (`bindings/xll`) expanded to 39 institutional `RK.*` UDFs** across 5 modules:
+  - Triangle transforms, LDFs & cashflows: `RK.LDFS`, `RK.TAIL_FIT`, `RK.PROJECT_TRIANGLE`, `RK.INCREMENTAL`, `RK.CUMULATIVE`, `RK.CASHFLOWS`
+  - Deterministic reserving & LAE: `RK.CHAIN_LADDER`, `RK.BF`, `RK.BENKTANDER`, `RK.CAPE_COD`, `RK.BROSIUS`, `RK.MUNICH_CL`, `RK.INCREMENTAL_ADDITIVE`, `RK.CASE_OUTSTANDING`, `RK.SEPARATION`, `RK.MURPHY`, `RK.CREDIBILITY_CL`, `RK.ULAE`
+  - Stochastic, Bayesian & Solvency II: `RK.MACK`, `RK.MERZ_WUTHRICH`, `RK.BOOTSTRAP_ODP`, `RK.BOOTSTRAP_CDR`, `RK.CLARK_MLE`, `RK.MACK_BF`, `RK.PAID_INCURRED_CHAIN`, `RK.HERTIG`, `RK.BAYESIAN_ODP`
+  - Diagnostics, backtesting, roll-forward & subannual: `RK.MACK_TESTS`, `RK.DIAGNOSTICS`, `RK.BACKTEST`, `RK.ROLLFORWARD`, `RK.INTERP_PATTERN`, `RK.ASYMMETRIC_CL`
+  - Capital, dependence & excess layer pricing: `RK.RISK_METRICS`, `RK.EULER_ALLOCATION`, `RK.IMAN_CONOVER`, `RK.LAYER_LOGNORMAL`, `RK.LAYER_SEVERITY`, `RK.AGGREGATE_LOSS`
+  - Added ragged/rectangular Excel range marshaling, dynamic matrix and mixed string/number/blank table returns with safe `xlAutoFree12` cleanup, Formula Wizard help strings, and comprehensive unit tests.
+
+### Changed
+- **Release automation (`.github/workflows/release.yml`):** Stable `v*` releases now automatically prune older GitHub Releases (preserving git tags) in addition to auto-yanking older active crates.io versions so only the latest stable release remains active on both channels.
+
 ## [0.5.1] - 2026-11-29
 
 ### Fixed
