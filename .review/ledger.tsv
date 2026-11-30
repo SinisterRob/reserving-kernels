@@ -22,9 +22,12 @@ scripts/review.py	ec7912f249f571ff26263da944e3e882846a5fb7	2026-11-29	df3b36f29b
 scripts/wasm-smoke.mjs	ee36639f72fe6281de7e3edf87e56290e8cbba09	2026-11-29	3dd85ef0d7e8
 src/datasets.rs	c6906b9ab39d4494b0d0315838c435cb1276bba4	2026-11-29	6df4fda066d9
 src/deterministic/averaging.rs	5d4e227120274c5b82bfef2082a25356af2bcfbc	2026-11-29	3dd85ef0d7e8
+src/deterministic/benktander.rs	c403c3e81849c649819c5b3c36bb14adb8b3235e	2026-11-29	da0f5128308f
 src/deterministic/bf.rs	4a8f9a4bc54c6b816d2389abaa18ca0bd895ec53	2026-11-29	be5c088d8832
+src/deterministic/cape_cod.rs	767a6953a95b210bd0dd78af5d1711c962d97938	2026-11-29	da0f5128308f
 src/deterministic/chain_ladder.rs	5bda4a84825157eb8bd9c00bb8b2af55e658cf77	2026-11-29	be5c088d8832
 src/deterministic/ldf.rs	8de3c840738238a0f06f03a0b631112a139d5f63	2026-11-29	be5c088d8832
+src/deterministic/tail.rs	85ce573ee358c0ab1add033d0db37ddfaf0bbad1	2026-11-29	da0f5128308f
 src/error.rs	7be605f5707dfc900b909a2dcd77a72f813ffbd8	2026-11-29	cf3044781f6f
 src/excess/mod.rs	0e22a5915fe953f7ef83c1183533010835e64b40	2026-11-29	3dd85ef0d7e8
 src/lib.rs	fb7e1cbfb68c5fda085b4f45121fc341193610be	2026-11-29	e52ad6d403d5
