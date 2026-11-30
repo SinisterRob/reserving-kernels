@@ -23,11 +23,14 @@ scripts/wasm-smoke.mjs	ee36639f72fe6281de7e3edf87e56290e8cbba09	2026-11-29	3dd85
 src/datasets.rs	c6906b9ab39d4494b0d0315838c435cb1276bba4	2026-11-29	6df4fda066d9
 src/deterministic/averaging.rs	5d4e227120274c5b82bfef2082a25356af2bcfbc	2026-11-29	3dd85ef0d7e8
 src/deterministic/benktander.rs	c403c3e81849c649819c5b3c36bb14adb8b3235e	2026-11-29	da0f5128308f
+src/deterministic/berquist_sherman.rs	3e68cc6b362fbb3cf71d3ba5a1e8fcf66c78c098	2026-11-29	23b205b333df
 src/deterministic/bf.rs	4a8f9a4bc54c6b816d2389abaa18ca0bd895ec53	2026-11-29	be5c088d8832
 src/deterministic/brosius.rs	a968fa2a93cfc132c921c728e7984c7c27048240	2026-11-29	90b3a195860f
 src/deterministic/cape_cod.rs	767a6953a95b210bd0dd78af5d1711c962d97938	2026-11-29	da0f5128308f
+src/deterministic/case_outstanding.rs	3d62074c8e6ccd2df4dd4b5f2ae82613f23309ff	2026-11-29	23b205b333df
 src/deterministic/chain_ladder.rs	5bda4a84825157eb8bd9c00bb8b2af55e658cf77	2026-11-29	be5c088d8832
 src/deterministic/generalized_cape_cod.rs	a5f84bae1a7a86071b4ddafab0ed7fc24832a825	2026-11-29	90b3a195860f
+src/deterministic/incremental_additive.rs	6279be478db0b67c8358ee5fc32a7e6aeb23226f	2026-11-29	23b205b333df
 src/deterministic/ldf.rs	8de3c840738238a0f06f03a0b631112a139d5f63	2026-11-29	be5c088d8832
 src/deterministic/murphy.rs	3c30d241e1b2116a0345bd674a3286b7be0d83fb	2026-11-29	90b3a195860f
 src/deterministic/tail.rs	85ce573ee358c0ab1add033d0db37ddfaf0bbad1	2026-11-29	da0f5128308f
