@@ -1374,6 +1374,9 @@ fn try_solve_odp_tridiagonal(
     }
 
     let dispersion = pearson_sq_sum / degrees_of_freedom as f64;
+    if !dispersion.is_finite() {
+        return None;
+    }
 
     // Closed-form O(n) origin reserves & analytic prediction errors.
     let mut origin_reserves = vec![0.0; n];
@@ -1397,8 +1400,16 @@ fn try_solve_odp_tridiagonal(
         // Fixed tail (England & Verrall 2002 bootstrap convention): R_i =
         // C_i (tail · CDF_i − 1) with C_i observed, so parameter variance
         // scales by tail² and the ODP process variance covers the tail amount.
-        let param_var = (tail * tail * dispersion * param_quad).max(0.0);
-        let proc_var = (dispersion * origin_reserves[origin]).max(0.0);
+        let raw_param_var = tail * tail * dispersion * param_quad;
+        let raw_proc_var = dispersion * origin_reserves[origin];
+        if !origin_reserves[origin].is_finite()
+            || !raw_param_var.is_finite()
+            || !raw_proc_var.is_finite()
+        {
+            return None;
+        }
+        let param_var = raw_param_var.max(0.0);
+        let proc_var = raw_proc_var.max(0.0);
         analytic_origin_process_se[origin] = proc_var.sqrt();
         analytic_origin_param_se[origin] = param_var.sqrt();
         analytic_origin_prediction_error[origin] = (proc_var + param_var).sqrt();
@@ -1406,8 +1417,16 @@ fn try_solve_odp_tridiagonal(
 
     let total_quad = factor.total_param_quad_general(&inv_alpha, &pre_tail, &alpha, &beta);
     let total_reserve: f64 = origin_reserves.iter().sum();
-    let total_param_var = (tail * tail * dispersion * total_quad).max(0.0);
-    let total_proc_var = (dispersion * total_reserve).max(0.0);
+    let raw_total_param_var = tail * tail * dispersion * total_quad;
+    let raw_total_proc_var = dispersion * total_reserve;
+    if !total_reserve.is_finite()
+        || !raw_total_param_var.is_finite()
+        || !raw_total_proc_var.is_finite()
+    {
+        return None;
+    }
+    let total_param_var = raw_total_param_var.max(0.0);
+    let total_proc_var = raw_total_proc_var.max(0.0);
 
     Some(OdpSolvedDiagnostics {
         residuals,
@@ -1552,6 +1571,9 @@ fn solve_odp_general(
     }
 
     let dispersion = pearson_sq_sum / degrees_of_freedom as f64;
+    if !dispersion.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
 
     let mut origin_reserves = vec![0.0; n];
     let mut analytic_origin_process_se = vec![0.0; n];
@@ -1583,9 +1605,16 @@ fn solve_odp_general(
 
         solve_lower_into(&chol, param_count, &g_origin, &mut y_buf);
         // Fixed tail: parameter variance scales by tail², process covers the tail.
-        let param_var =
-            (tail * tail * dispersion * y_buf.iter().map(|v| v * v).sum::<f64>()).max(0.0);
-        let proc_var = (dispersion * origin_reserves[origin]).max(0.0);
+        let raw_param_var = tail * tail * dispersion * y_buf.iter().map(|v| v * v).sum::<f64>();
+        let raw_proc_var = dispersion * origin_reserves[origin];
+        if !origin_reserves[origin].is_finite()
+            || !raw_param_var.is_finite()
+            || !raw_proc_var.is_finite()
+        {
+            return Err(ReservingError::NotFinite);
+        }
+        let param_var = raw_param_var.max(0.0);
+        let proc_var = raw_proc_var.max(0.0);
         analytic_origin_process_se[origin] = proc_var.sqrt();
         analytic_origin_param_se[origin] = param_var.sqrt();
         analytic_origin_prediction_error[origin] = (proc_var + param_var).sqrt();
@@ -1593,9 +1622,16 @@ fn solve_odp_general(
 
     let total_reserve: f64 = origin_reserves.iter().sum();
     solve_lower_into(&chol, param_count, &g_total, &mut y_buf);
-    let total_param_var =
-        (tail * tail * dispersion * y_buf.iter().map(|v| v * v).sum::<f64>()).max(0.0);
-    let total_proc_var = (dispersion * total_reserve).max(0.0);
+    let raw_total_param_var = tail * tail * dispersion * y_buf.iter().map(|v| v * v).sum::<f64>();
+    let raw_total_proc_var = dispersion * total_reserve;
+    if !total_reserve.is_finite()
+        || !raw_total_param_var.is_finite()
+        || !raw_total_proc_var.is_finite()
+    {
+        return Err(ReservingError::NotFinite);
+    }
+    let total_param_var = raw_total_param_var.max(0.0);
+    let total_proc_var = raw_total_proc_var.max(0.0);
 
     Ok(OdpSolvedDiagnostics {
         residuals,
@@ -1691,6 +1727,11 @@ pub fn fit_odp_with_numerics(
             fitted_incremental[row_off + dev] =
                 fitted_cumulative[row_off + dev] - fitted_cumulative[row_off + dev - 1];
         }
+    }
+    if fitted_cumulative.iter().any(|v| !v.is_finite())
+        || fitted_incremental.iter().any(|v| !v.is_finite())
+    {
+        return Err(ReservingError::NotFinite);
     }
 
     let solved = match try_solve_odp_tridiagonal(
@@ -2134,13 +2175,20 @@ fn project_origin_reserves(
                     let expected_res = latest_i * (cdf - 1.0);
                     let res_i = if expected_res > 0.0 && expected_res.is_finite() {
                         let shape = expected_res * inv_phi;
+                        if !shape.is_finite() {
+                            return None;
+                        }
                         if shape >= 1.0 {
                             rng.sample_gamma_ge1(shape) * phi
                         } else {
                             rng.sample_gamma(shape, phi)
                         }
                     } else if expected_res < 0.0 && expected_res.is_finite() {
-                        -rng.sample_gamma(-expected_res * inv_phi, phi)
+                        let shape = -expected_res * inv_phi;
+                        if !shape.is_finite() {
+                            return None;
+                        }
+                        -rng.sample_gamma(shape, phi)
                     } else if expected_res == 0.0 {
                         0.0
                     } else {
@@ -2640,13 +2688,22 @@ fn run_odp_bootstrap_x4(
                             }
                             r[j] = if er > 0.0 {
                                 let sh = shapes[j];
+                                if !sh.is_finite() {
+                                    batch_ok = false;
+                                    break;
+                                }
                                 if sh >= 1.0 {
                                     rng.sample_gamma_ge1(sh) * phi
                                 } else {
                                     rng.sample_gamma(sh, phi)
                                 }
                             } else if er < 0.0 {
-                                -rng.sample_gamma(-er * inv_phi, phi)
+                                let sh = -er * inv_phi;
+                                if !sh.is_finite() {
+                                    batch_ok = false;
+                                    break;
+                                }
+                                -rng.sample_gamma(sh, phi)
                             } else {
                                 0.0
                             };
@@ -3101,7 +3158,12 @@ pub fn bootstrap_odp_cdr_with_numerics(
                 valid_ext = false;
                 break;
             }
-            ext_ldfs[k] = num / den;
+            let ext_f = num / den;
+            if !ext_f.is_finite() {
+                valid_ext = false;
+                break;
+            }
+            ext_ldfs[k] = ext_f;
         }
         if !valid_ext {
             failed_iterations += 1;

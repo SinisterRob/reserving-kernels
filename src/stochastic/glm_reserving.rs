@@ -606,7 +606,7 @@ fn try_fit_cross_classified_odp(
         max_u = max_u.max(ui);
     }
 
-    // Ensure no cell approaches the IRLS linear-predictor clamp `[-50, 50]` (no extra ln).
+    // Ensure no cell approaches the IRLS linear-predictor clamp `[-eta_clamp, eta_clamp]` (no extra ln).
     let min_mu = min_u * min_pi;
     let max_mu = max_u * max_pi;
     if !(min_mu > min_unclamped_mu) || !(max_mu < max_unclamped_mu) {
@@ -701,6 +701,9 @@ fn try_fit_cross_classified_odp(
         }
     }
     let deviance = 2.0 * half_deviance;
+    if !deviance.is_finite() || !pearson_chi_sq.is_finite() {
+        return None;
+    }
 
     let pearson_dispersion = (pearson_chi_sq / dof as f64).max(0.0);
     let deviance_dispersion = (deviance / dof as f64).max(0.0);
@@ -777,9 +780,20 @@ fn try_fit_cross_classified_odp(
         z_prev = z_k;
     }
 
-    let total_proc_var = (pearson_dispersion * total_reserve).max(0.0);
-    let total_param_var = (pearson_dispersion * total_quad).max(0.0);
+    let raw_total_proc_var = pearson_dispersion * total_reserve;
+    let raw_total_param_var = pearson_dispersion * total_quad;
+    if !total_reserve.is_finite()
+        || !raw_total_proc_var.is_finite()
+        || !raw_total_param_var.is_finite()
+    {
+        return None;
+    }
+    let total_proc_var = raw_total_proc_var.max(0.0);
+    let total_param_var = raw_total_param_var.max(0.0);
     let total_prediction_error = (total_proc_var + total_param_var).sqrt();
+    if !total_prediction_error.is_finite() {
+        return None;
+    }
     let total_cv = if total_reserve > 0.0 {
         total_prediction_error / total_reserve
     } else {
@@ -923,6 +937,8 @@ fn try_fit_cross_classified_tweedie(
     let mut b1_buf = SmallBuf::<16>::zeroed(n);
     let mut b2_buf = SmallBuf::<16>::zeroed(n);
 
+    let eta_guard = (options.eta_clamp - 1.0).max(0.0);
+
     // Evaluate rank-1 factors, objective, and (for Gamma) fused Newton score `(ru, rv)`
     // in a single division-free pass.
     let eval_step = |u_vec: &[f64],
@@ -964,7 +980,7 @@ fn try_fit_cross_classified_tweedie(
                 b2_arr[j] = (two_mp * vj).exp();
             }
         }
-        if u_min + v_min <= -49.0 || u_max + v_max >= 49.0 {
+        if u_min + v_min <= -eta_guard || u_max + v_max >= eta_guard {
             return None;
         }
 
@@ -1246,6 +1262,9 @@ fn try_fit_cross_classified_tweedie(
         }
     }
 
+    if !pearson_chi_sq.is_finite() || !cur_obj.is_finite() {
+        return Ok(None);
+    }
     let pearson_dispersion = (pearson_chi_sq / dof as f64).max(0.0);
     let deviance_dispersion = (cur_obj / dof as f64).max(0.0);
 
@@ -1301,9 +1320,17 @@ fn try_fit_cross_classified_tweedie(
     }
 
     let total_param_quad = final_factor.total_param_quad_general(inv_a_fin, &reserves, au, bv);
-    let total_param_var = (pearson_dispersion * total_param_quad).max(0.0);
+    let raw_total_param_var = pearson_dispersion * total_param_quad;
+    if !total_reserve.is_finite() || !total_proc_var.is_finite() || !raw_total_param_var.is_finite()
+    {
+        return Ok(None);
+    }
+    let total_param_var = raw_total_param_var.max(0.0);
     let total_proc_var = total_proc_var.max(0.0);
     let total_prediction_error = (total_proc_var + total_param_var).sqrt();
+    if !total_prediction_error.is_finite() {
+        return Ok(None);
+    }
     let total_cv = if total_reserve > 0.0 {
         total_prediction_error / total_reserve
     } else {
@@ -1510,6 +1537,9 @@ fn try_fit_cross_classified_log_normal(
             k += 1;
         }
     }
+    if !rss.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let sigma_sq = (rss / dof as f64).max(0.0);
 
     let mut g_buf = SmallBuf::<144>::zeroed(n * n);
@@ -1614,6 +1644,9 @@ fn try_fit_cross_classified_log_normal(
         .collect();
     let total_reserve: f64 = reserves.iter().sum();
     let total_prediction_error = (total_proc_var + total_param_var).max(0.0).sqrt();
+    if !total_reserve.is_finite() || !total_prediction_error.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let total_cv = if total_reserve > 0.0 {
         total_prediction_error / total_reserve
     } else {
@@ -1975,6 +2008,9 @@ fn fit_glm_general_qr(
         };
         pearson_chi_sq += (diff * diff) / v_mu;
     }
+    if !pearson_chi_sq.is_finite() || !cur_dev.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let pearson_dispersion = (pearson_chi_sq / dof as f64).max(0.0);
     let deviance_dispersion = (cur_dev / dof as f64).max(0.0);
 
@@ -2048,9 +2084,17 @@ fn fit_glm_general_qr(
         .map(|(&l, &r)| l + r)
         .collect();
     let total_reserve: f64 = reserves.iter().sum();
-    let total_param_var = quad_form(&grad_total, &cov, q).max(0.0);
+    let raw_total_param_var = quad_form(&grad_total, &cov, q);
+    if !total_reserve.is_finite() || !total_proc_var.is_finite() || !raw_total_param_var.is_finite()
+    {
+        return Err(ReservingError::NotFinite);
+    }
+    let total_param_var = raw_total_param_var.max(0.0);
     let total_proc_var = total_proc_var.max(0.0);
     let total_prediction_error = (total_proc_var + total_param_var).sqrt();
+    if !total_prediction_error.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let total_cv = if total_reserve > 0.0 {
         total_prediction_error / total_reserve
     } else {
@@ -2195,7 +2239,7 @@ pub fn select_tweedie_power(
                     total_reserve: fit.total_reserve,
                     total_prediction_error: fit.total_prediction_error,
                 });
-                if eql_score < best_score {
+                if eql_score.is_finite() && eql_score < best_score {
                     best_score = eql_score;
                     best_power = p;
                     best_fit = Some(fit);
@@ -2251,6 +2295,9 @@ fn fit_log_normal_glm(
         }
         let d = z_obs[k] - eta;
         rss += d * d;
+    }
+    if !rss.is_finite() {
+        return Err(ReservingError::NotFinite);
     }
     let sigma_sq = (rss / dof as f64).max(0.0);
     for v in &mut cov {
@@ -2344,6 +2391,9 @@ fn fit_log_normal_glm(
         .collect();
     let total_reserve: f64 = reserves.iter().sum();
     let total_prediction_error = (total_proc_var + total_param_var).max(0.0).sqrt();
+    if !total_reserve.is_finite() || !total_prediction_error.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let total_cv = if total_reserve > 0.0 {
         total_prediction_error / total_reserve
     } else {
@@ -2439,7 +2489,7 @@ fn tweedie_unit_deviance(y: f64, mu: f64, p: f64) -> f64 {
 }
 
 /// Fast `ln`-free line-search objective using precomputed `ln_y` and `eta`
-/// (since `mu = eta.clamp(-50, 50).exp()`, `ln(mu) == eta.clamp(-50, 50)`).
+/// (since `mu = eta.clamp(-eta_clamp, eta_clamp).exp()`, `ln(mu) == eta.clamp(-eta_clamp, eta_clamp)`).
 #[allow(clippy::too_many_arguments)]
 fn total_tweedie_objective_fast(
     y: &[f64],

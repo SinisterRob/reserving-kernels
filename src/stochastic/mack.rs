@@ -45,13 +45,13 @@ use crate::preprocessing::triangle::latest_diagonal;
 use crate::types::TriangleView;
 use crate::validate::{
     MonotonicityPolicy, validate_monotone_cumulative, validate_observed_count_inputs_with_policy,
-    validate_tail, validate_triangle,
+    validate_tail_with_policy, validate_triangle,
 };
 
 /// Tail-factor mean and variance parameters for Mack (1999) recursive standard errors.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MackTailSpec {
-    /// Multiplicative tail factor `f_tail >= 1.0`.
+    /// Multiplicative tail factor (`>= 1.0` under `Strict`, `> 0.0` under `AllowNegativeIncrements`).
     pub tail_factor: f64,
     /// Tail process variance parameter `sigma_tail^2 >= 0.0` (Mack 1999, Eq. 4).
     pub tail_sigma_sq: f64,
@@ -152,7 +152,7 @@ fn sigma_sq_vec(t: &TriangleView<'_>, f: &[f64]) -> Vec<f64> {
             let a = out[k - 1];
             let b = out[k - 2];
             out[k] = if a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 {
-                (a * a / b).min(a).min(b).max(0.0)
+                if a >= b { b } else { (a * (a / b)).max(0.0) }
             } else {
                 0.0
             };
@@ -227,7 +227,7 @@ fn extrapolate_missing_sigma(sigma_sq: &[Option<f64>]) -> Vec<f64> {
         out[k] = match last_two {
             [Some(b), Some(a)] => {
                 if a > 0.0 && b > 0.0 {
-                    (a * a / b).min(a).min(b).max(0.0)
+                    if a >= b { b } else { (a * (a / b)).max(0.0) }
                 } else {
                     0.0
                 }
@@ -597,6 +597,9 @@ fn analyze_observed_counts_impl(
         }
     }
 
+    if !total_mse.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let total_standard_error = total_mse.max(0.0).sqrt();
     let total_cv = if total_reserve > 0.0 {
         total_standard_error / total_reserve
@@ -604,21 +607,20 @@ fn analyze_observed_counts_impl(
         0.0
     };
 
-    Ok((
-        Mack {
-            ldf,
-            sigma_sq,
-            ultimate,
-            reserve,
-            standard_error,
-            cv,
-            total_reserve,
-            total_mse,
-            total_standard_error,
-            total_cv,
-        },
-        excluded,
-    ))
+    let result = Mack {
+        ldf,
+        sigma_sq,
+        ultimate,
+        reserve,
+        standard_error,
+        cv,
+        total_reserve,
+        total_mse,
+        total_standard_error,
+        total_cv,
+    };
+    validate_mack_result(&result)?;
+    Ok((result, excluded))
 }
 
 fn zero_to_positive_pairs<'a>(
@@ -709,7 +711,7 @@ pub fn analyze_with_tail_uncertainty_and_policy(
     if policy == MonotonicityPolicy::Strict {
         validate_monotone_cumulative(t)?;
     }
-    validate_tail_spec(tail_spec)?;
+    validate_tail_spec(tail_spec, policy)?;
     let n = t.n_origins;
     if n < 3 {
         return Err(ReservingError::InvalidParameter(
@@ -726,6 +728,7 @@ pub fn analyze_with_tail_uncertainty_and_policy(
     if result.sigma_sq.iter().any(|v| !v.is_finite()) {
         return Err(ReservingError::NotFinite);
     }
+    validate_mack_result(&result)?;
     Ok(result)
 }
 
@@ -804,7 +807,7 @@ pub fn analyze_with_options(
     if options.policy == MonotonicityPolicy::Strict {
         validate_monotone_cumulative(t)?;
     }
-    validate_tail_spec(options.tail_spec)?;
+    validate_tail_spec(options.tail_spec, options.policy)?;
 
     let n = t.n_origins.min(t.n_devs);
     if n < 3 {
@@ -813,10 +816,13 @@ pub fn analyze_with_options(
         ));
     }
     if let Some(ref w) = options.weights {
-        if w.len() != t.n_origins * t.n_devs {
+        if t.n_origins.checked_mul(t.n_devs) != Some(w.len()) {
             return Err(ReservingError::ShapeMismatch);
         }
-        if w.iter().any(|&v| !v.is_finite() || v < 0.0) {
+        if w.iter().any(|&v| !v.is_finite()) {
+            return Err(ReservingError::NotFinite);
+        }
+        if w.iter().any(|&v| v < 0.0) {
             return Err(ReservingError::Negative);
         }
     }
@@ -996,7 +1002,7 @@ pub fn analyze_with_options(
         0.0
     };
 
-    Ok(Mack {
+    let result = Mack {
         ldf,
         sigma_sq,
         ultimate,
@@ -1007,11 +1013,31 @@ pub fn analyze_with_options(
         total_mse,
         total_standard_error,
         total_cv,
-    })
+    };
+    validate_mack_result(&result)?;
+    Ok(result)
 }
 
-fn validate_tail_spec(spec: MackTailSpec) -> Result<(), ReservingError> {
-    validate_tail(spec.tail_factor)?;
+fn validate_mack_result(result: &Mack) -> Result<(), ReservingError> {
+    if !result.total_reserve.is_finite()
+        || !result.total_mse.is_finite()
+        || !result.total_standard_error.is_finite()
+        || !result.total_cv.is_finite()
+        || result.ultimate.iter().any(|v| !v.is_finite())
+        || result.reserve.iter().any(|v| !v.is_finite())
+        || result.standard_error.iter().any(|v| !v.is_finite())
+        || result.cv.iter().any(|v| !v.is_finite())
+    {
+        return Err(ReservingError::NotFinite);
+    }
+    Ok(())
+}
+
+fn validate_tail_spec(
+    spec: MackTailSpec,
+    policy: MonotonicityPolicy,
+) -> Result<(), ReservingError> {
+    validate_tail_with_policy(spec.tail_factor, policy)?;
     if !spec.tail_sigma_sq.is_finite() || !spec.tail_se.is_finite() {
         return Err(ReservingError::NotFinite);
     }
