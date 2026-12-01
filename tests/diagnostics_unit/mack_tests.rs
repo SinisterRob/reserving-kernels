@@ -1,7 +1,6 @@
 use reserving_kernels::diagnostics::mack_tests::*;
-#[allow(unused_imports)]
-use reserving_kernels::prelude::*;
 use reserving_kernels::types::Triangle;
+use reserving_kernels::{ReservingError, triangle};
 
 #[test]
 fn calendar_test_detects_strong_calendar_year_inflation_shock() {
@@ -9,24 +8,33 @@ fn calendar_test_detects_strong_calendar_year_inflation_shock() {
     // on the latest two diagonals (every factor on those diagonals is high).
     let n = 8usize;
     let base_ldfs = [2.0, 1.5, 1.25, 1.15, 1.10, 1.05, 1.02];
-    let mut data = vec![f64::NAN; n * n];
-    for i in 0..n {
-        let mut c = 1000.0 + 50.0 * i as f64;
-        data[i * n] = c;
-        for j in 1..(n - i) {
-            let cal = i + j;
-            let shock = if cal >= n - 2 {
-                1.25
-            } else if cal <= 3 {
-                0.90
-            } else {
-                1.0
-            };
-            c *= base_ldfs[j - 1] * shock;
-            data[i * n + j] = c;
+    let make_triangle = |apply_shock| {
+        let mut data = vec![f64::NAN; n * n];
+        for i in 0..n {
+            let mut c = 1000.0 + 50.0 * i as f64;
+            data[i * n] = c;
+            for j in 1..(n - i) {
+                let cal = i + j;
+                let shock = if apply_shock && cal >= n - 2 {
+                    1.25
+                } else if apply_shock && cal <= 3 {
+                    0.90
+                } else {
+                    1.0
+                };
+                // Keep ratios distinct within each column without ordering all
+                // development columns by origin, which would add calendar clustering.
+                let jitter = 1.0 + 0.001 * ((i * (2 * j + 1) + 3 * j) % 17) as f64;
+                c *= base_ldfs[j - 1] * shock * jitter;
+                data[i * n + j] = c;
+            }
         }
-    }
-    let tri = Triangle::try_new(n, n, data).unwrap();
+        Triangle::try_new(n, n, data).unwrap()
+    };
+    let control = calendar_year_effect_test(&make_triangle(false).view());
+    assert!(control.lower_tail_p_value > 0.05);
+
+    let tri = make_triangle(true);
     let cal_test = calendar_year_effect_test(&tri.view());
     let periods: Vec<_> = (0..n).flat_map(|i| (0..n).map(move |j| i + j)).collect();
     let explicit = tri
@@ -99,6 +107,122 @@ fn rectangular_mack_tests_use_observed_links_and_explicit_calendar_periods() {
             .mack_calendar_year_test_with_periods(&periods)
             .is_err()
     );
+}
+
+#[test]
+fn calendar_test_rejects_two_observed_links_in_the_same_column_and_period() {
+    let tri = triangle![[100, 110], [100, 130]].unwrap();
+    let periods = [0, 2, 1, 2];
+    assert!(matches!(
+        tri.diagnostics()
+            .mack_calendar_year_test_with_periods(&periods),
+        Err(ReservingError::InvalidParameter(
+            "Mack calendar-year test requires distinct ending periods within each development column"
+        ))
+    ));
+
+    // The zero starting balance leaves only one usable link in the period.
+    let undefined_link = triangle![[0, 110], [100, 130]].unwrap();
+    let result = calendar_year_effect_test_with_periods(&undefined_link.view(), &periods).unwrap();
+    assert_eq!(result.diagonals, []);
+}
+
+#[test]
+fn calendar_test_skips_columns_with_unbalanced_median_ties() {
+    let tri = triangle![
+        [100, 100, 100, 100, 100],
+        [100, 100, 100, 200],
+        [100, 100, 200],
+        [100, 200],
+        [100],
+    ]
+    .unwrap();
+    let result = try_calendar_year_effect_test(&tri.view()).unwrap();
+
+    // The first two link columns each have one Large and no Small. Only
+    // the third link column contributes, with one label in each of two periods.
+    let counts: Vec<_> = result
+        .diagonals
+        .iter()
+        .map(|row| (row.calendar_diagonal, row.small_count, row.large_count))
+        .collect();
+    assert_eq!(counts, [(3, 1, 0), (4, 0, 1)]);
+    assert_eq!(result.variance_z, 0.0);
+    assert!(result.lower_tail_p_value.is_nan());
+}
+
+#[test]
+fn calendar_test_keeps_balanced_labels_around_tied_median() {
+    let tri = triangle![
+        [100, 100, 100, 100, 100],
+        [100, 200, 200, 200],
+        [100, 200, 200],
+        [100, 300],
+        [100],
+    ]
+    .unwrap();
+    let result = try_calendar_year_effect_test(&tri.view()).unwrap();
+
+    // The ratios [1, 2, 2, 3] retain only the two outside the median tie.
+    let counts: Vec<_> = result
+        .diagonals
+        .iter()
+        .map(|row| (row.calendar_diagonal, row.small_count, row.large_count))
+        .collect();
+    assert_eq!(counts, [(1, 1, 0), (4, 0, 1)]);
+}
+
+#[test]
+fn calendar_test_splits_distinct_ratios_when_the_midpoint_would_round() {
+    let tri =
+        Triangle::from_rows(&[&[1.0, 1.0, 1.0][..], &[1.0, 1.0_f64.next_up()], &[1.0]]).unwrap();
+    let result = try_calendar_year_effect_test(&tri.view()).unwrap();
+    let counts: Vec<_> = result
+        .diagonals
+        .iter()
+        .map(|row| (row.calendar_diagonal, row.small_count, row.large_count))
+        .collect();
+    assert_eq!(counts, [(1, 1, 0), (2, 0, 1)]);
+}
+
+#[test]
+fn calendar_test_uses_macks_variance_approximation_for_dependent_diagonals() {
+    let tri = triangle![[100, 200, 200, 410], [100, 100, 300], [100, 300], [100]].unwrap();
+    let result = try_calendar_year_effect_test(&tri.view()).unwrap();
+
+    // Conditional on the observed median position, the two informative
+    // diagonals have equal outcomes. Their individual variances are 1/4,
+    // while their sum is 0 or 2 with equal probability and has variance 1.
+    assert_eq!(result.statistic_z, 0.0);
+    assert!((result.expected_z - 1.0).abs() < 1e-12);
+    assert!((result.variance_z - 0.5).abs() < 1e-12);
+}
+
+#[test]
+fn correlation_test_reranks_matched_origins_and_weights_each_pair() {
+    let tri = triangle![
+        [100, 100, 300, 300, 450],
+        [100, 200, 200, 400],
+        [100, 300, 600],
+        [100, 150],
+        [100],
+    ]
+    .unwrap();
+    let result = adjacent_factor_correlation_test(&tri.view());
+
+    // The matched ranks [1, 2, 3] and [3, 1, 2] give -1/2. The extra
+    // ratio 1.5 from the fourth origin must be dropped before ranking.
+    assert_eq!(result.by_link.len(), 2);
+    assert_eq!(result.by_link[0].n_pairs, 3);
+    assert_eq!(result.by_link[0].weight, 2.0);
+    assert!((result.by_link[0].spearman_t + 0.5).abs() < 1e-12);
+
+    // The next pair has two origins in reverse rank order, giving -1.
+    assert_eq!(result.by_link[1].n_pairs, 2);
+    assert_eq!(result.by_link[1].weight, 1.0);
+    assert!((result.by_link[1].spearman_t + 1.0).abs() < 1e-12);
+    assert!((result.statistic_t + 2.0 / 3.0).abs() < 1e-12);
+    assert!((result.null_variance - 1.0 / 3.0).abs() < 1e-12);
 }
 
 #[test]

@@ -330,6 +330,37 @@ fn triangle_benktander_closed_form_large_iterations_and_maturity_validation() {
 }
 
 #[test]
+fn mack_bf_respects_triangle_monotonicity_policy() {
+    let tri = triangle![[100, 160, 195, 185], [120, 190, 232], [135, 218], [150],]
+        .expect("square triangle with a negative increment")
+        .with_monotonicity(MonotonicityPolicy::AllowNegativeIncrements);
+    let prior = APriori::Ultimates(&[225.0, 250.0, 275.0, 300.0]);
+    let prior_se = [15.0, 18.0, 20.0, 22.0];
+
+    let result = tri
+        .mack_bf(prior, &prior_se)
+        .expect("negative increment allowed");
+    assert!(result.total_reserve().is_finite());
+    assert!(matches!(
+        tri.mack_bf_with(prior, &prior_se, MackBfOptions::default()),
+        Err(ReservingError::NonMonotoneCumulative {
+            origin: 0,
+            dev: 3,
+            ..
+        })
+    ));
+    assert!(matches!(
+        tri.with_monotonicity(MonotonicityPolicy::Strict)
+            .mack_bf(prior, &prior_se),
+        Err(ReservingError::NonMonotoneCumulative {
+            origin: 0,
+            dev: 3,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn backtest_builder_respects_triangle_monotonicity_policy() {
     let strict_tri = sample_square().with_monotonicity(MonotonicityPolicy::Strict);
     assert!(matches!(

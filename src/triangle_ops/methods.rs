@@ -769,13 +769,18 @@ impl Triangle {
         incremental_additive::project_incremental_additive(&self.view(), exposures, options)
     }
 
-    /// Run Mack (2008) stochastic Bornhuetter–Ferguson with default [`MackBfOptions`].
+    /// Run Mack (2008) stochastic Bornhuetter–Ferguson using the triangle's
+    /// monotonicity policy and otherwise default [`MackBfOptions`].
     pub fn mack_bf(
         &self,
         apriori: APriori<'_>,
         prior_se: &[f64],
     ) -> Result<MackBfResult, ReservingError> {
-        self.mack_bf_with(apriori, prior_se, MackBfOptions::default())
+        self.mack_bf_with(
+            apriori,
+            prior_se,
+            MackBfOptions::default().with_policy(self.monotonicity()),
+        )
     }
 
     /// Run Mack (2008) stochastic Bornhuetter–Ferguson with explicit [`MackBfOptions`].

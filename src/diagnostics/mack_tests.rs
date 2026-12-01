@@ -12,9 +12,10 @@
 //!   Classifies individual age-to-age factors within each column as Small (`S`)
 //!   or Large (`L`) relative to the column median and tests whether diagonals
 //!   exhibit systematic high/low clustering using exact binomial moments of
-//!   `Z_d = min(S_d, L_d)`.
+//!   `Z_d = min(S_d, L_d)`. The aggregate variance uses Mack's approximation
+//!   that omits covariance between diagonals.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::error::ReservingError;
 use crate::special::{ln_gamma, normal_cdf, spearman_correlation, two_sided_normal_p_value};
@@ -80,16 +81,16 @@ pub struct MackCalendarYearTest {
     pub diagonals: Vec<CalendarDiagonalTestRow>,
     /// Aggregate statistic `Z = Σ Z_d`.
     pub statistic_z: f64,
-    /// Exact null expectation `E[Z] = Σ E[Z_d]`.
+    /// Null expectation `E[Z] = Σ E[Z_d]`.
     pub expected_z: f64,
-    /// Exact null variance `Var(Z) = Σ Var(Z_d)`.
+    /// Approximate null variance `Σ Var(Z_d)`, omitting covariance between diagonals.
     pub variance_z: f64,
     /// Standardized score `(Z - E[Z]) / sqrt(Var(Z))`. Negative values indicate
     /// diagonal clustering (calendar-year effects).
     pub z_score: f64,
-    /// Lower-tail p-value `Φ(z)` (small values indicate significant calendar-year effect).
+    /// Approximate lower-tail normal p-value `Φ(z)` for calendar clustering.
     pub lower_tail_p_value: f64,
-    /// Two-sided p-value `2 · (1 - Φ(|z|))`.
+    /// Approximate two-sided normal p-value `2 · (1 - Φ(|z|))`.
     pub two_sided_p_value: f64,
 }
 
@@ -192,11 +193,15 @@ fn exact_min_binomial_moments(n: usize) -> (f64, f64) {
 /// spaced origin and development periods. If that geometry cannot be inferred,
 /// returns empty diagonals and undefined statistics. For other grids, use
 /// [`calendar_year_effect_test_with_periods`].
+///
+/// Median ties are omitted. A development column with an unequal number of
+/// Small and Large labels after dropping ties is skipped entirely.
 pub fn calendar_year_effect_test(t: &TriangleView<'_>) -> MackCalendarYearTest {
     try_calendar_year_effect_test(t).unwrap_or_else(|_| undefined_calendar_test())
 }
 
-/// Checked square-triangle entry point for [`calendar_year_effect_test`].
+/// Checked square-triangle entry point for [`calendar_year_effect_test`],
+/// with the same median-tie policy.
 pub fn try_calendar_year_effect_test(
     t: &TriangleView<'_>,
 ) -> Result<MackCalendarYearTest, ReservingError> {
@@ -221,7 +226,10 @@ pub fn try_calendar_year_effect_test(
 /// ID per cell, in the same row-major layout as the triangle. IDs for finite
 /// cells must increase along each origin row. IDs for missing cells are ignored.
 /// Equal IDs across origins identify the same valuation period. Each link is
-/// grouped by the period of its ending observation.
+/// grouped by the period of its ending observation. Within a development
+/// column, usable links must end in distinct periods so that a period contains
+/// at most one label from that column's median split. Uses the same median-tie
+/// policy as [`calendar_year_effect_test`].
 pub fn calendar_year_effect_test_with_periods(
     t: &TriangleView<'_>,
     periods: &[usize],
@@ -232,6 +240,7 @@ pub fn calendar_year_effect_test_with_periods(
     if t.n_devs < 2 {
         return Ok(undefined_calendar_test());
     }
+    let mut link_periods = HashSet::new();
     for origin in 0..t.n_origins {
         let offset = origin * t.n_devs;
         let mut previous = None;
@@ -241,6 +250,14 @@ pub fn calendar_year_effect_test_with_periods(
                 if previous.is_some_and(|value| value >= period) {
                     return Err(ReservingError::InvalidParameter(
                         "observed calendar periods must increase within each origin",
+                    ));
+                }
+                if dev > 0
+                    && observed_link(t, origin, dev - 1).is_some()
+                    && !link_periods.insert((dev, period))
+                {
+                    return Err(ReservingError::InvalidParameter(
+                        "Mack calendar-year test requires distinct ending periods within each development column",
                     ));
                 }
                 previous = Some(period);
@@ -279,16 +296,23 @@ fn calendar_test(
         let mut sorted_vals: Vec<f64> = pairs.iter().map(|&(_, r)| r).collect();
         sorted_vals.sort_by(f64::total_cmp);
         let len = sorted_vals.len();
-        let median = if len % 2 == 1 {
-            sorted_vals[len / 2]
-        } else {
-            f64::midpoint(sorted_vals[len / 2 - 1], sorted_vals[len / 2])
-        };
+        let lower_middle = sorted_vals[(len - 1) / 2];
+        let upper_middle = sorted_vals[len / 2];
+        if lower_middle == upper_middle {
+            let small_count = sorted_vals.partition_point(|&r| r < lower_middle);
+            let large_count = len - sorted_vals.partition_point(|&r| r <= upper_middle);
+            if small_count != large_count {
+                // A surviving label must be equally likely to be Small or Large under the null.
+                continue;
+            }
+        }
 
+        // Comparing to the middle ranks also splits distinct adjacent floats,
+        // whose midpoint can round to one of the observations.
         for (i, r) in pairs {
-            if r < median {
+            if r < upper_middle {
                 counts_by_period.entry(period(i, k + 1)).or_default().0 += 1;
-            } else if r > median {
+            } else if r > lower_middle {
                 counts_by_period.entry(period(i, k + 1)).or_default().1 += 1;
             }
         }

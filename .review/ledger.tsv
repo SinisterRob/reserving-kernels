@@ -42,6 +42,7 @@ src/deterministic/murphy.rs	3c30d241e1b2116a0345bd674a3286b7be0d83fb	2026-11-29	
 src/deterministic/schnieper.rs	9d023874ae6d90553f1d79f4d0e216de67a5337b	2026-11-29	a765707f7d75
 src/deterministic/separation.rs	b956cf7880f40dac4440f6bea6dd1d37cda7f0eb	2026-11-29	a48634de6711
 src/deterministic/tail.rs	85ce573ee358c0ab1add033d0db37ddfaf0bbad1	2026-11-29	da0f5128308f
+src/diagnostics/mod.rs	6aa4ec22ba283db2e7c10a57182030e1234f2c25	2026-11-30	7e425f92c460
 src/error.rs	7be605f5707dfc900b909a2dcd77a72f813ffbd8	2026-11-29	cf3044781f6f
 src/excess/mod.rs	0e22a5915fe953f7ef83c1183533010835e64b40	2026-11-29	3dd85ef0d7e8
 src/lib.rs	fb7e1cbfb68c5fda085b4f45121fc341193610be	2026-11-29	e52ad6d403d5
