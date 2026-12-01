@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/SinisterRob/reserving-kernels/main/assets/banner.png" alt="reserving-kernels — Actuarial computing in Rust" width="100%" />
 </p>
 
-# reserving-kernels: actuarial loss reserving and reserve-risk capital in Rust
+# reserving-kernels — Loss Reserving in Rust
 
 ## Purpose
 
@@ -12,11 +12,11 @@ The library has `serde` as its only dependency, forbids `unsafe` code in default
 
 `reserving-kernels` is part of the standalone actuarial kernel family alongside [`pricing-kernels`](https://github.com/SinisterRob/pricing-kernels), [`reinsurance-kernels`](https://github.com/SinisterRob/reinsurance-kernels), and [`esg-kernels`](https://github.com/SinisterRob/esg-kernels), composed by [`lossflow`](https://github.com/SinisterRob/lossflow).
 
-## API stability
+## API Stability
 
 `reserving-kernels` is at `v0.6.x`. The core triangle types (`Triangle`, `TriangleView`, `triangle!`), fluent builders (`mack`, `merz_wuthrich`, `bootstrap_odp`, `ldfs`, `diagnostics`), and result traits are in active use and covered by parity tests against published datasets; minor pre-1.0 releases may still refine signatures and are documented in [`CHANGELOG.md`](https://github.com/SinisterRob/reserving-kernels/blob/main/CHANGELOG.md). The `wasm_exports` C-ABI surface (`--features wasm`) is single-threaded and intended for browser builds.
 
-## Documentation and where to get it
+## Documentation & Repository
 
 - API documentation: <https://docs.rs/reserving-kernels>
 - Source repository: <https://github.com/SinisterRob/reserving-kernels>
@@ -40,7 +40,7 @@ reserving-kernels = "0.6"
 
 The default feature set enables the full pure-Rust library with `#![forbid(unsafe_code)]`. Enable `--features wasm` to expose the single-threaded C-ABI exports for `wasm32-unknown-unknown` builds.
 
-## Getting started
+## Getting Started
 
 The example below constructs a cumulative loss triangle, fits volume-weighted development factors with a fixed tail, computes Mack (1993) ultimate reserve standard errors, and evaluates the Solvency II one-year Merz–Wüthrich CDR standard error.
 
@@ -114,13 +114,13 @@ Single-threaded timings on an Intel Core i9-14900K comparing `reserving-kernels`
 
 Ratios compare a compiled Rust kernel against end-to-end R and Python calls and therefore include interpreter and object overhead. For the cross-classified ODP design, `stochastic::glm_reserving` uses the exact closed-form volume-weighted chain-ladder MLE fast path, whereas R `glmReserve` and `chainladder-python` fit by iterative IRLS; iterative GLM fits in this crate (such as Gamma GLM at 87.3 µs) are the closer like-for-like comparison.
 
-## Verification and determinism
+## Verification & Determinism
 
 Kernels are verified against published actuarial datasets—Mack (1993) RAA, Taylor & Ashe / England & Verrall GenIns, Friedland US Industry Auto, Quarg & Mack (2004), England–Verrall–Wüthrich (2019), and Robbin (2018)—and exact mathematical identities (Merz–Wüthrich run-off summing to Mack ultimate MSEP, Panjer vs. FFT agreement, and Euler / Myers–Read full-allocation conservation). All parity checks live in [`tests/source_benchmarks.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/tests/source_benchmarks.rs).
 
 Triangles use row-major `f64` grids with `NaN` for unobserved lower-triangle cells and explicit monotonicity policies (accepting negative development in incurred or reinsurance data by default). Fixed-seed PRNG streams produce bit-identical runs on the same target and platform; cross-platform results may differ in the last few ULPs where transcendental functions call the platform `libm`.
 
-## Running the tests
+## Running the Tests
 
 ```bash
 cargo test --all-targets --all-features
@@ -131,7 +131,7 @@ cargo bench --bench kernels
 
 Additional worked examples (`export_exhibit`, `odp_bootstrap_capital`, `multivariate_pic`, `ragged_subannual`) can be run with `cargo run --example <name>`.
 
-## WebAssembly and Excel XLL
+## WebAssembly & Excel XLL
 
 Build and smoke-test the browser WebAssembly binary locally (or download it from [GitHub Releases](https://github.com/SinisterRob/reserving-kernels/releases)):
 
@@ -143,7 +143,7 @@ node scripts/wasm-smoke.mjs
 
 A 64-bit Windows Excel XLL add-in (`bindings/xll`) exposes 51 dynamic-array `RK.*` formulas across seven modules (triangle transforms, deterministic reserving, stochastic/Bayesian models, diagnostics/backtesting, subannual valuation, capital allocation, and excess layer pricing). See [`bindings/xll/README.md`](https://github.com/SinisterRob/reserving-kernels/blob/main/bindings/xll/README.md) or [GitHub Releases](https://github.com/SinisterRob/reserving-kernels/releases) for installation instructions and the complete formula reference.
 
-## Actuarial standards
+## Actuarial Standards
 
 `reserving-kernels` is provided "as-is" under the MIT or Apache-2.0 license and does not constitute an actuarial opinion, Statement of Actuarial Opinion, or regulatory advice. Under ASOP 23, ASOP 43, and ASOP 56, the practitioner remains solely responsible for data validation, assumption selection, and independent verification of all outputs.
 
