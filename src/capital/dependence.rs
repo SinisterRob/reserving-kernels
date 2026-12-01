@@ -28,9 +28,9 @@ use crate::capital::reserve_distribution::{
 use crate::error::ReservingError;
 use crate::linalg::solve_upper_transpose_into;
 use crate::stochastic::bootstrap_odp::{
-    DeterministicRng, OdpBootstrapOptions, OdpBootstrapScratch, OdpFit, ProcessDistribution,
-    ResidualAdjustment, build_adjusted_residual_pool, cholesky_lower, fit_odp,
-    run_odp_iteration_with_scratch,
+    DeterministicRng, OdpBootstrapOptions, OdpBootstrapScratch, OdpFit, OdpNumerics,
+    ProcessDistribution, ResidualAdjustment, build_adjusted_residual_pool_with, cholesky_lower,
+    fit_odp_with_numerics, run_odp_iteration_with_scratch,
 };
 use crate::types::{Triangle, TriangleView};
 use crate::validate::MonotonicityPolicy;
@@ -62,8 +62,12 @@ pub struct ImanConoverResult {
     /// Row-major `K × K` effective latent Gaussian correlation matrix `S`.
     pub effective_latent_correlation: Vec<f64>,
     /// Row-major `K × K` achieved empirical Spearman rank correlation matrix.
+    /// Undefined off-diagonal entries are `NaN` (`null` in JSON).
+    #[serde(deserialize_with = "crate::types::deserialize_vec_f64_null_as_nan")]
     pub achieved_spearman: Vec<f64>,
     /// Row-major `K × K` achieved empirical monetary Pearson correlation matrix.
+    /// Undefined off-diagonal entries are `NaN` (`null` in JSON).
+    #[serde(deserialize_with = "crate::types::deserialize_vec_f64_null_as_nan")]
     pub achieved_pearson: Vec<f64>,
     /// Frobenius distance `‖S_repaired − S_target‖_F` when the latent target was
     /// repaired under [`CorrelationRepair::Higham`]; `None` when no repair was applied.
@@ -121,8 +125,12 @@ pub struct SynchronizedBootstrapResult {
     /// standard deviation (`>= 0` under diversification).
     pub std_dev_diversification_benefit: f64,
     /// Row-major `K × K` empirical Spearman rank correlation of simulated line reserves.
+    /// Undefined off-diagonal entries are `NaN` (`null` in JSON).
+    #[serde(deserialize_with = "crate::types::deserialize_vec_f64_null_as_nan")]
     pub achieved_spearman: Vec<f64>,
     /// Row-major `K × K` empirical Pearson correlation of simulated line reserves.
+    /// Undefined off-diagonal entries are `NaN` (`null` in JSON).
+    #[serde(deserialize_with = "crate::types::deserialize_vec_f64_null_as_nan")]
     pub achieved_pearson: Vec<f64>,
     /// Count of rejected joint iterations (any line failing refit rejects the joint draw).
     pub failed_iterations: usize,
@@ -252,6 +260,7 @@ pub struct SynchronizedBootstrap<'a> {
     triangles: &'a [&'a Triangle],
     tails: Option<&'a [f64]>,
     options: OdpBootstrapOptions,
+    numerics: OdpNumerics,
 }
 
 impl<'a> SynchronizedBootstrap<'a> {
@@ -269,6 +278,7 @@ impl<'a> SynchronizedBootstrap<'a> {
             triangles,
             tails: None,
             options,
+            numerics: OdpNumerics::default(),
         }
     }
 
@@ -354,6 +364,12 @@ impl<'a> SynchronizedBootstrap<'a> {
         self
     }
 
+    /// Override the numerical controls and joint failed-iteration tolerance.
+    pub const fn numerics(mut self, numerics: OdpNumerics) -> Self {
+        self.numerics = numerics;
+        self
+    }
+
     /// Execute the synchronized multi-line ODP bootstrap.
     pub fn run(self) -> Result<SynchronizedBootstrapResult, ReservingError> {
         let views: Vec<TriangleView<'_>> = self.triangles.iter().map(|t| t.view()).collect();
@@ -364,7 +380,7 @@ impl<'a> SynchronizedBootstrap<'a> {
             default_tails = vec![1.0; views.len()];
             &default_tails
         };
-        synchronized_odp_bootstrap(&views, tails, self.options)
+        synchronized_odp_bootstrap_with_numerics(&views, tails, self.options, self.numerics)
     }
 }
 
@@ -596,18 +612,37 @@ pub fn iman_conover_with_repair(
 /// adjusted Pearson residual from the same `(origin, dev)` source location.
 /// Requires identical square dimensions and aligned eligible residual pools
 /// across all lines; mismatched geometry or missing pairs fail explicitly.
+/// The default numerical policy rejects runs with more than 1% failed joint draws.
 pub fn synchronized_odp_bootstrap(
     triangles: &[TriangleView<'_>],
     tails: &[f64],
     options: OdpBootstrapOptions,
 ) -> Result<SynchronizedBootstrapResult, ReservingError> {
+    synchronized_odp_bootstrap_with_numerics(triangles, tails, options, OdpNumerics::default())
+}
+
+/// Run the synchronized ODP bootstrap with explicit numerical controls.
+///
+/// A draw rejected for any line is omitted from every line. Set
+/// [`OdpNumerics::max_failed_fraction`] to zero for exact alignment with
+/// individually indexed scenarios from other models.
+pub fn synchronized_odp_bootstrap_with_numerics(
+    triangles: &[TriangleView<'_>],
+    tails: &[f64],
+    options: OdpBootstrapOptions,
+    numerics: OdpNumerics,
+) -> Result<SynchronizedBootstrapResult, ReservingError> {
+    numerics.validate()?;
+    if options.iterations == 0 {
+        return Err(ReservingError::InvalidIterations);
+    }
     let k = triangles.len();
     if k < 2 {
         return Err(ReservingError::InvalidParameter(
             "synchronized ODP bootstrap requires at least 2 triangles",
         ));
     }
-    if tails.len() != k || options.iterations == 0 {
+    if tails.len() != k {
         return Err(ReservingError::ShapeMismatch);
     }
 
@@ -621,20 +656,17 @@ pub fn synchronized_odp_bootstrap(
     let mut line_fits = Vec::with_capacity(k);
     let mut pools = Vec::with_capacity(k);
     let mut coord_signature: Option<Vec<(usize, usize)>> = None;
+    let exclude_saturated = numerics.exclude_zero_residuals
+        || options.residual_adjustment == ResidualAdjustment::HatMatrixLeverage;
 
     for (t, &tail) in triangles.iter().zip(tails.iter()) {
-        let fit = fit_odp(t, tail, options.monotonicity_policy)?;
-        let coords: Vec<(usize, usize)> = match options.residual_adjustment {
-            ResidualAdjustment::DegreesOfFreedom => {
-                fit.residuals.iter().map(|r| (r.origin, r.dev)).collect()
-            }
-            ResidualAdjustment::HatMatrixLeverage => fit
-                .residuals
-                .iter()
-                .filter(|r| !r.saturated)
-                .map(|r| (r.origin, r.dev))
-                .collect(),
-        };
+        let fit = fit_odp_with_numerics(t, tail, options.monotonicity_policy, numerics)?;
+        let coords: Vec<_> = fit
+            .residuals
+            .iter()
+            .filter(|r| !(exclude_saturated && r.saturated))
+            .map(|r| (r.origin, r.dev))
+            .collect();
         if let Some(ref expected) = coord_signature {
             if &coords != expected {
                 return Err(ReservingError::InvalidParameter(
@@ -644,10 +676,11 @@ pub fn synchronized_odp_bootstrap(
         } else {
             coord_signature = Some(coords);
         }
-        let (pool, _) = build_adjusted_residual_pool(
+        let (pool, _) = build_adjusted_residual_pool_with(
             &fit,
             options.residual_adjustment,
             options.center_residuals,
+            numerics.exclude_zero_residuals,
         )?;
         line_fits.push(fit);
         pools.push(pool);
@@ -711,6 +744,7 @@ pub fn synchronized_odp_bootstrap(
         }
     }
 
+    numerics.check_failures(failed_iterations, options.iterations)?;
     if aggregate_totals.is_empty() {
         return Err(ReservingError::NotFinite);
     }

@@ -30,6 +30,9 @@
 //! (`VaR_p(L_{t+1})`, `TVaR_p(L_{t+1})`) directly measure one-year adverse
 //! reserve-risk capital.
 //!
+//! Payment fields measure incremental development on the input basis. A
+//! cumulative paid triangle is required to interpret those increments as cash.
+//!
 //! ## Reusable Roll-Forward Architecture
 //!
 //! [`ChainLadderRollForward`] encapsulates the fixed-history closing-valuation
@@ -56,7 +59,7 @@ use crate::stochastic::bootstrap_odp::{
 };
 use crate::stochastic::mack;
 use crate::types::TriangleView;
-use crate::validate::{MonotonicityPolicy, validate_tail};
+use crate::validate::{MonotonicityPolicy, validate_tail, validate_triangle};
 
 // ===========================================================================
 // Reusable Closing-Valuation Roll-Forward Engine
@@ -98,6 +101,9 @@ pub struct ChainLadderRollForward {
 
 impl ChainLadderRollForward {
     /// Precompute observed column sums and opening reserves from `triangle`.
+    ///
+    /// Requires a complete square upper triangle of finite, non-negative cumulative
+    /// observations. Cumulative amounts may decrease within a row.
     pub fn from_triangle(
         triangle: &TriangleView<'_>,
         opening_tail: f64,
@@ -107,12 +113,14 @@ impl ChainLadderRollForward {
         let n = triangle.n_origins;
         if n < 2
             || n != triangle.n_devs
-            || triangle.data.len() != n * triangle.n_devs
+            || n.checked_mul(triangle.n_devs) != Some(triangle.data.len())
             || opening_origin_reserves.len() != n
         {
             return Err(ReservingError::ShapeMismatch);
         }
-        if opening_origin_reserves.iter().any(|v| !v.is_finite()) {
+        validate_triangle(triangle)?;
+        let opening_total_reserve: f64 = opening_origin_reserves.iter().sum();
+        if !opening_total_reserve.is_finite() {
             return Err(ReservingError::NotFinite);
         }
         let m = n - 1;
@@ -121,16 +129,14 @@ impl ChainLadderRollForward {
         for i in 0..m {
             let row = &triangle.data[i * n..i * n + (n - i)];
             for k in 0..(m - i) {
-                let c0 = row[k];
-                let c1 = row[k + 1];
-                if c0.is_finite() && c1.is_finite() {
-                    obs_den[k] += c0;
-                    obs_num[k] += c1;
-                }
+                obs_den[k] += row[k];
+                obs_num[k] += row[k + 1];
             }
         }
+        if obs_den.iter().chain(&obs_num).any(|v| !v.is_finite()) {
+            return Err(ReservingError::NotFinite);
+        }
         let obs_diag = latest_diagonal(triangle);
-        let opening_total_reserve = opening_origin_reserves.iter().sum();
 
         Ok(Self {
             n_origins: n,
@@ -247,7 +253,11 @@ impl ChainLadderRollForward {
             if !den.is_finite() || den <= 0.0 || !num.is_finite() || num <= 0.0 {
                 return None;
             }
-            ext_ldfs[k] = num / den;
+            let factor = num / den;
+            if !factor.is_finite() || factor <= 0.0 {
+                return None;
+            }
+            ext_ldfs[k] = factor;
         }
 
         // 2. Compound closing CDFs right-to-left with the scenario closing tail.

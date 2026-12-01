@@ -5,6 +5,22 @@ All notable changes to `reserving-kernels` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `var_least_index` returns the least-quantile rank for callers with a sorted sample.
+- `tvar_scenario_weights` exposes tie-symmetric weights for applying the same portfolio tail to any scenario-aligned component.
+- A worked one-year reserve-capital example exports two lines' paid development, closing reserves, and portfolio tail weights as JSON or CSV.
+
+### Changed
+- Synchronized ODP bootstrap applies the ODP family's default 1% joint failure limit. Use `synchronized_odp_bootstrap_with_numerics` or `SynchronizedBootstrap::numerics` to set an explicit tolerance, including zero for alignment with another model.
+
+### Fixed
+- Least-quantile VaR selects the correct rank at floating-point empirical CDF boundaries and distinguishes neighboring probabilities.
+- Roll-forward rejects oversized and sparse triangle views and non-finite opening totals with typed errors.
+- Dependence diagnostics preserve Pearson correlation across extreme monetary scales. JSON round-trips preserve undefined correlations and unobserved ODP increments as `NaN` in Rust and `null` in JSON.
+- Local Serena configuration is excluded from crate packaging.
+
 ## [0.6.1] - 2026-11-30
 
 ### Added

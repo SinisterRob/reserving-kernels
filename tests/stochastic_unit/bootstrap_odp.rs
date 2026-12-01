@@ -110,3 +110,22 @@ fn odp_fit_handles_flat_ldf_via_general_fallback() {
     let h_sum: f64 = fit.residuals.iter().map(|r| r.leverage).sum();
     assert!((h_sum - 6.0).abs() < 1e-10, "sum(h_ii)={h_sum}");
 }
+#[test]
+fn odp_cdr_preserves_cash_flow_fields_and_accepts_legacy_json() {
+    let triangle = reserving_kernels::datasets::genins();
+    let options = OdpBootstrapOptions::england_verrall(12, 42);
+    let result = bootstrap_odp_cdr(&triangle.view(), 1.0, options).unwrap();
+    let mut value = serde_json::to_value(&result).unwrap();
+    let restored: OdpCdrBootstrapResult = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(restored, result);
+
+    let fields = value.as_object_mut().unwrap();
+    fields.remove("base_next_year_payments");
+    fields.remove("simulated_total_paid");
+    fields.remove("simulated_total_eoy_reserve");
+    let legacy: OdpCdrBootstrapResult = serde_json::from_value(value).unwrap();
+    assert_eq!(legacy.base_next_year_payments, 0.0);
+    assert!(legacy.simulated_total_paid.is_empty());
+    assert!(legacy.simulated_total_eoy_reserve.is_empty());
+    assert_eq!(legacy.simulated_total_cdr, result.simulated_total_cdr);
+}

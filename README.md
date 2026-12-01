@@ -131,6 +131,8 @@ cargo bench --bench kernels
 
 Additional worked examples (`export_exhibit`, `odp_bootstrap_capital`, `multivariate_pic`, `ragged_subannual`) can be run with `cargo run --example <name>`.
 
+The [one-year reserve capital worked example](docs/examples/one-year-reserve-capital.md) shows how to fit paid triangles, carry complete cash-flow records through dependent trials, and reconcile Euler capital from JSON and CSV.
+
 ## WebAssembly & Excel XLL
 
 Build and smoke-test the browser WebAssembly binary locally (or download it from [GitHub Releases](https://github.com/SinisterRob/reserving-kernels/releases)):

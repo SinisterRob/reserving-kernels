@@ -108,6 +108,8 @@ pub struct OdpBootstrapOptions {
 
 /// Numerical safeguards and failure policy for the ODP bootstrap family
 /// ([`bootstrap_odp_with_numerics`],
+/// [`bootstrap_odp_cdr_with_numerics`],
+/// [`crate::capital::dependence::synchronized_odp_bootstrap_with_numerics`],
 /// [`crate::stochastic::reserve_runoff::odp_one_year_runoff_with_numerics`]).
 ///
 /// Kept separate from [`OdpBootstrapOptions`] so the modelling specification
@@ -302,7 +304,8 @@ pub struct OdpFit {
     pub fitted_cumulative: Vec<f64>,
     /// Full `n × n` fitted incremental grid (row-major).
     pub fitted_incremental: Vec<f64>,
-    /// Observed `n × n` incremental grid (`NaN` in unobserved lower-right).
+    /// Observed `n × n` incremental grid (`NaN` in unobserved lower-right, `null` in JSON).
+    #[serde(deserialize_with = "crate::types::deserialize_vec_f64_null_as_nan")]
     pub observed_incremental: Vec<f64>,
     /// Residual and leverage diagnostics for every active observed cell.
     pub residuals: Vec<OdpCellResidual>,
@@ -1779,17 +1782,8 @@ pub fn fit_odp_with_numerics(
     })
 }
 
-/// Build the adjusted residual pool for resampling along with its pre-centering mean.
-pub(crate) fn build_adjusted_residual_pool(
-    fit: &OdpFit,
-    adjustment: ResidualAdjustment,
-    center: bool,
-) -> Result<(Vec<f64>, f64), ReservingError> {
-    build_adjusted_residual_pool_with(fit, adjustment, center, false)
-}
-
-/// [`build_adjusted_residual_pool`] with optional exclusion of structurally
-/// zero (saturated) residuals from the degrees-of-freedom pool.
+/// Build the adjusted residual pool and pre-centering mean, optionally
+/// excluding structurally zero (saturated) residuals from the DOF pool.
 pub(crate) fn build_adjusted_residual_pool_with(
     fit: &OdpFit,
     adjustment: ResidualAdjustment,
@@ -2966,6 +2960,9 @@ pub fn bootstrap_summary(
 /// Output of the 1-year Solvency II Claims Development Result (CDR)
 /// re-reserving ODP bootstrap (England & Verrall / Merz & Wüthrich;
 /// mirrors `mages/ChainLadder`'s `CDR(BootChainLadder)`).
+///
+/// Payment fields represent incremental development on the input basis.
+/// Interpret them as cash payments when running on a cumulative paid triangle.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OdpCdrBootstrapResult {
     /// Initial deterministic reserve $R^{(0)}$ summed across origins.
@@ -3086,14 +3083,10 @@ pub fn bootstrap_odp_cdr_with_numerics(
     let mut rng = DeterministicRng::from_seed(options.seed);
     let mut sampler = FastIndexSampler::new(pool.len());
 
-    let d = fit.n_devs;
-    let base_next_year_payments: f64 = (1..fit.n_origins)
-        .filter_map(|i| {
-            let j = d.checked_sub(i)?;
-            fit.fitted_incremental.get(i * d + j).copied()
-        })
-        .filter(|v| v.is_finite())
-        .sum();
+    let base_next_year_payments: f64 = (1..n).map(|i| fit.fitted_incremental[i * n + n - i]).sum();
+    if !base_next_year_payments.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
 
     let mut simulated_total_cdr = Vec::with_capacity(options.iterations);
     let mut simulated_total_paid = Vec::with_capacity(options.iterations);
@@ -3159,7 +3152,7 @@ pub fn bootstrap_odp_cdr_with_numerics(
                 break;
             }
             let ext_f = num / den;
-            if !ext_f.is_finite() {
+            if !ext_f.is_finite() || ext_f <= 0.0 {
                 valid_ext = false;
                 break;
             }
