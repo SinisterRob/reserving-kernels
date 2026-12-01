@@ -125,7 +125,7 @@ fn odp_cdr_preserves_cash_flow_fields_and_accepts_legacy_json() {
     fields.remove("simulated_total_eoy_reserve");
     let legacy: OdpCdrBootstrapResult = serde_json::from_value(value).unwrap();
     assert_eq!(legacy.base_next_year_payments, 0.0);
-    assert!(legacy.simulated_total_paid.is_empty());
-    assert!(legacy.simulated_total_eoy_reserve.is_empty());
+    assert_eq!(legacy.simulated_total_paid, [] as [f64; 0]);
+    assert_eq!(legacy.simulated_total_eoy_reserve, [] as [f64; 0]);
     assert_eq!(legacy.simulated_total_cdr, result.simulated_total_cdr);
 }
