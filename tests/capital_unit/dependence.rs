@@ -217,9 +217,12 @@ fn synchronized_bootstrap_applies_joint_failure_limit() {
     );
     assert!(matches!(
         synchronized_odp_bootstrap(&views, &tails, options),
-        Err(ReservingError::InvalidParameter(
-            "bootstrap failed-iteration fraction exceeds max_failed_fraction"
-        ))
+        Err(ReservingError::BootstrapFailureRateExceeded {
+            failed,
+            attempted: 2000,
+            max_failed_fraction,
+            ..
+        }) if failed > 20 && (max_failed_fraction - 0.01).abs() < 1e-12
     ));
     let raa = reserving_kernels::datasets::raa();
     let strict = OdpNumerics {

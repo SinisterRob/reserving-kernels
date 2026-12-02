@@ -9,6 +9,19 @@ pub type Result<T> = std::result::Result<T, ReservingError>;
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 #[non_exhaustive]
 pub enum ReservingError {
+    /// Too many bootstrap iterations failed numerical checks.
+    BootstrapFailureRateExceeded {
+        /// Number of failed bootstrap iterations.
+        failed: usize,
+        /// Number of attempted bootstrap iterations.
+        attempted: usize,
+        /// Effective maximum allowed failure fraction.
+        max_failed_fraction: f64,
+        /// Zero-based index of the first failing trial.
+        first_failing_trial: usize,
+        /// Underlying numerical condition that caused the first failure.
+        first_failure_reason: &'static str,
+    },
     /// A required denominator was zero (column sum or observed-cell value).
     DivideByZero(&'static str),
     /// Simulation or bootstrap iteration count is zero.
@@ -68,6 +81,16 @@ pub enum ReservingError {
 impl fmt::Display for ReservingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::BootstrapFailureRateExceeded {
+                failed,
+                attempted,
+                max_failed_fraction,
+                first_failing_trial,
+                first_failure_reason,
+            } => write!(
+                f,
+                "bootstrap failed {failed}/{attempted} trials (max_failed_fraction={max_failed_fraction}); first failure at trial {first_failing_trial}: {first_failure_reason}"
+            ),
             Self::DivideByZero(ctx) => write!(f, "division by zero in {ctx}"),
             Self::InvalidIterations => write!(f, "iteration count must be at least 1"),
             Self::InvalidMaturity { index, value } => write!(
@@ -117,8 +140,18 @@ impl std::error::Error for ReservingError {}
 mod tests {
     use super::*;
 
-    fn sample_cases() -> [(ReservingError, &'static str); 13] {
+    fn sample_cases() -> [(ReservingError, &'static str); 14] {
         [
+            (
+                ReservingError::BootstrapFailureRateExceeded {
+                    failed: 12,
+                    attempted: 5000,
+                    max_failed_fraction: 0.0,
+                    first_failing_trial: 7,
+                    first_failure_reason: "pseudo-triangle LDF column denominator became non-positive or non-finite",
+                },
+                "bootstrap failed 12/5000 trials (max_failed_fraction=0); first failure at trial 7: pseudo-triangle LDF column denominator became non-positive or non-finite",
+            ),
             (
                 ReservingError::DivideByZero("development denominator"),
                 "division by zero in development denominator",

@@ -146,6 +146,25 @@ impl Default for OdpNumerics {
     }
 }
 
+/// Tracks failed bootstrap iterations and records the first failing trial and reason.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BootstrapFailureTracker {
+    pub(crate) failed: usize,
+    pub(crate) first_failing_trial: Option<usize>,
+    pub(crate) first_failure_reason: Option<&'static str>,
+}
+
+impl BootstrapFailureTracker {
+    #[inline]
+    pub(crate) fn record(&mut self, trial: usize, reason: &'static str) {
+        if self.first_failing_trial.is_none() {
+            self.first_failing_trial = Some(trial);
+            self.first_failure_reason = Some(reason);
+        }
+        self.failed += 1;
+    }
+}
+
 impl OdpNumerics {
     pub(crate) fn validate(self) -> Result<(), ReservingError> {
         if !self.max_failed_fraction.is_finite() {
@@ -169,13 +188,19 @@ impl OdpNumerics {
     /// Error when `failed / attempted` exceeds [`Self::max_failed_fraction`].
     pub(crate) fn check_failures(
         self,
-        failed: usize,
+        tracker: BootstrapFailureTracker,
         attempted: usize,
     ) -> Result<(), ReservingError> {
-        if attempted > 0 && failed as f64 > self.max_failed_fraction * attempted as f64 {
-            return Err(ReservingError::InvalidParameter(
-                "bootstrap failed-iteration fraction exceeds max_failed_fraction",
-            ));
+        if attempted > 0 && tracker.failed as f64 > self.max_failed_fraction * attempted as f64 {
+            return Err(ReservingError::BootstrapFailureRateExceeded {
+                failed: tracker.failed,
+                attempted,
+                max_failed_fraction: self.max_failed_fraction,
+                first_failing_trial: tracker.first_failing_trial.unwrap_or(0),
+                first_failure_reason: tracker
+                    .first_failure_reason
+                    .unwrap_or("unspecified numerical failure"),
+            });
         }
         Ok(())
     }
@@ -1891,6 +1916,7 @@ impl OdpBootstrapScratch {
 #[derive(Clone, Copy)]
 pub(crate) struct RefitOutcome {
     pub(crate) valid: bool,
+    pub(crate) failure_reason: Option<&'static str>,
     all_ldfs_ge_one: bool,
 }
 
@@ -1906,6 +1932,9 @@ fn finalize_pseudo_ldfs(scratch: &mut OdpBootstrapScratch) -> RefitOutcome {
         if !(den > 0.0) || !den.is_finite() {
             return RefitOutcome {
                 valid: false,
+                failure_reason: Some(
+                    "pseudo-triangle LDF column denominator became non-positive or non-finite",
+                ),
                 all_ldfs_ge_one: false,
             };
         }
@@ -1914,6 +1943,7 @@ fn finalize_pseudo_ldfs(scratch: &mut OdpBootstrapScratch) -> RefitOutcome {
         if !f.is_finite() || f <= 0.0 {
             return RefitOutcome {
                 valid: false,
+                failure_reason: Some("pseudo-triangle LDF became non-positive or non-finite"),
                 all_ldfs_ge_one: false,
             };
         }
@@ -1925,6 +1955,7 @@ fn finalize_pseudo_ldfs(scratch: &mut OdpBootstrapScratch) -> RefitOutcome {
     }
     RefitOutcome {
         valid: true,
+        failure_reason: None,
         all_ldfs_ge_one: all_ge_one,
     }
 }
@@ -2386,7 +2417,7 @@ fn run_odp_bootstrap_x4(
     scratch: &mut OdpBootstrapScratch,
     simulated_totals: &mut Vec<f64>,
     simulated_by_origin: &mut [Vec<f64>],
-    failed_iterations: &mut usize,
+    failures: &mut BootstrapFailureTracker,
 ) {
     let n = scratch.n;
     let m = n - 1;
@@ -2453,7 +2484,7 @@ fn run_odp_bootstrap_x4(
     let mut words = [0u64; 4];
     let mut word_pos = 4usize;
 
-    for _ in 0..batches {
+    for batch in 0..batches {
         // 1. Fused 4-wide resample + row/col accumulation (zero cell_deltas buffer).
         // Origin 0 overwrites delta_col_den[0..m] directly (no fill(0.0)).
         let sqrt_mu = &scratch.packed_sqrt_mu;
@@ -2541,6 +2572,7 @@ fn run_odp_bootstrap_x4(
 
         // 2. Finalize 4 sets of volume-weighted LDFs right-to-left.
         let mut lane_valid = [true; 4];
+        let mut lane_failure_reason: [Option<&'static str>; 4] = [None; 4];
         let mut lane_all_ge_one = [true; 4];
         let mut next_den = [0.0f64; 4];
         for k in (0..m).rev() {
@@ -2561,8 +2593,15 @@ fn run_odp_bootstrap_x4(
                 num[3] / den[3],
             ];
             for j in 0..4 {
-                if !(den[j] > 0.0) || !den[j].is_finite() || !f[j].is_finite() || f[j] <= 0.0 {
+                if !(den[j] > 0.0) || !den[j].is_finite() {
                     lane_valid[j] = false;
+                    lane_failure_reason[j].get_or_insert(
+                        "pseudo-triangle LDF column denominator became non-positive or non-finite",
+                    );
+                } else if !f[j].is_finite() || f[j] <= 0.0 {
+                    lane_valid[j] = false;
+                    lane_failure_reason[j]
+                        .get_or_insert("pseudo-triangle LDF became non-positive or non-finite");
                 } else if f[j] < 1.0 {
                     lane_all_ge_one[j] = false;
                 }
@@ -2741,8 +2780,13 @@ fn run_odp_bootstrap_x4(
 
         // Scalar fallback for any batch containing invalid lanes, LDF < 1, or non-finite values.
         for j in 0..4 {
+            let trial_idx = batch * 4 + j;
             if !lane_valid[j] {
-                *failed_iterations += 1;
+                failures.record(
+                    trial_idx,
+                    lane_failure_reason[j]
+                        .unwrap_or("pseudo-triangle LDF became non-positive or non-finite"),
+                );
                 continue;
             }
             for origin in 0..n {
@@ -2776,7 +2820,7 @@ fn run_odp_bootstrap_x4(
                     }
                 }
             } else {
-                *failed_iterations += 1;
+                failures.record(trial_idx, "projected reserve became non-finite");
             }
         }
     }
@@ -2848,9 +2892,9 @@ pub fn bootstrap_odp_with_numerics(
         .map(|_| Vec::with_capacity(options.iterations))
         .collect();
     let mut scratch = OdpBootstrapScratch::for_fit(&fit);
-    let mut failed_iterations = 0usize;
+    let mut failures = BootstrapFailureTracker::default();
 
-    let remaining = if options.iterations >= 4
+    let (batch_offset, remaining) = if options.iterations >= 4
         && scratch.all_observed_positive
         && pool.len() <= 1024
         && options.process_distribution == ProcessDistribution::Gamma
@@ -2867,17 +2911,23 @@ pub fn bootstrap_odp_with_numerics(
             &mut scratch,
             &mut simulated_totals,
             &mut simulated_by_origin,
-            &mut failed_iterations,
+            &mut failures,
         );
-        options.iterations % 4
+        (batches * 4, options.iterations % 4)
     } else {
-        options.iterations
+        (0, options.iterations)
     };
 
-    for _ in 0..remaining {
+    for offset in 0..remaining {
+        let trial_idx = batch_offset + offset;
         let outcome = refit_pseudo_ldfs_from_pool(&pool, &mut sampler, &mut rng, &mut scratch);
         if !outcome.valid {
-            failed_iterations += 1;
+            failures.record(
+                trial_idx,
+                outcome
+                    .failure_reason
+                    .unwrap_or("pseudo-triangle LDF became non-positive or non-finite"),
+            );
             continue;
         }
         if let Some(total) = project_origin_reserves(
@@ -2896,11 +2946,12 @@ pub fn bootstrap_odp_with_numerics(
                 origin_vec.push(r);
             }
         } else {
-            failed_iterations += 1;
+            failures.record(trial_idx, "projected reserve became non-finite");
         }
     }
 
-    numerics.check_failures(failed_iterations, options.iterations)?;
+    numerics.check_failures(failures, options.iterations)?;
+    let failed_iterations = failures.failed;
     if simulated_totals.is_empty() {
         return Err(ReservingError::NotFinite);
     }
@@ -3100,7 +3151,7 @@ pub fn bootstrap_odp_cdr_with_numerics(
     let mut ext_cdfs = vec![tail; n];
     let mut next_pay = vec![0.0; n];
     let mut next_cum_diag = vec![0.0; n];
-    let mut failed_iterations = 0usize;
+    let mut failures = BootstrapFailureTracker::default();
 
     // Precompute observed column sums once: each 1-year CDR draw only appends a
     // single simulated diagonal cell (i = n - 1 - k, j = k + 1) to link k.
@@ -3120,16 +3171,21 @@ pub fn bootstrap_odp_cdr_with_numerics(
     let obs_diag: Vec<f64> = (0..n).map(|i| triangle.get(i, n - 1 - i)).collect();
     let r1_origin0 = obs_diag[0] * (tail - 1.0);
 
-    for _ in 0..options.iterations {
+    for trial_idx in 0..options.iterations {
         // 1. Fused single-pass resampling + delta accumulation + LDF refit.
         let outcome = refit_pseudo_ldfs_from_pool(&pool, &mut sampler, &mut rng, &mut scratch);
         if !outcome.valid {
-            failed_iterations += 1;
+            failures.record(
+                trial_idx,
+                outcome
+                    .failure_reason
+                    .unwrap_or("pseudo-triangle LDF became non-positive or non-finite"),
+            );
             continue;
         }
 
         // 2. Simulate next calendar diagonal (i + j == n) and update extended LDFs in O(n).
-        let mut valid_ext = true;
+        let mut ext_failure: Option<&'static str> = None;
         for i in 1..n {
             let k = n - 1 - i; // link k -> k + 1 (j_next = k + 1 = n - i)
             let c_prev = obs_diag[i];
@@ -3148,18 +3204,20 @@ pub fn bootstrap_odp_cdr_with_numerics(
             let den = obs_den[k] + c_prev;
             let num = obs_num[k] + c_next;
             if !den.is_finite() || den <= 0.0 || !num.is_finite() || num <= 0.0 {
-                valid_ext = false;
+                ext_failure = Some(
+                    "extended one-year LDF numerator or denominator became non-positive or non-finite",
+                );
                 break;
             }
             let ext_f = num / den;
             if !ext_f.is_finite() || ext_f <= 0.0 {
-                valid_ext = false;
+                ext_failure = Some("extended one-year LDF became non-positive or non-finite");
                 break;
             }
             ext_ldfs[k] = ext_f;
         }
-        if !valid_ext {
-            failed_iterations += 1;
+        if let Some(reason) = ext_failure {
+            failures.record(trial_idx, reason);
             continue;
         }
 
@@ -3172,7 +3230,7 @@ pub fn bootstrap_odp_cdr_with_numerics(
         // 4. Compute updated reserve R^{(1)} and 1-year CDR = R^{(0)} - (Y_next + R^{(1)}) in O(n).
         let cdr0 = fit.origin_reserves[0] - r1_origin0;
         if !cdr0.is_finite() {
-            failed_iterations += 1;
+            failures.record(trial_idx, "simulated one-year CDR became non-finite");
             continue;
         }
         scratch.origin_reserves[0] = cdr0;
@@ -3199,7 +3257,10 @@ pub fn bootstrap_odp_cdr_with_numerics(
             || !total_paid.is_finite()
             || !total_eoy_reserve.is_finite()
         {
-            failed_iterations += 1;
+            failures.record(
+                trial_idx,
+                "simulated one-year CDR, payments, or closing reserve became non-finite",
+            );
             continue;
         }
         simulated_total_cdr.push(total_cdr);
@@ -3213,7 +3274,8 @@ pub fn bootstrap_odp_cdr_with_numerics(
         }
     }
 
-    numerics.check_failures(failed_iterations, options.iterations)?;
+    numerics.check_failures(failures, options.iterations)?;
+    let failed_iterations = failures.failed;
     if simulated_total_cdr.is_empty() {
         return Err(ReservingError::NotFinite);
     }

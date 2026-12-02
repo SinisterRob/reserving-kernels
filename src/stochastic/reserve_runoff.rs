@@ -53,9 +53,9 @@ use crate::capital::reserve_distribution::{
 use crate::error::ReservingError;
 use crate::preprocessing::triangle::latest_diagonal;
 use crate::stochastic::bootstrap_odp::{
-    DeterministicRng, FastIndexSampler, OdpBootstrapOptions, OdpBootstrapScratch, OdpNumerics,
-    build_adjusted_residual_pool_with, fit_odp_with_numerics, refit_pseudo_ldfs_from_pool,
-    sample_process_increment_fast,
+    BootstrapFailureTracker, DeterministicRng, FastIndexSampler, OdpBootstrapOptions,
+    OdpBootstrapScratch, OdpNumerics, build_adjusted_residual_pool_with, fit_odp_with_numerics,
+    refit_pseudo_ldfs_from_pool, sample_process_increment_fast,
 };
 use crate::stochastic::mack;
 use crate::types::TriangleView;
@@ -734,11 +734,11 @@ pub fn mack_one_year_runoff_with_options(
     let mut step_payments = vec![0.0; n];
     let mut step_closing = vec![0.0; n];
     let mut step_adverse = vec![0.0; n];
-    let mut failed_iterations = 0usize;
+    let mut failures = BootstrapFailureTracker::default();
 
     let r_life_origin0 = roll_forward.obs_diag[0] * (tail - 1.0);
 
-    for _ in 0..options.scenarios {
+    for trial_idx in 0..options.scenarios {
         // 1. Parameter uncertainty: draw bootstrap pseudo-LDFs f_k^* under Mack's
         //    conditional residual bootstrap (England, Verrall & Wüthrich 2019, §3.2).
         let mut valid_params = true;
@@ -765,7 +765,10 @@ pub fn mack_one_year_runoff_with_options(
             pseudo_ldfs[k] = f_star;
         }
         if !valid_params {
-            failed_iterations += 1;
+            failures.record(
+                trial_idx,
+                "Mack bootstrap pseudo-LDF became non-positive or non-finite",
+            );
             continue;
         }
 
@@ -788,7 +791,10 @@ pub fn mack_one_year_runoff_with_options(
             next_cum_diag[i] = c_next;
         }
         if !valid_diag {
-            failed_iterations += 1;
+            failures.record(
+                trial_idx,
+                "simulated next-year diagonal value became non-finite",
+            );
             continue;
         }
 
@@ -802,7 +808,10 @@ pub fn mack_one_year_runoff_with_options(
             &mut step_closing,
             &mut step_adverse,
         ) else {
-            failed_iterations += 1;
+            failures.record(
+                trial_idx,
+                "extended one-year re-reserving LDF or closing reserve became non-positive or non-finite",
+            );
             continue;
         };
 
@@ -834,7 +843,7 @@ pub fn mack_one_year_runoff_with_options(
             tot_life_reserve += r_life_i;
         }
         if !valid_life || !tot_life_reserve.is_finite() {
-            failed_iterations += 1;
+            failures.record(trial_idx, "simulated lifetime reserve became non-finite");
             continue;
         }
 
@@ -858,7 +867,7 @@ pub fn mack_one_year_runoff_with_options(
         total_adverse_development,
         origin_adverse_development,
         lifetime_total_reserves,
-        failed_iterations,
+        failures,
         OdpNumerics {
             max_failed_fraction: options.max_failed_fraction,
             ..OdpNumerics::default()
@@ -949,15 +958,20 @@ pub fn odp_one_year_runoff_with_numerics(
     let mut step_payments = vec![0.0; n];
     let mut step_closing = vec![0.0; n];
     let mut step_adverse = vec![0.0; n];
-    let mut failed_iterations = 0usize;
+    let mut failures = BootstrapFailureTracker::default();
 
     let r_life_origin0_mu = roll_forward.obs_diag[0] * (tail - 1.0);
 
-    for _ in 0..options.iterations {
+    for trial_idx in 0..options.iterations {
         // 1. Resample ODP residuals and refit pseudo-LDFs.
         let outcome = refit_pseudo_ldfs_from_pool(&pool, &mut sampler, &mut rng, &mut scratch);
         if !outcome.valid {
-            failed_iterations += 1;
+            failures.record(
+                trial_idx,
+                outcome
+                    .failure_reason
+                    .unwrap_or("pseudo-triangle LDF became non-positive or non-finite"),
+            );
             continue;
         }
 
@@ -988,7 +1002,10 @@ pub fn odp_one_year_runoff_with_numerics(
             next_cum_diag[i] = c_next;
         }
         if !valid_diag {
-            failed_iterations += 1;
+            failures.record(
+                trial_idx,
+                "simulated next-year diagonal value became non-finite",
+            );
             continue;
         }
 
@@ -1002,7 +1019,10 @@ pub fn odp_one_year_runoff_with_numerics(
             &mut step_closing,
             &mut step_adverse,
         ) else {
-            failed_iterations += 1;
+            failures.record(
+                trial_idx,
+                "extended one-year re-reserving LDF or closing reserve became non-positive or non-finite",
+            );
             continue;
         };
 
@@ -1035,7 +1055,7 @@ pub fn odp_one_year_runoff_with_numerics(
             tot_life_reserve += r_life_i;
         }
         if !valid_life || !tot_life_reserve.is_finite() {
-            failed_iterations += 1;
+            failures.record(trial_idx, "simulated lifetime reserve became non-finite");
             continue;
         }
 
@@ -1059,7 +1079,7 @@ pub fn odp_one_year_runoff_with_numerics(
         total_adverse_development,
         origin_adverse_development,
         lifetime_total_reserves,
-        failed_iterations,
+        failures,
         numerics,
     )
 }
@@ -1074,13 +1094,11 @@ fn finalize_runoff_result(
     total_adverse_development: Vec<f64>,
     origin_adverse_development: Vec<Vec<f64>>,
     lifetime_total_reserves: Vec<f64>,
-    failed_iterations: usize,
+    failures: BootstrapFailureTracker,
     numerics: OdpNumerics,
 ) -> Result<OneYearRunoffResult, ReservingError> {
-    numerics.check_failures(
-        failed_iterations,
-        failed_iterations + total_adverse_development.len(),
-    )?;
+    numerics.check_failures(failures, failures.failed + total_adverse_development.len())?;
+    let failed_iterations = failures.failed;
     if total_adverse_development.is_empty() {
         return Err(ReservingError::NotFinite);
     }

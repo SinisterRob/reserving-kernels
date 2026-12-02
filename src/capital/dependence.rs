@@ -28,9 +28,9 @@ use crate::capital::reserve_distribution::{
 use crate::error::ReservingError;
 use crate::linalg::solve_upper_transpose_into;
 use crate::stochastic::bootstrap_odp::{
-    DeterministicRng, OdpBootstrapOptions, OdpBootstrapScratch, OdpFit, OdpNumerics,
-    ProcessDistribution, ResidualAdjustment, build_adjusted_residual_pool_with, cholesky_lower,
-    fit_odp_with_numerics, run_odp_iteration_with_scratch,
+    BootstrapFailureTracker, DeterministicRng, OdpBootstrapOptions, OdpBootstrapScratch, OdpFit,
+    OdpNumerics, ProcessDistribution, ResidualAdjustment, build_adjusted_residual_pool_with,
+    cholesky_lower, fit_odp_with_numerics, run_odp_iteration_with_scratch,
 };
 use crate::types::{Triangle, TriangleView};
 use crate::validate::MonotonicityPolicy;
@@ -699,13 +699,13 @@ pub fn synchronized_odp_bootstrap_with_numerics(
     let mut scratches: Vec<OdpBootstrapScratch> =
         line_fits.iter().map(OdpBootstrapScratch::for_fit).collect();
     let mut draw_totals = vec![0.0; k];
-    let mut failed_iterations = 0usize;
+    let mut failures = BootstrapFailureTracker::default();
 
-    for _ in 0..options.iterations {
+    for trial_idx in 0..options.iterations {
         for slot in &mut shared_indices {
             *slot = rng.next_index(pool_len);
         }
-        let mut all_ok = true;
+        let mut failure_reason: Option<&'static str> = None;
         for line in 0..k {
             for (dst, &pool_idx) in line_residuals.iter_mut().zip(shared_indices.iter()) {
                 *dst = pools[line][pool_idx];
@@ -721,15 +721,17 @@ pub fn synchronized_odp_bootstrap_with_numerics(
                 if tot.is_finite() {
                     draw_totals[line] = tot;
                 } else {
-                    all_ok = false;
+                    failure_reason = Some("line simulated reserve total became non-finite");
                     break;
                 }
             } else {
-                all_ok = false;
+                failure_reason = Some("pseudo-triangle LDF or projected reserve became invalid");
                 break;
             }
         }
-        if all_ok {
+        if let Some(reason) = failure_reason {
+            failures.record(trial_idx, reason);
+        } else {
             let agg: f64 = draw_totals.iter().sum();
             if agg.is_finite() {
                 aggregate_totals.push(agg);
@@ -737,14 +739,13 @@ pub fn synchronized_odp_bootstrap_with_numerics(
                     line_totals[line].push(tot);
                 }
             } else {
-                failed_iterations += 1;
+                failures.record(trial_idx, "aggregate simulated reserve became non-finite");
             }
-        } else {
-            failed_iterations += 1;
         }
     }
 
-    numerics.check_failures(failed_iterations, options.iterations)?;
+    numerics.check_failures(failures, options.iterations)?;
+    let failed_iterations = failures.failed;
     if aggregate_totals.is_empty() {
         return Err(ReservingError::NotFinite);
     }
