@@ -15,6 +15,7 @@ exclude = [
     "bindings/",
     ".claude/",
     ".review/",
+    ".serena/",
     ".github/",
     ".githooks/",
     ".gitignore",

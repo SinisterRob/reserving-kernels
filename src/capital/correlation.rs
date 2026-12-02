@@ -98,11 +98,57 @@ pub fn pearson_correlation(x: &[f64], y: &[f64]) -> f64 {
         sxy += dx * dy;
     }
     let denom = (sxx * syy).sqrt();
-    if denom > 0.0 {
+    if sxx.is_normal()
+        && syy.is_normal()
+        && denom.is_normal()
+        && sxy.is_finite()
+        && x.iter().any(|&value| value != x[0])
+        && y.iter().any(|&value| value != y[0])
+    {
         (sxy / denom).clamp(-1.0, 1.0)
     } else {
-        f64::NAN
+        scaled_pearson(x, y)
     }
+}
+
+/// Compute Pearson after rescaling each column to avoid overflow or underflow.
+fn scaled_pearson(x: &[f64], y: &[f64]) -> f64 {
+    let max_abs = |values: &[f64]| {
+        values.iter().try_fold(0.0_f64, |scale, &value| {
+            value.is_finite().then(|| scale.max(value.abs()))
+        })
+    };
+    let (Some(scale_x), Some(scale_y)) = (max_abs(x), max_abs(y)) else {
+        return f64::NAN;
+    };
+    if scale_x == 0.0 || scale_y == 0.0 {
+        return f64::NAN;
+    }
+
+    // Centering near the first observation keeps small differences between
+    // large, nearly equal values when shifting by that observation is finite.
+    let shifted = |value: f64, anchor: f64, scale: f64| {
+        let delta = value - anchor;
+        if delta.is_finite() {
+            delta / scale
+        } else {
+            value / scale - anchor / scale
+        }
+    };
+    let scaled_x = |value| shifted(value, x[0], scale_x);
+    let scaled_y = |value| shifted(value, y[0], scale_y);
+    let n = x.len() as f64;
+    let mx = x.iter().copied().map(scaled_x).sum::<f64>() / n;
+    let my = y.iter().copied().map(scaled_y).sum::<f64>() / n;
+    let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
+    for (&a, &b) in x.iter().zip(y) {
+        let dx = scaled_x(a) - mx;
+        let dy = scaled_y(b) - my;
+        sxx += dx * dx;
+        syy += dy * dy;
+        sxy += dx * dy;
+    }
+    (sxy / (sxx.sqrt() * syy.sqrt())).clamp(-1.0, 1.0)
 }
 
 /// Tie-adjusted Spearman rank correlation between two equal-length slices.
@@ -144,7 +190,11 @@ pub(crate) fn correlation_matrix(columns: &[Vec<f64>], spearman: bool) -> Vec<f6
         let m = col.iter().sum::<f64>() / nf;
         means[i] = m;
         let ss: f64 = col.iter().map(|&v| (v - m) * (v - m)).sum();
-        inv_norms[i] = if ss > 0.0 { 1.0 / ss.sqrt() } else { f64::NAN };
+        inv_norms[i] = if ss.is_normal() && col.iter().any(|&value| value != col[0]) {
+            1.0 / ss.sqrt()
+        } else {
+            f64::NAN
+        };
     }
 
     for i in 0..k {
@@ -161,9 +211,13 @@ pub(crate) fn correlation_matrix(columns: &[Vec<f64>], spearman: bool) -> Vec<f6
                 for (&a, &b) in ci.iter().zip(cj.iter()) {
                     sxy += (a - mi) * (b - mj);
                 }
-                (sxy * ni * nj).clamp(-1.0, 1.0)
+                if sxy.is_finite() {
+                    (sxy * ni * nj).clamp(-1.0, 1.0)
+                } else {
+                    scaled_pearson(ci, cj)
+                }
             } else {
-                f64::NAN
+                scaled_pearson(ci, cj)
             };
             out[i * k + j] = r;
             out[j * k + i] = r;

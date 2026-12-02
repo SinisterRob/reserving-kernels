@@ -114,6 +114,40 @@ fn iman_conover_rejects_non_positive_definite_matrix() {
 }
 
 #[test]
+fn iman_conover_reports_pearson_correlations_at_extreme_monetary_scales() {
+    let base = [-2.0, -1.0, 0.0, 1.0, 2.0];
+    let large = base.map(|v| v * 8e307);
+    let small = base.map(|v| v * 1e-200);
+    let result = ImanConover::new(&[&large, &small])
+        .equicorrelated(0.5)
+        .run()
+        .unwrap();
+    let reference = ImanConover::new(&[&base, &base])
+        .equicorrelated(0.5)
+        .run()
+        .unwrap();
+    assert_eq!(result.permutations, reference.permutations);
+    assert!((result.achieved_pearson_at(0, 1) - reference.achieved_pearson_at(0, 1)).abs() < 1e-14);
+    assert!((pearson_correlation(&large, &small) - 1.0).abs() < 1e-14);
+}
+
+#[test]
+fn iman_conover_json_preserves_undefined_correlation_for_a_constant_line() {
+    let result = ImanConover::new(&[&[1.0, 2.0, 3.0, 4.0], &[7.0; 4]])
+        .equicorrelated(0.25)
+        .run()
+        .unwrap();
+    let json = serde_json::to_value(&result).unwrap();
+    assert!(json["achieved_pearson"][1].is_null());
+    assert!(json["achieved_spearman"][1].is_null());
+    let restored: ImanConoverResult = serde_json::from_value(json).unwrap();
+    assert!(restored.achieved_pearson_at(0, 1).is_nan());
+    assert!(restored.achieved_spearman_at(0, 1).is_nan());
+    assert_eq!(restored.permutations, result.permutations);
+    assert_eq!(restored.reordered_columns, result.reordered_columns);
+}
+
+#[test]
 fn synchronized_bootstrap_preserves_positive_dependence_on_comonotonic_lines() {
     const NAN: f64 = f64::NAN;
     #[rustfmt::skip]
@@ -137,6 +171,11 @@ fn synchronized_bootstrap_preserves_positive_dependence_on_comonotonic_lines() {
     let opts = OdpBootstrapOptions::shapland(400, 42069);
     let sync = synchronized_odp_bootstrap(&[t1.view(), t2.view()], &[1.0, 1.0], opts)
         .expect("synchronized bootstrap");
+    let json = serde_json::to_value(&sync).unwrap();
+    assert!(json["line_fits"][0]["observed_incremental"][9].is_null());
+    let restored: SynchronizedBootstrapResult = serde_json::from_value(json).unwrap();
+    assert!(restored.line_fits[0].observed_incremental[9].is_nan());
+    assert_eq!(restored.aggregate_totals, sync.aggregate_totals);
 
     assert!(
         sync.achieved_spearman[1] > 0.30,
@@ -144,4 +183,55 @@ fn synchronized_bootstrap_preserves_positive_dependence_on_comonotonic_lines() {
         sync.achieved_spearman[1]
     );
     assert!(sync.std_dev_diversification_benefit >= 0.0);
+}
+
+#[test]
+fn synchronized_bootstrap_applies_joint_failure_limit() {
+    let volatile = Triangle::try_from_upper_rows(&[
+        &[10.0, 40.0, 50.0, 51.0, 100.0],
+        &[18.0, 20.0, 90.0, 103.0],
+        &[3.0, 180.0, 181.0],
+        &[110.0, 112.0],
+        &[8.0],
+    ])
+    .unwrap();
+    let options = OdpBootstrapOptions::england_verrall(2000, 42);
+    let views = [volatile.view(), volatile.view()];
+    let tails = [1.0, 1.0];
+    let permissive = OdpNumerics {
+        max_failed_fraction: 1.0,
+        ..OdpNumerics::default()
+    };
+    let partial =
+        synchronized_odp_bootstrap_with_numerics(&views, &tails, options, permissive).unwrap();
+    assert!(partial.failed_iterations > 20);
+    assert_eq!(
+        partial.aggregate_totals.len() + partial.failed_iterations,
+        options.iterations
+    );
+    assert!(
+        partial
+            .line_totals
+            .iter()
+            .all(|line| line.len() == partial.aggregate_totals.len())
+    );
+    assert!(matches!(
+        synchronized_odp_bootstrap(&views, &tails, options),
+        Err(ReservingError::InvalidParameter(
+            "bootstrap failed-iteration fraction exceeds max_failed_fraction"
+        ))
+    ));
+    let raa = reserving_kernels::datasets::raa();
+    let strict = OdpNumerics {
+        max_failed_fraction: 0.0,
+        exclude_zero_residuals: true,
+        ..OdpNumerics::default()
+    };
+    let aligned = SynchronizedBootstrap::new(&[&raa, &raa])
+        .iterations(100)
+        .numerics(strict)
+        .run()
+        .unwrap();
+    assert_eq!(aligned.failed_iterations, 0);
+    assert_eq!(aligned.aggregate_totals.len(), 100);
 }

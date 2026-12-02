@@ -129,7 +129,7 @@ pub struct ReserveDistributionSummary {
     pub p99: f64,
 }
 
-fn validate_prob(p: f64) -> Result<(), ReservingError> {
+pub(crate) fn validate_prob(p: f64) -> Result<(), ReservingError> {
     if !p.is_finite() {
         return Err(ReservingError::NotFinite);
     }
@@ -157,15 +157,12 @@ fn quantile_rank_index(len: usize, p: f64) -> usize {
     if p >= 1.0 {
         return len - 1;
     }
-    // Snap near-integer p * N within 1e-12 to avoid IEEE-754 representation jumps
-    // (e.g. 0.07 * 100.0 == 7.000000000000001).
-    let pn = p * len as f64;
-    let rounded = pn.round();
-    let rank = if (pn - rounded).abs() <= 1e-12 {
-        rounded as usize
-    } else {
-        pn.ceil() as usize
-    };
+    let size = len as f64;
+    let nearest = (p * size).round();
+    // Compare to the empirical CDF boundary in probability space. The product
+    // can land just above an integer even when p equals the rounded CDF value,
+    // or round to the same integer for the adjacent probability floats.
+    let rank = (nearest as usize).saturating_add(usize::from(p > nearest / size));
     rank.saturating_sub(1).min(len - 1)
 }
 
@@ -215,10 +212,23 @@ pub fn quantile(values: &[f64], p: f64) -> Result<f64, ReservingError> {
 }
 
 /// Discrete least-quantile Value at Risk `VaR_p(X) = F^-(p) = inf { x : F(x) >= p }`
-/// (CAS Monograph No. 15, Algorithm 3.4.2): returns `ordered[ceil(p * N) - 1]`
-/// with IEEE-754 near-integer boundary snapping in `O(n)`.
+/// (CAS Monograph No. 15, Algorithm 3.4.2). Selects the result in `O(n)`,
+/// comparing `p` to empirical CDF boundaries as in [`var_least_index`].
 pub fn var_least(values: &[f64], p: f64) -> Result<f64, ReservingError> {
     quantile(values, p)
+}
+
+/// Zero-based index of [`var_least`] in a sample sorted in ascending order.
+///
+/// Each empirical CDF boundary is the fraction `rank / sample_count` rounded
+/// to `f64`. At a boundary, this returns that rank's index; immediately above
+/// it, the next index. Probabilities `0` and `1` select the endpoints.
+pub fn var_least_index(sample_count: usize, p: f64) -> Result<usize, ReservingError> {
+    validate_prob(p)?;
+    if sample_count == 0 {
+        return Err(ReservingError::ShapeMismatch);
+    }
+    Ok(quantile_rank_index(sample_count, p))
 }
 
 /// Tail Conditional Expectation (average of observations `>= quantile(values, p)`).

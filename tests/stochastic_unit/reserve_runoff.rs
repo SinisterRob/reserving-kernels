@@ -29,6 +29,66 @@ fn noiseless_integer_triangle() -> Triangle {
 }
 
 #[test]
+fn roll_forward_rejects_invalid_history_and_overflowing_opening_totals() {
+    let oversized = TriangleView {
+        n_origins: usize::MAX,
+        n_devs: usize::MAX,
+        data: &[],
+    };
+    assert_eq!(
+        ChainLadderRollForward::from_triangle(&oversized, 1.0, vec![]),
+        Err(ReservingError::ShapeMismatch)
+    );
+
+    let sparse = Triangle::from_rows(&[&[100.0, 200.0, 300.0][..], &[120.0], &[140.0]]).unwrap();
+    assert_eq!(
+        ChainLadderRollForward::from_triangle(&sparse.view(), 1.0, vec![0.0; 3]),
+        Err(ReservingError::NotFinite)
+    );
+
+    let triangle = noiseless_integer_triangle();
+    assert_eq!(
+        ChainLadderRollForward::from_triangle(&triangle.view(), 1.0, vec![f64::MAX; 4]),
+        Err(ReservingError::NotFinite)
+    );
+}
+
+#[test]
+fn roll_forward_refits_each_link_on_the_observed_history_and_appended_diagonal() {
+    let triangle = small_integer_triangle();
+    let opening = vec![0.0, 25.0, 80.0, 170.0];
+    let roll =
+        ChainLadderRollForward::from_triangle(&triangle.view(), 1.0, opening.clone()).unwrap();
+    let closing_tail = 1.05;
+    let result = roll
+        .evaluate(&[198.0, 270.0, 190.0, 190.0], closing_tail)
+        .unwrap();
+
+    let final_link = (198.0 + 270.0) / (180.0 + 224.0);
+    let penultimate_link = (180.0 + 224.0 + 190.0) / (150.0 + 192.0 + 154.0);
+    let expected_reserves = [
+        198.0 * (closing_tail - 1.0),
+        270.0 * (closing_tail - 1.0),
+        190.0 * (final_link * closing_tail - 1.0),
+        190.0 * (penultimate_link * final_link * closing_tail - 1.0),
+    ];
+    assert_eq!(result.origin_payments, [0.0, 46.0, 36.0, 60.0]);
+    assert_eq!(result.total_payments, 142.0);
+    for (origin, expected) in expected_reserves.into_iter().enumerate() {
+        assert!((result.origin_closing_reserves[origin] - expected).abs() < 1e-12);
+        assert!(
+            (result.origin_adverse_development[origin]
+                - (result.origin_payments[origin] + expected - opening[origin]))
+                .abs()
+                < 1e-12
+        );
+    }
+    let expected_total: f64 = expected_reserves.iter().sum();
+    assert!((result.total_closing_reserve - expected_total).abs() < 1e-12);
+    assert!((result.total_adverse_development - (142.0 + expected_total - 275.0)).abs() < 1e-12);
+}
+
+#[test]
 fn small_integer_fixture_satisfies_exact_accounting_identity_on_every_path() {
     let tri = small_integer_triangle();
     let res = mack_one_year_runoff(&tri.view(), 500, 12_345).expect("mack runoff");

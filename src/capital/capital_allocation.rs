@@ -34,7 +34,7 @@
 //!   `Q_i = L_i * (Q / L) + (E[X_i | S > A] - (L_i / L) * E[S | S > A])`,
 //!   conserving `sum_i Q_i == Q` and `sum_i (L_i + Q_i) == A` identically.
 
-use crate::capital::reserve_distribution::{mean, rvar, tvar_coherent};
+use crate::capital::reserve_distribution::{mean, rvar, tvar_coherent, validate_prob};
 use crate::error::ReservingError;
 use crate::validate::validate_finite_slice;
 
@@ -103,12 +103,7 @@ pub fn euler_tvar_allocation(
     lines: &[&[f64]],
     alpha: f64,
 ) -> Result<EulerAllocationResult, ReservingError> {
-    if !alpha.is_finite() {
-        return Err(ReservingError::NotFinite);
-    }
-    if !(0.0..=1.0).contains(&alpha) {
-        return Err(ReservingError::InvalidProbability { value: alpha });
-    }
+    validate_prob(alpha)?;
     let (d, n, total) = validate_and_sum_lines(lines)?;
     let (sparse_weights, portfolio_risk_measure) =
         coherent_interval_sparse_weights(&total, alpha, 1.0);
@@ -127,6 +122,31 @@ pub fn euler_tvar_allocation(
         portfolio_risk_measure,
         standalone_risk_measures,
     )
+}
+
+/// Return coherent TVaR weights in the original scenario order.
+///
+/// The input contains one aggregate loss per equally likely scenario. Weights
+/// sum to one and reproduce [`tvar_coherent`] when applied to the input.
+/// Applying them to any aligned component yields its contribution to the same
+/// portfolio tail. A tie at the boundary shares its included mass equally.
+/// At `alpha = 0` weights are uniform; at `alpha = 1` they are shared by all
+/// scenarios tied for the maximum.
+pub fn tvar_scenario_weights(
+    portfolio_losses: &[f64],
+    alpha: f64,
+) -> Result<Vec<f64>, ReservingError> {
+    validate_prob(alpha)?;
+    if portfolio_losses.is_empty() {
+        return Err(ReservingError::ShapeMismatch);
+    }
+    validate_finite_slice(portfolio_losses)?;
+    let (sparse, _) = coherent_interval_sparse_weights(portfolio_losses, alpha, 1.0);
+    let mut weights = vec![0.0; portfolio_losses.len()];
+    for (scenario, weight) in sparse {
+        weights[scenario] = weight;
+    }
+    Ok(weights)
 }
 
 /// Compute exact tie-symmetric Euler allocation of Range VaR
@@ -428,6 +448,13 @@ fn coherent_interval_sparse_weights(
 ) -> (Vec<(usize, f64)>, f64) {
     let n = total.len();
     let nf = n as f64;
+
+    if p_low == 0.0 && p_high == 1.0 {
+        let weight = 1.0 / nf;
+        let sparse = (0..n).map(|idx| (idx, weight)).collect();
+        let portfolio_risk = total.iter().map(|&value| weight * value).sum();
+        return (sparse, portfolio_risk);
+    }
 
     if p_low >= 1.0 {
         // Put equal weight on all scenarios tied at the maximum in O(N).

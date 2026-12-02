@@ -66,6 +66,31 @@ fn rejects_invalid_quantile_probability() {
 }
 
 #[test]
+fn least_quantile_uses_the_empirical_cdf_boundary_and_distinguishes_neighbors() {
+    for (size, rank) in [(10, 3), (100, 7), (20_000, 11_200), (100_000, 56_000)] {
+        let values: Vec<f64> = (0..size).map(f64::from).rev().collect();
+        let boundary = f64::from(rank) / f64::from(size);
+        assert_eq!(
+            var_least(&values, boundary.next_down()),
+            Ok(f64::from(rank - 1))
+        );
+        assert_eq!(var_least(&values, boundary), Ok(f64::from(rank - 1)));
+        assert_eq!(var_least(&values, boundary.next_up()), Ok(f64::from(rank)));
+        assert_eq!(
+            var_least_index(values.len(), boundary),
+            Ok((rank - 1) as usize)
+        );
+        assert_eq!(
+            var_least_index(values.len(), boundary.next_up()),
+            Ok(rank as usize)
+        );
+    }
+    assert_eq!(var_least_index(20_000, 0.0), Ok(0));
+    assert_eq!(var_least_index(20_000, 1.0), Ok(19_999));
+    assert_eq!(var_least_index(0, 0.5), Err(ReservingError::ShapeMismatch));
+}
+
+#[test]
 fn empirical_scoring_rules_satisfy_exact_identities() {
     // Point forecast: CRPS reduces to |x - y|.
     let point = [100.0; 10];

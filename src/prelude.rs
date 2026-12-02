@@ -8,6 +8,7 @@ pub use crate::capital::aggregate_loss::{
 pub use crate::capital::capital_allocation::{
     EulerAllocationResult, MyersReadAllocationResult, euler_rvar_allocation, euler_sd_allocation,
     euler_tvar_allocation, myers_read_allocation, myers_read_from_default_ratio,
+    tvar_scenario_weights,
 };
 pub use crate::capital::dependence::{
     CopulaSampleResult, CorrelationRepair, CorrelationType, GumbelHac, GumbelHacCluster,
@@ -16,11 +17,12 @@ pub use crate::capital::dependence::{
     clayton_lower_tail_dependence, clayton_theta_from_tau, gumbel_copula_sample,
     gumbel_theta_from_tau, gumbel_upper_tail_dependence, iman_conover, nearest_correlation_matrix,
     repair_correlation_matrix, student_t_cdf, student_t_copula_sample,
-    student_t_copula_sample_with_repair, student_t_tail_dependence,
+    student_t_copula_sample_with_repair, student_t_tail_dependence, synchronized_odp_bootstrap,
+    synchronized_odp_bootstrap_with_numerics,
 };
 pub use crate::capital::reserve_distribution::{
     ReserveDistribution, crps_empirical, interval_score, pit_empirical, rvar, tvar_coherent,
-    var_least,
+    var_least, var_least_index,
 };
 pub use crate::datasets::{
     BerquistShermanDataset, FriedlandAutoDataset, MultiLineAutoDataset, PaidIncurredDataset,

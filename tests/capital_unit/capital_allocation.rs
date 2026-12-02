@@ -2,6 +2,60 @@
 use reserving_kernels::prelude::*;
 
 #[test]
+fn tvar_weights_reproduce_portfolio_and_component_attribution_across_ties() {
+    let alpha = 0.625;
+    for (line_a, line_b) in [
+        ([0.0, 2.0, 0.0, 5.0], [0.0, 0.0, 2.0, 1.0]),
+        ([5.0, 0.0, 2.0, 0.0], [1.0, 2.0, 0.0, 0.0]),
+    ] {
+        let portfolio: Vec<_> = line_a.iter().zip(line_b).map(|(a, b)| a + b).collect();
+        let weights = tvar_scenario_weights(&portfolio, alpha).unwrap();
+        let apply = |values: &[f64]| values.iter().zip(&weights).map(|(x, w)| x * w).sum::<f64>();
+        for (&loss, &weight) in portfolio.iter().zip(&weights) {
+            let expected = if loss == 6.0 {
+                2.0 / 3.0
+            } else if loss == 2.0 {
+                1.0 / 6.0
+            } else {
+                0.0
+            };
+            assert!((weight - expected).abs() < 1e-14);
+        }
+        let euler = euler_tvar_allocation(&[&line_a, &line_b], alpha).unwrap();
+        assert!((weights.iter().sum::<f64>() - 1.0).abs() < 1e-14);
+        assert!((apply(&portfolio) - 14.0 / 3.0).abs() < 1e-14);
+        assert!((apply(&portfolio) - tvar_coherent(&portfolio, alpha).unwrap()).abs() < 1e-14);
+        assert!((apply(&line_a) - 11.0 / 3.0).abs() < 1e-14);
+        assert!((apply(&line_b) - 1.0).abs() < 1e-14);
+        assert!((apply(&line_a) - euler.allocated_total[0]).abs() < 1e-14);
+        assert!((apply(&line_b) - euler.allocated_total[1]).abs() < 1e-14);
+    }
+}
+
+#[test]
+fn tvar_weights_cover_endpoints_and_reject_invalid_inputs() {
+    let losses = [5.0, 2.0, 5.0];
+    assert_eq!(tvar_scenario_weights(&losses, 0.0), Ok(vec![1.0 / 3.0; 3]));
+    assert_eq!(tvar_scenario_weights(&losses, 1.0), Ok(vec![0.5, 0.0, 0.5]));
+    assert_eq!(
+        tvar_scenario_weights(&losses, 1.0_f64.next_down()),
+        Ok(vec![0.5, 0.0, 0.5])
+    );
+    assert_eq!(
+        tvar_scenario_weights(&[], 0.5),
+        Err(ReservingError::ShapeMismatch)
+    );
+    assert_eq!(
+        tvar_scenario_weights(&[f64::INFINITY], 0.5),
+        Err(ReservingError::NotFinite)
+    );
+    assert_eq!(
+        tvar_scenario_weights(&losses, 1.1),
+        Err(ReservingError::InvalidProbability { value: 1.1 })
+    );
+}
+
+#[test]
 fn euler_tvar_conserves_sum_exactly_with_ties_and_non_integer_tail() {
     // 10 scenarios with boundary ties and non-integer tail at alpha = 0.73.
     let line_a = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 70.0, 90.0, 120.0];

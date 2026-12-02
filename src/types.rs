@@ -51,11 +51,14 @@ fn infer_observed_counts(n_origins: usize, n_devs: usize, data: &[f64]) -> Vec<u
 /// Deserialize a `Vec<f64>` where JSON `null` values map back to `f64::NAN`,
 /// enabling lossless `serde_json` round-trips for triangles containing `NaN`
 /// sentinels in unobserved cells.
-fn deserialize_vec_f64_null_as_nan<'de, D>(deserializer: D) -> Result<Vec<f64>, D::Error>
+pub(crate) fn deserialize_vec_f64_null_as_nan<'de, D>(deserializer: D) -> Result<Vec<f64>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     use serde::Deserialize;
+    if !deserializer.is_human_readable() {
+        return Vec::deserialize(deserializer);
+    }
     let opts: Vec<Option<f64>> = Vec::deserialize(deserializer)?;
     Ok(opts.into_iter().map(|v| v.unwrap_or(f64::NAN)).collect())
 }
