@@ -496,21 +496,51 @@ impl AggregateLossDistribution {
         Ok((integral / tail).min(top))
     }
 
-    /// Exact net stop-loss premium `E[(S - retention)_+] = sum_k max(0, k*h - retention) * g_k`.
+    /// Net stop-loss premium `E[(S - retention)_+]` on the discretised grid,
+    /// with the default [`DEFAULT_MAX_MISSING_TAIL_FRACTION`] coverage budget.
+    ///
+    /// See [`Self::stop_loss_premium_with_tolerance`].
     pub fn stop_loss_premium(&self, retention: f64) -> Result<f64, ReservingError> {
-        if !retention.is_finite() {
+        self.stop_loss_premium_with_tolerance(retention, DEFAULT_MAX_MISSING_TAIL_FRACTION)
+    }
+
+    /// Net stop-loss premium `E[(S - retention)_+] = sum_k max(0, k*h - retention) * g_k`
+    /// with an explicit tail-coverage tolerance.
+    ///
+    /// The sum is exact for the grid's probability mass, but mass truncated
+    /// beyond the grid (Panjer) or aliased by the FFT lies entirely above any
+    /// interior retention, which is where stop-loss pricing is most sensitive.
+    /// As for [`Self::tvar_with_tolerance`], the call errors when the missing
+    /// mass or the aliasing bound exceeds
+    /// `max(max_missing_tail_fraction * P(S > retention), MASS_ROUNDOFF_FLOOR)`;
+    /// otherwise the residual missing mass is placed at the top of the
+    /// captured support, so the result is a lower bound.
+    pub fn stop_loss_premium_with_tolerance(
+        &self,
+        retention: f64,
+        max_missing_tail_fraction: f64,
+    ) -> Result<f64, ReservingError> {
+        if !retention.is_finite() || !max_missing_tail_fraction.is_finite() {
             return Err(ReservingError::NotFinite);
         }
-        if retention < 0.0 {
+        if retention < 0.0 || max_missing_tail_fraction < 0.0 {
             return Err(ReservingError::Negative);
         }
+        let top = self.top_of_support()?;
         let mut premium = 0.0;
+        let mut below = 0.0;
         for (k, &pk) in self.pmf.iter().enumerate() {
             let x = k as f64 * self.step;
             if x > retention {
                 premium += (x - retention) * pk;
+            } else {
+                below += pk;
             }
         }
+        // Probability of exceeding the retention, including the missing mass.
+        let alpha = below.clamp(0.0, 1.0);
+        self.check_tail_coverage(alpha, max_missing_tail_fraction, true)?;
+        premium += self.missing_mass().max(0.0) * (top - retention).max(0.0);
         Ok(premium)
     }
 }

@@ -495,9 +495,14 @@ fn estimate_column_variances(mat: &[f64], n: usize, start_col: usize, floor: f64
             vars[idx] = (ss / (m_j as f64 - 1.0)).max(floor);
         }
     }
-    // Extrapolate the final single-observation column via Mack's min-rule.
+    // Extrapolate the final single-observation column via Mack's min-rule,
+    // using development columns only: incurred column 0 holds log *levels*
+    // `ln I_{i,0}` (exposure heterogeneity), not development increments, so it
+    // must not feed the last development variance (matters for n = 3, where
+    // the only other column would otherwise be column 0).
     if count > 0 && !vars[count - 1].is_finite() {
-        let ext = extrapolate_last_variance(&vars[..count - 1], floor);
+        let first_dev_idx = usize::from(start_col == 0).min(count - 1);
+        let ext = extrapolate_last_variance(&vars[first_dev_idx..count - 1], floor);
         vars[count - 1] = ext;
     }
     vars

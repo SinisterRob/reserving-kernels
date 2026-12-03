@@ -711,3 +711,32 @@ fn final_polish_12_udfs_work() {
         assert!(ilf[0] > 1.0);
     }
 }
+
+#[test]
+fn empty_result_ranges_return_na_and_strings_respect_the_xloper12_limit() {
+    for ptr in [
+        Xloper12::return_matrix(0, 3, Vec::new()),
+        Xloper12::return_matrix(2, 0, Vec::new()),
+        Xloper12::return_table(0, 2, Vec::new()),
+    ] {
+        // SAFETY: `ptr` is a live boxed XLOPER12 returned above; freed once below.
+        unsafe {
+            assert_eq!((*ptr).kind & !XL_BIT_DLL_FREE, XLTYPE_ERR);
+            assert_eq!((*ptr).value.integer, XLERR_NA);
+            xlAutoFree12(ptr);
+        }
+    }
+
+    let long = "x".repeat(40_000);
+    let s = Xloper12::owned_string(&long);
+    // SAFETY: `owned_string` stores the UTF-16 length at index 0 of a live buffer.
+    let len = unsafe { *s.value.string };
+    assert_eq!(usize::from(len), 32_767);
+    let ptr = Box::into_raw(Box::new(Xloper12 {
+        value: s.value,
+        kind: XLTYPE_STR | XL_BIT_DLL_FREE,
+    }));
+    // SAFETY: Wrapping the owned string in a DLL-freed XLOPER12 hands ownership
+    // to `xlAutoFree12`, which releases the string buffer exactly once.
+    unsafe { xlAutoFree12(ptr) };
+}

@@ -39,9 +39,9 @@ fn validate_nonnegative_scalar(
     Ok(())
 }
 
-fn transform_triangle<F>(triangle: &TriangleView<'_>, mut f: F) -> Result<Triangle, ReservingError>
+fn transform_triangle<F>(triangle: &TriangleView<'_>, f: F) -> Result<Triangle, ReservingError>
 where
-    F: FnMut(f64) -> f64,
+    F: Fn(f64) -> f64,
 {
     validate_triangle(triangle)?;
     let mut data = vec![f64::NAN; triangle.n_origins * triangle.n_devs];
@@ -98,8 +98,7 @@ where
 /// Only valid when each cell is a single claim's cumulative loss; see the
 /// module docs. For aggregate triangles use [`aggregate_claims_split`].
 pub fn cap_triangle(triangle: &TriangleView<'_>, cap: f64) -> Result<Triangle, ReservingError> {
-    validate_nonnegative_scalar(cap, "cap")?;
-    transform_triangle(triangle, |value| value.min(cap))
+    transform_triangle(triangle, cap_op(cap)?)
 }
 
 /// Keep only the portion of each observed cell above `attachment` (cellwise,
@@ -108,13 +107,7 @@ pub fn excess_triangle(
     triangle: &TriangleView<'_>,
     attachment: f64,
 ) -> Result<Triangle, ReservingError> {
-    if !attachment.is_finite() {
-        return Err(ReservingError::NotFinite);
-    }
-    if attachment < 0.0 {
-        return Err(ReservingError::Negative);
-    }
-    transform_triangle(triangle, |value| (value - attachment).max(0.0))
+    transform_triangle(triangle, excess_op(attachment)?)
 }
 
 /// Keep only the layer portion `min(max(x - attachment, 0), limit)` (cellwise,
@@ -124,6 +117,28 @@ pub fn layer_triangle(
     attachment: f64,
     limit: f64,
 ) -> Result<Triangle, ReservingError> {
+    transform_triangle(triangle, layer_op(attachment, limit)?)
+}
+
+/// Validated cellwise cap operator `x ↦ min(x, cap)`.
+pub(crate) fn cap_op(cap: f64) -> Result<impl Fn(f64) -> f64, ReservingError> {
+    validate_nonnegative_scalar(cap, "cap")?;
+    Ok(move |value: f64| value.min(cap))
+}
+
+/// Validated cellwise excess operator `x ↦ max(x - attachment, 0)`.
+pub(crate) fn excess_op(attachment: f64) -> Result<impl Fn(f64) -> f64, ReservingError> {
+    if !attachment.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
+    if attachment < 0.0 {
+        return Err(ReservingError::Negative);
+    }
+    Ok(move |value: f64| (value - attachment).max(0.0))
+}
+
+/// Validated cellwise layer operator `x ↦ min(max(x - attachment, 0), limit)`.
+pub(crate) fn layer_op(attachment: f64, limit: f64) -> Result<impl Fn(f64) -> f64, ReservingError> {
     if !attachment.is_finite() || !limit.is_finite() {
         return Err(ReservingError::NotFinite);
     }
@@ -133,7 +148,61 @@ pub fn layer_triangle(
     if limit == 0.0 {
         return Err(ReservingError::DivideByZero("limit"));
     }
-    transform_triangle(triangle, |value| (value - attachment).max(0.0).min(limit))
+    Ok(move |value: f64| (value - attachment).max(0.0).min(limit))
+}
+
+/// Apply `f(origin, value)` to every observed cell of a (possibly ragged)
+/// triangle, preserving its shape, observed counts, and monotonicity policy.
+///
+/// Observed cells (the first `observed_counts[i]` cells of row `i`) must be
+/// finite and non-negative; outputs must be finite. Unobserved cells are
+/// `NaN` in the result.
+pub(crate) fn map_observed_cells<F>(
+    triangle: &Triangle,
+    mut f: F,
+) -> Result<Triangle, ReservingError>
+where
+    F: FnMut(usize, f64) -> Result<f64, ReservingError>,
+{
+    let n_origins = triangle.n_origins();
+    let n_devs = triangle.n_devs();
+    let total = n_origins
+        .checked_mul(n_devs)
+        .filter(|&len| len == triangle.data().len())
+        .ok_or(ReservingError::ShapeMismatch)?;
+    let counts = triangle.observed_counts();
+    if counts.len() != n_origins {
+        return Err(ReservingError::ShapeMismatch);
+    }
+    let mut data = vec![f64::NAN; total];
+    for (origin, &count) in counts.iter().enumerate() {
+        if count > n_devs {
+            return Err(ReservingError::ShapeMismatch);
+        }
+        for dev in 0..count {
+            let value = triangle.get(origin, dev);
+            if !value.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
+            if value < 0.0 {
+                return Err(ReservingError::Negative);
+            }
+            let out = f(origin, value)?;
+            if !out.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
+            if let Some(slot) = data.get_mut(origin * n_devs + dev) {
+                *slot = out;
+            }
+        }
+    }
+    Ok(Triangle::from_parts(
+        n_origins,
+        n_devs,
+        data,
+        counts.to_vec(),
+        triangle.monotonicity(),
+    ))
 }
 
 /// Cap each observed cell of a **single-claim** triangle at `threshold`.

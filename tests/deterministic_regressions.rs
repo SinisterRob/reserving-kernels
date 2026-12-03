@@ -936,3 +936,114 @@ fn geometric_selection_variant_matches_engine_and_diagnostics() {
         );
     }
 }
+
+/// Every view-taking deterministic/diagnostic function documented as
+/// non-panicking must survive a malformed view (buffer shorter than
+/// `n_origins * n_devs`, possible because `TriangleView` has public fields).
+#[test]
+fn malformed_views_never_panic_in_unchecked_and_diagnostic_kernels() {
+    use reserving_kernels::deterministic::{
+        bf, brosius, cape_cod, chain_ladder, generalized_cape_cod, ldf,
+    };
+    use reserving_kernels::diagnostics::{
+        actual_expected, calendar_effect, link_ratio_diagnostics, mack_tests, triangle_diagnostics,
+    };
+    use reserving_kernels::preprocessing::{aggregate, triangle};
+
+    let bad = TriangleView {
+        n_origins: 3,
+        n_devs: 3,
+        data: &[100.0, 150.0],
+    };
+    let ldfs = [1.5, 1.1];
+    let premium = [1000.0, 1000.0, 1000.0];
+    let _ = chain_ladder::project_unchecked(&bad, &ldfs, 1.0);
+    let _ = bf::project_unchecked(&bad, &ldfs, 1.0, &premium);
+    let _ = cape_cod::elr(&bad, &ldfs, 1.0, &premium);
+    let _ = cape_cod::project_unchecked(&bad, &ldfs, 1.0, &premium);
+    let _ = generalized_cape_cod::elr_by_origin_unchecked(&bad, &ldfs, 1.0, &premium, 0.5);
+    let _ = generalized_cape_cod::project_unchecked(&bad, &ldfs, 1.0, &premium, 0.5);
+    let _ = brosius::project_unchecked(&bad, 1.0);
+    let _ = ldf::volume_weighted(&bad);
+    let _ = ldf::simple_average(&bad);
+    let _ = ldf::median(&bad);
+    let _ = actual_expected::expected_next_cumulative(&bad, &ldfs);
+    let _ = actual_expected::standardized_residuals(&bad, &ldfs, &[1.0, 1.0]);
+    let _ = actual_expected::cell_residual_heatmap(&bad, &ldfs, None);
+    let _ = triangle_diagnostics::analyze(&bad);
+    let _ = triangle_diagnostics::latest_diagonal(&bad);
+    let _ = calendar_effect::diagnose(&bad, &ldfs);
+    let _ = link_ratio_diagnostics::diagnose_all(&bad, LdfSelectionMethod::VolumeWeighted);
+    let _ = mack_tests::adjacent_factor_correlation_test(&bad);
+    let _ = mack_tests::calendar_year_effect_test(&bad);
+    let _ = triangle::latest_diagonal(&bad);
+    let _ = triangle::cumulative_to_incremental(&bad);
+    let _ = triangle::incremental_to_cumulative(&bad);
+    let _ = aggregate::total_paid(&bad);
+    let _ = bad.latest_diagonal();
+}
+
+/// Tall triangles (more origins than development ages) are accepted by
+/// `Triangle::from_rows`; view-based selectors and diagnostics must read every
+/// observed link instead of the leading square block.
+#[test]
+fn tall_triangle_views_use_every_observed_link() {
+    use reserving_kernels::deterministic::ldf;
+    use reserving_kernels::diagnostics::{link_ratio_diagnostics, triangle_diagnostics};
+    use reserving_kernels::preprocessing::aggregate;
+
+    let tri = Triangle::from_rows(&[
+        &[100.0, 300.0, 330.0][..],
+        &[100.0, 300.0, 330.0][..],
+        &[100.0, 400.0][..],
+        &[100.0][..],
+    ])
+    .unwrap();
+    let view = tri.view();
+    // Link 0 pairs: rows 0, 1, 2 -> (300 + 300 + 400) / 300.
+    let vw = ldf::volume_weighted(&view);
+    assert_eq!(vw.len(), 2);
+    assert!((vw[0] - 1000.0 / 300.0).abs() < 1e-12);
+    assert!((vw[1] - 1.1).abs() < 1e-12);
+    let counts_based = tri.ldfs(LdfSelectionMethod::VolumeWeighted).unwrap();
+    assert!((counts_based.ldfs[0] - vw[0]).abs() < 1e-12);
+
+    let health = triangle_diagnostics::analyze(&view);
+    assert_eq!(health.latest_diagonal, vec![330.0, 330.0, 400.0, 100.0]);
+    assert_eq!(health.observed_count, 9);
+    assert_eq!(health.sparse_origin_count, 1);
+    assert_eq!(view.latest_diagonal(), vec![330.0, 330.0, 400.0, 100.0]);
+    assert!((aggregate::total_paid(&view) - 1160.0).abs() < 1e-12);
+
+    let links =
+        link_ratio_diagnostics::diagnose_all(&view, LdfSelectionMethod::VolumeWeighted).unwrap();
+    assert_eq!(
+        links.iter().map(|d| d.n_pairs).collect::<Vec<_>>(),
+        vec![3, 2]
+    );
+    assert!((links[0].selected_factor - vw[0]).abs() < 1e-12);
+}
+
+#[test]
+fn fixed_sub_unity_tail_follows_the_policy_when_chained_onto_factors() {
+    use reserving_kernels::deterministic::tail::Tail;
+    let tri = incurred_with_decrease().with_monotonicity(ALLOW);
+    let factors = tri.ldfs(LdfSelectionMethod::VolumeWeighted).unwrap();
+    // Strict chaining still rejects a sub-unity tail.
+    assert!(factors.clone().with_tail(Tail::Fixed(0.97)).is_err());
+    let tailed = factors
+        .clone()
+        .with_tail_and_policy(Tail::Fixed(0.97), ALLOW)
+        .unwrap();
+    assert_eq!(tailed.tail, 0.97);
+    assert!((tailed.cdfs.last().copied().unwrap() - 0.97).abs() < 1e-15);
+    assert_eq!(
+        Tail::Fixed(0.97).resolve_with_policy(&factors.ldfs, ALLOW),
+        Ok(0.97)
+    );
+    assert!(
+        Tail::Fixed(0.0)
+            .resolve_with_policy(&factors.ldfs, ALLOW)
+            .is_err()
+    );
+}

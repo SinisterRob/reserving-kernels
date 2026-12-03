@@ -67,3 +67,23 @@ fn pic_process_variance_strictly_below_individual_chains() {
     assert!(res.total_standard_error > 0.0);
     assert!(res.total_reserve > 0.0);
 }
+
+#[test]
+fn three_by_three_last_incurred_variance_ignores_level_column() {
+    // Incurred column 0 holds log levels ln I_{i,0}; with n = 3 the last
+    // development variance used to be min-ruled against it. It must come from
+    // the development column only.
+    let paid =
+        Triangle::try_from_upper_rows(&[&[400.0, 800.0, 1000.0], &[900.0, 1500.0], &[300.0]])
+            .unwrap();
+    let inc =
+        Triangle::try_from_upper_rows(&[&[700.0, 950.0, 1000.0], &[1500.0, 1800.0], &[650.0]])
+            .unwrap();
+    let r = analyze(&paid.view(), &inc.view(), &PicOptions::default()).expect("pic");
+    let v = &r.incurred_variances;
+    assert_eq!(v.len(), 3);
+    // Level column (very dispersed) is far above the development column.
+    assert!(v[0] > 10.0 * v[1]);
+    assert_eq!(v[2], v[1]);
+    assert_eq!(r.paid_variances[1], r.paid_variances[0]);
+}

@@ -12,7 +12,6 @@ use crate::deterministic::ldf::{DevelopmentFactorEngine, DevelopmentFactors};
 use crate::diagnostics::triangle_diagnostics::{self, TriangleDiagnostics};
 use crate::error::ReservingError;
 use crate::preprocessing::exhibit::{ExhibitBundle, build_exhibit_bundle};
-use crate::preprocessing::triangle::latest_diagonal;
 use crate::stochastic::bootstrap_odp::{
     OdpBootstrapOptions, OdpBootstrapResult, OdpFit, bootstrap_odp, fit_odp,
 };
@@ -168,8 +167,12 @@ impl TriangleView<'_> {
         triangle_diagnostics::analyze(self)
     }
 
-    /// Extract the latest-observed cumulative anti-diagonal for a standard square view.
+    /// Latest observed cumulative value of each origin row.
+    ///
+    /// The anti-diagonal for square views; each row's last observed-prefix
+    /// cell for rectangular views (one value per origin). Never panics, even
+    /// on a malformed view (unreadable rows are `NaN`).
     pub fn latest_diagonal(&self) -> Vec<f64> {
-        latest_diagonal(self)
+        self.latest_observed()
     }
 }

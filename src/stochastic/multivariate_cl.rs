@@ -21,9 +21,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ReservingError,
-    linalg::solve_general,
+    linalg::{invert_spd, solve_general},
     preprocessing::triangle::latest_diagonal,
-    stochastic::multivariate_mack::braun_link_covariance,
+    stochastic::{mack, multivariate_mack::braun_link_covariance},
     types::TriangleView,
     validate::{MonotonicityPolicy, validate_monotone_cumulative, validate_triangle},
 };
@@ -57,8 +57,23 @@ impl Default for MultivariateClOptions {
     }
 }
 
+/// Largest admissible 1-norm condition number of the column-scaled GMCL Gram
+/// matrix `D^{-1/2} X_kᵀ W_{k,a} X_k D^{-1/2}` (unit diagonal) for any target
+/// line `a`. Links above it are treated as collinear and fall back to the
+/// diagonal MCL fit (reported in [`MultivariateClResult::fallback_links`]).
+///
+/// For `K = 2` the condition number is `(1 + ρ)/(1 − ρ)` with `ρ` the weighted
+/// correlation of the two lines' starting values, so `1e5` corresponds to
+/// `ρ > 1 − 2·10⁻⁵`: the lines are proportional up to noise of well under 1%,
+/// and a relative data perturbation `δ` can move the cross-line coefficients
+/// by up to `1e5 · δ` (e.g. GenIns against `1.5 × GenIns` with 1% noise gives
+/// `B_0 ≈ [[45, −28], [65, −40]]` instead of `≈ diag(3.5, 3.5)`). Distinct
+/// real lines (paid vs. incurred, different portfolios) are typically `10²–10⁴`.
+pub const GMCL_MAX_CONDITION: f64 = 1e5;
+
 /// Result of a $K$-line Multivariate Chain Ladder analysis.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MultivariateClResult {
     /// Number of lines of business $K$.
     pub n_lines: usize,
@@ -84,10 +99,31 @@ pub struct MultivariateClResult {
     pub portfolio_standard_error: f64,
     /// Per-line reserve standard errors $\sqrt{\text{MSEP}_{a,a}}$.
     pub line_standard_errors: Vec<f64>,
+    /// Development links `k` at which [`MultivariateModel::GeneralGmcl`] fell
+    /// back to the diagonal MCL fit: too few pairs (`n_k ≤ K`), a zero starting
+    /// cell, or a collinear design (condition number above
+    /// [`GMCL_MAX_CONDITION`]). Always empty for [`MultivariateModel::DiagonalMcl`].
+    pub fallback_links: Vec<usize>,
 }
 
 /// Analyze $K$ aligned square $n \times n$ cumulative triangles jointly under
 /// the Multivariate Chain Ladder framework.
+///
+/// Diagonal links (all of [`MultivariateModel::DiagonalMcl`] and every GMCL
+/// fallback link) take each line's LDF and $\sigma_k^2$ from the univariate
+/// [`mack::analyze_with_policy`] fit, so zero cells follow Mack exactly:
+/// a `0 → positive` pair is rejected with
+/// [`ReservingError::ZeroToPositiveDevelopment`], zero → zero pairs do not
+/// count towards the degrees of freedom, and thin links use Mack's
+/// extrapolation. Cross-line covariances use Braun (2004, Eq. 3.4) on pairs
+/// positive in both lines; where fewer than two such pairs exist the previous
+/// link's correlation is carried forward. Off-diagonal $\Sigma_k$ entries are
+/// clamped to the Cauchy–Schwarz bound $\sqrt{\Sigma_{k,aa}\Sigma_{k,bb}}$.
+///
+/// GMCL links are fitted only with `n_k > K` pairs, all starting cells
+/// positive and a well-conditioned design; their $\Sigma_k$ uses `n_k − K`
+/// degrees of freedom. Returns [`ReservingError::NotFinite`] if any output is
+/// non-finite.
 pub fn analyze_multivariate_cl(
     triangles: &[TriangleView<'_>],
     options: &MultivariateClOptions,
@@ -110,14 +146,21 @@ pub fn analyze_multivariate_cl(
         }
     }
 
+    // Univariate Mack fits: diagonal LDFs and σ² with Mack's zero-cell rules.
+    let marginals = triangles
+        .iter()
+        .map(|tri| mack::analyze_with_policy(tri, 1.0, options.policy))
+        .collect::<Result<Vec<_>, _>>()?;
+
     let n_steps = n - 1;
     let mut b_mats: Vec<Vec<f64>> = Vec::with_capacity(n_steps);
     let mut sigma_mats: Vec<Vec<f64>> = Vec::with_capacity(n_steps);
     let mut s_col: Vec<Vec<f64>> = vec![vec![0.0; k_lines]; n_steps];
-    // Per-step, per-line WLS Gram matrices X_k^T W_{k,a} X_k for exact GMCL parameter covariance.
-    let mut gmcl_xtx: Vec<Vec<Option<Vec<f64>>>> = vec![vec![None; k_lines]; n_steps];
+    // Per-step, per-line WLS Gram matrices X_k^T W_{k,a} X_k for exact GMCL
+    // parameter covariance (`Some` only on links fitted by GMCL).
+    let mut gmcl_xtx: Vec<Option<Vec<Vec<f64>>>> = vec![None; n_steps];
+    let mut fallback_links = Vec::new();
 
-    let mut resid = vec![0.0; k_lines];
     // 1. Estimate development matrices B_k and residual covariance Sigma_k.
     for k in 0..n_steps {
         let nk = n - 1 - k;
@@ -129,152 +172,56 @@ pub fn analyze_multivariate_cl(
             s_col[k][a] = sum;
         }
 
-        let mut bk = vec![0.0; k_lines * k_lines];
-        match options.model {
-            MultivariateModel::DiagonalMcl => {
-                fill_diagonal_mcl(triangles, k, nk, &mut bk);
-            }
+        let gmcl = match options.model {
             MultivariateModel::GeneralGmcl => {
-                // If nk <= k_lines, fall back to diagonal MCL for numerical stability.
-                if nk <= k_lines {
-                    fill_diagonal_mcl(triangles, k, nk, &mut bk);
-                } else {
-                    // Weighted multivariate regression for each target line a:
-                    // minimize sum_i w_i * (Y_{i,k+1,a} - sum_b B_{a,b} Y_{i,k,b})^2
-                    // with w_i = 1 / Y_{i,k,a} (matching Mack's alpha = 1 weighting).
-                    let mut xtx = vec![0.0; k_lines * k_lines];
-                    let mut xty = vec![0.0; k_lines];
-                    for a in 0..k_lines {
-                        xtx.fill(0.0);
-                        xty.fill(0.0);
-                        for i in 0..nk {
-                            let y_a = triangles[a].get(i, k);
-                            let w = if y_a > 0.0 { 1.0 / y_a } else { 0.0 };
-                            let target = triangles[a].get(i, k + 1);
-                            for b1 in 0..k_lines {
-                                let x1 = triangles[b1].get(i, k);
-                                xty[b1] += w * x1 * target;
-                                for b2 in 0..k_lines {
-                                    let x2 = triangles[b2].get(i, k);
-                                    xtx[b1 * k_lines + b2] += w * x1 * x2;
-                                }
-                            }
-                        }
-                        match solve_general(&xtx, k_lines, &xty) {
-                            Ok(beta) => {
-                                bk[a * k_lines..(a + 1) * k_lines].copy_from_slice(&beta);
-                                gmcl_xtx[k][a] = Some(xtx.clone());
-                            }
-                            Err(_) => {
-                                // Ridge/diagonal fallback on collinear lines.
-                                bk[a * k_lines + a] = diagonal_ldf(&triangles[a], k, nk);
-                            }
-                        }
-                    }
+                let fit = fit_gmcl_link(triangles, k, nk);
+                if fit.is_none() {
+                    fallback_links.push(k);
                 }
+                fit
             }
-        }
-
-        // Estimate K × K residual covariance Sigma_k:
-        // e_{i,a} = (Y_{i,k+1,a} - (B_k Y_{i,k})_a) / sqrt(Y_{i,k,a})
-        let mut sig = vec![0.0; k_lines * k_lines];
-        let dof = match options.model {
-            MultivariateModel::DiagonalMcl => nk.saturating_sub(1),
-            MultivariateModel::GeneralGmcl => {
-                if nk > k_lines {
-                    nk - k_lines
-                } else {
-                    nk.saturating_sub(1)
-                }
-            }
+            MultivariateModel::DiagonalMcl => None,
         };
-        if dof >= 1 {
-            for i in 0..nk {
-                for a in 0..k_lines {
-                    let mut pred = 0.0;
-                    for b in 0..k_lines {
-                        pred += bk[a * k_lines + b] * triangles[b].get(i, k);
-                    }
-                    let y_a = triangles[a].get(i, k);
-                    resid[a] = if y_a > 0.0 {
-                        (triangles[a].get(i, k + 1) - pred) / y_a.sqrt()
-                    } else {
-                        0.0
-                    };
-                }
-                for a in 0..k_lines {
-                    let ra = resid[a];
-                    for b in 0..k_lines {
-                        sig[a * k_lines + b] += ra * resid[b];
-                    }
-                }
+
+        let (bk, mut sig) = if let Some(fit) = gmcl {
+            gmcl_xtx[k] = Some(fit.xtx);
+            (fit.b, fit.sigma)
+        } else {
+            let mut bk = vec![0.0; k_lines * k_lines];
+            let mut sig = vec![0.0; k_lines * k_lines];
+            for (a, mk) in marginals.iter().enumerate() {
+                bk[a * k_lines + a] = mk.ldf[k];
+                sig[a * k_lines + a] = mk.sigma_sq[k];
             }
-            let inv_dof = 1.0 / dof as f64;
-            for v in &mut sig {
-                *v *= inv_dof;
-            }
-            // Diagonal MCL off-diagonals use Braun's (2004, Eq. 3.4) unbiased
-            // denominator, shared with `multivariate_mack` (diagonals are
-            // identical: Braun's denominator reduces to n_k − 1).
-            if options.model == MultivariateModel::DiagonalMcl {
-                for a in 0..k_lines {
-                    for b in (a + 1)..k_lines {
-                        let cov = braun_link_covariance(
-                            &triangles[a],
-                            &triangles[b],
-                            k,
-                            nk,
-                            bk[a * k_lines + a],
-                            bk[b * k_lines + b],
-                        )
-                        .unwrap_or(0.0);
-                        sig[a * k_lines + b] = cov;
-                        sig[b * k_lines + a] = cov;
-                    }
+            for a in 0..k_lines {
+                for b in (a + 1)..k_lines {
+                    // Braun (2004, Eq. 3.4) on pairs positive in both lines,
+                    // shared with `multivariate_mack`; otherwise carry the
+                    // previous link's correlation forward.
+                    let cov = braun_link_covariance(
+                        &triangles[a],
+                        &triangles[b],
+                        k,
+                        nk,
+                        marginals[a].ldf[k],
+                        marginals[b].ldf[k],
+                    )
+                    .unwrap_or_else(|| {
+                        sigma_mats.last().map_or(0.0, |prev: &Vec<f64>| {
+                            correlation(prev, k_lines, a, b)
+                                * (sig[a * k_lines + a].max(0.0) * sig[b * k_lines + b].max(0.0))
+                                    .sqrt()
+                        })
+                    });
+                    sig[a * k_lines + b] = cov;
+                    sig[b * k_lines + a] = cov;
                 }
             }
-        }
+            (bk, sig)
+        };
+        clamp_cauchy_schwarz(&mut sig, k_lines);
         b_mats.push(bk);
         sigma_mats.push(sig);
-    }
-
-    // Mack (1993) extrapolation for final development step k = n - 2 (where nk = 1, dof = 0).
-    if n_steps >= 3 {
-        let last = n_steps - 1;
-        let prev1 = n_steps - 2;
-        let prev2 = n_steps - 3;
-        for a in 0..k_lines {
-            let s1 = sigma_mats[prev1][a * k_lines + a];
-            let s2 = sigma_mats[prev2][a * k_lines + a];
-            let s_last = if s2 > 0.0 {
-                (s1 * s1 / s2).min(s1.min(s2))
-            } else {
-                0.0
-            };
-            sigma_mats[last][a * k_lines + a] = s_last.max(0.0);
-        }
-        // Extrapolate off-diagonal covariances preserving correlation from prev1.
-        for a in 0..k_lines {
-            for b in (a + 1)..k_lines {
-                let va1 = sigma_mats[prev1][a * k_lines + a];
-                let vb1 = sigma_mats[prev1][b * k_lines + b];
-                let rho = if va1 > 0.0 && vb1 > 0.0 {
-                    (sigma_mats[prev1][a * k_lines + b] / (va1 * vb1).sqrt()).clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                };
-                let va = sigma_mats[last][a * k_lines + a];
-                let vb = sigma_mats[last][b * k_lines + b];
-                let cov = rho * (va * vb).sqrt();
-                sigma_mats[last][a * k_lines + b] = cov;
-                sigma_mats[last][b * k_lines + a] = cov;
-            }
-        }
-    } else if n_steps == 2 {
-        // 3x3 triangle: only one prior step exists; copy sigma_mats[0] into sigma_mats[1]
-        // matching univariate Mack (1993) and multivariate_mack.rs.
-        let prev = sigma_mats[0].clone();
-        sigma_mats[1].copy_from_slice(&prev);
     }
 
     // 2. Project cumulative triangles jointly into a flat n × n × K buffer.
@@ -399,12 +346,10 @@ pub fn analyze_multivariate_cl(
                 z_k[a] += proj[base + a];
             }
         }
-        let has_gmcl = options.model == MultivariateModel::GeneralGmcl
-            && gmcl_xtx[k].iter().any(Option::is_some);
-        if has_gmcl {
+        if let Some(ref xtx_k) = gmcl_xtx[k] {
             for a in 0..k_lines {
                 u_vecs[a].fill(0.0);
-                if let Some(ref xtx_a) = gmcl_xtx[k][a]
+                if let Some(xtx_a) = xtx_k.get(a)
                     && let Ok(sol) = solve_general(xtx_a, k_lines, &z_k)
                 {
                     u_vecs[a].copy_from_slice(&sol);
@@ -473,6 +418,17 @@ pub fn analyze_multivariate_cl(
         .map(|a| total_msep[a * k_lines + a].max(0.0).sqrt())
         .collect();
 
+    let all_finite = portfolio_var.is_finite()
+        && portfolio_total_reserve.is_finite()
+        && total_msep.iter().all(|v| v.is_finite())
+        && ultimates.iter().flatten().all(|v| v.is_finite())
+        && reserves.iter().flatten().all(|v| v.is_finite())
+        && b_mats.iter().flatten().all(|v| v.is_finite())
+        && sigma_mats.iter().flatten().all(|v| v.is_finite());
+    if !all_finite {
+        return Err(ReservingError::NotFinite);
+    }
+
     Ok(MultivariateClResult {
         n_lines: k_lines,
         n_origins: n,
@@ -485,23 +441,139 @@ pub fn analyze_multivariate_cl(
         total_msep_matrix: total_msep,
         portfolio_standard_error,
         line_standard_errors,
+        fallback_links,
     })
 }
 
-fn diagonal_ldf(tri: &TriangleView<'_>, k: usize, nk: usize) -> f64 {
-    let mut num = 0.0;
-    let mut den = 0.0;
-    for i in 0..nk {
-        num += tri.get(i, k + 1);
-        den += tri.get(i, k);
-    }
-    if den > 0.0 { num / den } else { 1.0 }
+/// A GMCL link fit: development matrix, residual covariance and per-line Gram
+/// matrices.
+struct GmclLink {
+    b: Vec<f64>,
+    sigma: Vec<f64>,
+    xtx: Vec<Vec<f64>>,
 }
 
-fn fill_diagonal_mcl(triangles: &[TriangleView<'_>], k: usize, nk: usize, bk: &mut [f64]) {
+/// Fit link `k` by Zhang (2010) weighted multivariate regression, or `None` if
+/// it must fall back to diagonal MCL (`n_k ≤ K`, a non-positive starting cell,
+/// an ill-conditioned design, or a non-finite estimate).
+fn fit_gmcl_link(triangles: &[TriangleView<'_>], k: usize, nk: usize) -> Option<GmclLink> {
     let k_lines = triangles.len();
-    for (a, tri) in triangles.iter().enumerate() {
-        bk[a * k_lines + a] = diagonal_ldf(tri, k, nk);
+    if nk <= k_lines {
+        return None;
+    }
+    if (0..nk).any(|i| triangles.iter().any(|t| !(t.get(i, k) > 0.0))) {
+        return None;
+    }
+    // Weighted multivariate regression for each target line a:
+    // minimize sum_i w_i * (Y_{i,k+1,a} - sum_b B_{a,b} Y_{i,k,b})^2
+    // with w_i = 1 / Y_{i,k,a} (matching Mack's alpha = 1 weighting).
+    let mut b = vec![0.0; k_lines * k_lines];
+    let mut xtx_all = Vec::with_capacity(k_lines);
+    for a in 0..k_lines {
+        let mut xtx = vec![0.0; k_lines * k_lines];
+        let mut xty = vec![0.0; k_lines];
+        for i in 0..nk {
+            let w = 1.0 / triangles[a].get(i, k);
+            let target = triangles[a].get(i, k + 1);
+            for b1 in 0..k_lines {
+                let x1 = triangles[b1].get(i, k);
+                xty[b1] += w * x1 * target;
+                for b2 in 0..k_lines {
+                    xtx[b1 * k_lines + b2] += w * x1 * triangles[b2].get(i, k);
+                }
+            }
+        }
+        if !(scaled_condition_number(&xtx, k_lines) <= GMCL_MAX_CONDITION) {
+            return None;
+        }
+        let beta = solve_general(&xtx, k_lines, &xty).ok()?;
+        if beta.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        b[a * k_lines..(a + 1) * k_lines].copy_from_slice(&beta);
+        xtx_all.push(xtx);
+    }
+
+    // Residual covariance e_{i,a} = (Y_{i,k+1,a} - (B_k Y_{i,k})_a) / sqrt(Y_{i,k,a})
+    // with n_k - K degrees of freedom (K coefficients per target line).
+    let dof = (nk - k_lines) as f64;
+    let mut sigma = vec![0.0; k_lines * k_lines];
+    let mut resid = vec![0.0; k_lines];
+    for i in 0..nk {
+        for a in 0..k_lines {
+            let pred: f64 = (0..k_lines)
+                .map(|c| b[a * k_lines + c] * triangles[c].get(i, k))
+                .sum();
+            resid[a] = (triangles[a].get(i, k + 1) - pred) / triangles[a].get(i, k).sqrt();
+        }
+        for a in 0..k_lines {
+            for c in 0..k_lines {
+                sigma[a * k_lines + c] += resid[a] * resid[c] / dof;
+            }
+        }
+    }
+    if sigma.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    Some(GmclLink {
+        b,
+        sigma,
+        xtx: xtx_all,
+    })
+}
+
+/// 1-norm condition number `‖S‖₁ ‖S⁻¹‖₁` of the unit-diagonal scaling
+/// `S = D^{-1/2} G D^{-1/2}` of a symmetric Gram matrix `G`; `+∞` if `S` is not
+/// numerically positive definite.
+fn scaled_condition_number(gram: &[f64], k: usize) -> f64 {
+    let mut scaled = vec![0.0; k * k];
+    for r in 0..k {
+        for c in 0..k {
+            let d = (gram[r * k + r] * gram[c * k + c]).sqrt();
+            if !(d > 0.0) || !d.is_finite() {
+                return f64::INFINITY;
+            }
+            scaled[r * k + c] = gram[r * k + c] / d;
+        }
+    }
+    let Ok(inv) = invert_spd(&scaled, k) else {
+        return f64::INFINITY;
+    };
+    let norm1 = |m: &[f64]| {
+        (0..k)
+            .map(|c| (0..k).map(|r| m[r * k + c].abs()).sum::<f64>())
+            .fold(0.0_f64, f64::max)
+    };
+    let cond = norm1(&scaled) * norm1(&inv);
+    if cond.is_finite() {
+        cond
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// Correlation `Σ_ab / sqrt(Σ_aa Σ_bb)` clamped to `[-1, 1]` (`0` if degenerate).
+fn correlation(sig: &[f64], k: usize, a: usize, b: usize) -> f64 {
+    let va = sig[a * k + a];
+    let vb = sig[b * k + b];
+    if va > 0.0 && vb > 0.0 {
+        let rho = sig[a * k + b] / (va * vb).sqrt();
+        if rho.is_finite() {
+            return rho.clamp(-1.0, 1.0);
+        }
+    }
+    0.0
+}
+
+/// Clamp off-diagonals to `|Σ_ab| ≤ sqrt(Σ_aa Σ_bb)` (Cauchy–Schwarz).
+fn clamp_cauchy_schwarz(sig: &mut [f64], k: usize) {
+    for a in 0..k {
+        for b in (a + 1)..k {
+            let bound = (sig[a * k + a].max(0.0) * sig[b * k + b].max(0.0)).sqrt();
+            let v = sig[a * k + b].clamp(-bound, bound);
+            sig[a * k + b] = v;
+            sig[b * k + a] = v;
+        }
     }
 }
 

@@ -46,6 +46,9 @@ pub use crate::capital::correlation::{
     nearest_correlation_matrix, pearson_correlation, repair_correlation_matrix,
     spearman_correlation,
 };
+/// Inverse standard normal CDF; the canonical implementation lives in
+/// [`crate::special`] (re-exported here for existing crate-internal callers).
+pub(crate) use crate::special::inv_normal_cdf;
 
 /// Output of [`iman_conover`] batch rank reordering.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -95,17 +98,38 @@ impl ImanConoverResult {
         totals
     }
 
-    /// Achieved empirical Spearman rank correlation between variables `i` and `j`.
+    /// Achieved empirical Spearman rank correlation between variables `i` and `j`
+    /// (`NaN` when either index is out of range).
     #[inline]
     pub fn achieved_spearman_at(&self, i: usize, j: usize) -> f64 {
-        self.achieved_spearman[i * self.n_variables + j]
+        matrix_entry(&self.achieved_spearman, self.n_variables, i, j)
     }
 
-    /// Achieved empirical Pearson correlation between variables `i` and `j`.
+    /// Achieved empirical Pearson correlation between variables `i` and `j`
+    /// (`NaN` when either index is out of range).
     #[inline]
     pub fn achieved_pearson_at(&self, i: usize, j: usize) -> f64 {
-        self.achieved_pearson[i * self.n_variables + j]
+        matrix_entry(&self.achieved_pearson, self.n_variables, i, j)
     }
+}
+
+/// Eligible and full residual coordinate sets of one line (synchronized bootstrap).
+type CoordSignature = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+
+/// Maximum `iterations` accepted by the synchronized ODP bootstrap (10⁸).
+pub const SYNCHRONIZED_MAX_ITERATIONS: usize = 100_000_000;
+
+/// Row-major `k × k` entry `(i, j)`, or `NaN` when out of range.
+#[inline]
+fn matrix_entry(matrix: &[f64], k: usize, i: usize, j: usize) -> f64 {
+    if i >= k || j >= k {
+        return f64::NAN;
+    }
+    i.checked_mul(k)
+        .and_then(|row| row.checked_add(j))
+        .and_then(|idx| matrix.get(idx))
+        .copied()
+        .unwrap_or(f64::NAN)
 }
 
 /// Output of [`synchronized_odp_bootstrap`] across `K` aligned lines of business.
@@ -162,18 +186,18 @@ impl SynchronizedBootstrapResult {
         Ok(standalone_sum - aggregate_tvar)
     }
 
-    /// Achieved empirical Spearman rank correlation between lines `i` and `j`.
+    /// Achieved empirical Spearman rank correlation between lines `i` and `j`
+    /// (`NaN` when either index is out of range).
     #[inline]
     pub fn achieved_spearman_at(&self, i: usize, j: usize) -> f64 {
-        let k = self.line_totals.len();
-        self.achieved_spearman[i * k + j]
+        matrix_entry(&self.achieved_spearman, self.line_totals.len(), i, j)
     }
 
-    /// Achieved empirical Pearson correlation between lines `i` and `j`.
+    /// Achieved empirical Pearson correlation between lines `i` and `j`
+    /// (`NaN` when either index is out of range).
     #[inline]
     pub fn achieved_pearson_at(&self, i: usize, j: usize) -> f64 {
-        let k = self.line_totals.len();
-        self.achieved_pearson[i * k + j]
+        matrix_entry(&self.achieved_pearson, self.line_totals.len(), i, j)
     }
 }
 
@@ -385,60 +409,6 @@ impl<'a> SynchronizedBootstrap<'a> {
 }
 
 // ===========================================================================
-// Normal Quantile (Acklam 2003, max relative error < 1.15e-9)
-// ===========================================================================
-
-/// Inverse standard normal CDF `Φ^{-1}(p)` for `p ∈ (0, 1)`.
-pub(crate) fn inv_normal_cdf(p: f64) -> f64 {
-    const A: [f64; 6] = [
-        -3.969_683_028_665_376e1,
-        2.209_460_984_245_205e2,
-        -2.759_285_104_469_687e2,
-        1.383_577_518_672_69e2,
-        -3.066_479_806_614_716e1,
-        2.506_628_277_459_239e0,
-    ];
-    const B: [f64; 5] = [
-        -5.447_609_879_822_406e1,
-        1.615_858_368_580_409e2,
-        -1.556_989_798_598_866e2,
-        6.680_131_188_771_972e1,
-        -1.328_068_155_288_572e1,
-    ];
-    const C: [f64; 6] = [
-        -7.784_894_002_430_293e-3,
-        -3.223_964_580_411_365e-1,
-        -2.400_758_277_161_838e0,
-        -2.549_732_539_343_734e0,
-        4.374_664_141_464_968e0,
-        2.938_163_982_698_783e0,
-    ];
-    const D: [f64; 4] = [
-        7.784_695_709_041_462e-3,
-        3.224_671_290_700_398e-1,
-        2.445_134_137_142_996e0,
-        3.754_408_661_907_416e0,
-    ];
-    const P_LOW: f64 = 0.02425;
-    const P_HIGH: f64 = 1.0 - P_LOW;
-
-    if p < P_LOW {
-        let q = (-2.0 * p.ln()).sqrt();
-        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
-            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
-    } else if p <= P_HIGH {
-        let q = p - 0.5;
-        let r = q * q;
-        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
-            / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
-    } else {
-        let q = (-2.0 * (1.0 - p).ln()).sqrt();
-        -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
-            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
-    }
-}
-
-// ===========================================================================
 // Iman–Conover (1982) / Mildenhall (2006) Batch Rank Permutation
 // ===========================================================================
 
@@ -633,7 +603,9 @@ pub fn synchronized_odp_bootstrap_with_numerics(
     numerics: OdpNumerics,
 ) -> Result<SynchronizedBootstrapResult, ReservingError> {
     numerics.validate()?;
-    if options.iterations == 0 {
+    // Result vectors are pre-sized by `iterations`; bound it so a huge value
+    // returns an error instead of aborting on allocation.
+    if options.iterations == 0 || options.iterations > SYNCHRONIZED_MAX_ITERATIONS {
         return Err(ReservingError::InvalidIterations);
     }
     let k = triangles.len();
@@ -655,7 +627,7 @@ pub fn synchronized_odp_bootstrap_with_numerics(
 
     let mut line_fits = Vec::with_capacity(k);
     let mut pools = Vec::with_capacity(k);
-    let mut coord_signature: Option<Vec<(usize, usize)>> = None;
+    let mut coord_signature: Option<CoordSignature> = None;
     let exclude_saturated = numerics.exclude_zero_residuals
         || options.residual_adjustment == ResidualAdjustment::HatMatrixLeverage;
 
@@ -667,14 +639,18 @@ pub fn synchronized_odp_bootstrap_with_numerics(
             .filter(|r| !(exclude_saturated && r.saturated))
             .map(|r| (r.origin, r.dev))
             .collect();
-        if let Some(ref expected) = coord_signature {
-            if &coords != expected {
+        // Every line must expose the same *full* active cell set (not only the
+        // eligible, non-saturated one): the shared residual slice is sized
+        // from line 0's observed-cell count and replayed into every line.
+        let all_coords: Vec<_> = fit.residuals.iter().map(|r| (r.origin, r.dev)).collect();
+        if let Some((ref expected, ref expected_all)) = coord_signature {
+            if &coords != expected || &all_coords != expected_all {
                 return Err(ReservingError::InvalidParameter(
-                    "synchronized bootstrap requires identical eligible residual coordinates across lines",
+                    "synchronized bootstrap requires identical residual coordinates across lines",
                 ));
             }
         } else {
-            coord_signature = Some(coords);
+            coord_signature = Some((coords, all_coords));
         }
         let (pool, _) = build_adjusted_residual_pool_with(
             &fit,
@@ -688,6 +664,11 @@ pub fn synchronized_odp_bootstrap_with_numerics(
 
     let pool_len = pools[0].len();
     let n_obs = line_fits[0].n_observed;
+    if line_fits.iter().any(|f| f.n_observed != n_obs) {
+        return Err(ReservingError::InvalidParameter(
+            "synchronized bootstrap requires the same observed-cell count across lines",
+        ));
+    }
     let mut rng = DeterministicRng::from_seed(options.seed);
 
     let mut line_totals: Vec<Vec<f64>> = (0..k)

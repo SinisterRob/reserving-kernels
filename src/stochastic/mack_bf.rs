@@ -31,12 +31,25 @@
 //!   `Var(R_hat_i) = E_i^2 · s(z_{d_i})^2 + (1 - z_{d_i})^2 · s(E_i)^2 + s(E_i)^2 · s(z_{d_i})^2`.
 //! * **Total MSEP**: `msep(R_hat_i) = Var(R_i) + Var(R_hat_i)`.
 //!
-//! Across origins `0 <= i < j < n`, shared payout-pattern covariance
-//! `Cov(1 - z_{d_i}, 1 - z_{d_j}) = s(z_{d_i})^2` and optional prior covariance
-//! `Cov(E_i, E_j) = rho_{ij} · s(E_i) · s(E_j)` enter the aggregate MSEP:
+//! Across origins `0 <= i < j < n` (origin `i` older, `d_i > d_j`), shared
+//! payout-pattern covariance `Cov(z_{d_i}, z_{d_j})` and optional prior
+//! covariance `Cov(E_i, E_j) = rho_{ij} · s(E_i) · s(E_j)` enter the aggregate
+//! MSEP:
 //!
-//! `Cov(R_hat_i, R_hat_j) = (E_i E_j + Cov(E_i, E_j)) · Cov(1 - z_{d_i}, 1 - z_{d_j})
+//! `Cov(R_hat_i, R_hat_j) = (E_i E_j + Cov(E_i, E_j)) · Cov(z_{d_i}, z_{d_j})
 //!                          + (1 - z_{d_i})(1 - z_{d_j}) · Cov(E_i, E_j)`.
+//!
+//! The pattern covariance depends on how `z` was estimated:
+//!
+//! * Direct incremental shares (Mack 2008 §4; [`analyze_from_components`] and
+//!   [`BfPayoutEstimator::DirectIncremental`]): `z_k = 1 − Σ_{l>k} ŷ_l` with
+//!   independent `ŷ_l`, so the older origin's shorter tail sum is shared and
+//!   `Cov(z_{d_i}, z_{d_j}) = s(z_{d_i})²`.
+//! * Chain-ladder implied (`z_k = Π_{l≥k} f_l⁻¹`,
+//!   [`BfPayoutEstimator::ChainLadderImplied`]): `ln z_{d_j} = ln z_{d_i} −
+//!   Σ_{d_j ≤ l < d_i} ln f_l` with uncorrelated `f̂_l` (Mack 1993), so
+//!   `Cov(ln z_{d_i}, ln z_{d_j}) = Var(ln z_{d_i})` and, by the delta method,
+//!   `Cov(z_{d_i}, z_{d_j}) = (z_{d_j} / z_{d_i}) · s(z_{d_i})²`.
 
 use crate::deterministic::ldf::{DevelopmentFactorEngine, pct_reported};
 use crate::error::ReservingError;
@@ -162,6 +175,9 @@ pub struct MackBfResult {
 ///
 /// This entry point matches Mack (2008) Tables 1–3 directly when the actuary
 /// supplies judgmental or externally calibrated `s(E_i)`, `s(z_k)`, and `s_k^2`.
+///
+/// Cross-origin pattern covariance follows Mack (2008) for directly estimated
+/// shares: `Cov(z_{d_i}, z_{d_j}) = s(z_{d_i})²` for the older origin `i`.
 pub fn analyze_from_components(
     latest: &[f64],
     prior_ultimate: &[f64],
@@ -170,6 +186,38 @@ pub fn analyze_from_components(
     payout_se: &[f64],
     process_sigma_sq: &[f64],
     prior_correlation: f64,
+) -> Result<MackBfResult, ReservingError> {
+    analyze_components_impl(
+        latest,
+        prior_ultimate,
+        prior_se,
+        payout_z,
+        payout_se,
+        process_sigma_sq,
+        prior_correlation,
+        PatternCovariance::SharedTail,
+    )
+}
+
+/// Cross-origin covariance structure of the estimated payout pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PatternCovariance {
+    /// `z_k = 1 − Σ_{l>k} ŷ_l`, independent `ŷ`: `Cov(z_a, z_b) = s(z_a)²` (`a > b`).
+    SharedTail,
+    /// `z_k = Π_{l≥k} f_l⁻¹`, uncorrelated `f̂`: `Cov(z_a, z_b) = (z_b / z_a) s(z_a)²` (`a > b`).
+    ChainLadderProduct,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn analyze_components_impl(
+    latest: &[f64],
+    prior_ultimate: &[f64],
+    prior_se: &[f64],
+    payout_z: &[f64],
+    payout_se: &[f64],
+    process_sigma_sq: &[f64],
+    prior_correlation: f64,
+    pattern_covariance: PatternCovariance,
 ) -> Result<MackBfResult, ReservingError> {
     let n = latest.len();
     if n < 2
@@ -249,21 +297,31 @@ pub fn analyze_from_components(
     let total_reserve: f64 = reserves.iter().sum();
     let total_process_variance: f64 = process_variance.iter().sum();
 
-    // Cross-origin covariances for 0 <= i < j < n:
-    // origin i is older (d_i > d_j), so shared future pattern columns are k = d_i+1..n-1,
-    // whose cumulative variance is s(z_{d_i})^2.
+    // Cross-origin covariances for 0 <= i < j < n: origin i is older
+    // (d_i > d_j), so the pattern uncertainty shared by both reserves is that
+    // of z_{d_i} (see the module docs for the two covariance structures).
     let mut total_covariance = 0.0;
     for i in 0..n {
         let d_i = n - 1 - i;
         let q_i = 1.0 - payout_z[d_i];
         let e_i = prior_ultimate[i];
-        let cov_z_ij = payout_se[d_i] * payout_se[d_i];
+        let var_z_i = payout_se[d_i] * payout_se[d_i];
 
         for j in (i + 1)..n {
             let d_j = n - 1 - j;
             let q_j = 1.0 - payout_z[d_j];
             let e_j = prior_ultimate[j];
             let cov_e_ij = prior_correlation * prior_se[i] * prior_se[j];
+            let cov_z_ij = match pattern_covariance {
+                PatternCovariance::SharedTail => var_z_i,
+                PatternCovariance::ChainLadderProduct => {
+                    if payout_z[d_i] > 0.0 {
+                        (payout_z[d_j] / payout_z[d_i]) * var_z_i
+                    } else {
+                        0.0
+                    }
+                }
+            };
 
             let cov_r_ij = (e_i * e_j + cov_e_ij) * cov_z_ij + q_i * q_j * cov_e_ij;
             total_covariance += 2.0 * cov_r_ij;
@@ -407,13 +465,16 @@ pub fn analyze_from_triangle(
         y_raw[k] = s_sum / e_sum;
     }
 
+    // Normalisation of the direct shares so that z_{n-1} = 1. Sum only
+    // non-negative shares when clamping negative increments so normalization
+    // remains consistent under AllowNegativeIncrements.
+    let pos_sum: f64 = y_raw.iter().map(|&v| v.max(0.0)).sum();
+    let direct_scale = if pos_sum > 0.0 { 1.0 / pos_sum } else { 1.0 };
+
     // Build cumulative payout pattern z_k (z_{n-1} = 1.0).
     let payout_z: Vec<f64> = match options.payout_estimator {
         BfPayoutEstimator::DirectIncremental => {
-            // Sum only non-negative shares when clamping negative increments so
-            // normalization remains consistent under AllowNegativeIncrements.
-            let pos_sum: f64 = y_raw.iter().map(|&v| v.max(0.0)).sum();
-            let scale = if pos_sum > 0.0 { 1.0 / pos_sum } else { 1.0 };
+            let scale = direct_scale;
             let mut z = vec![0.0; n];
             let mut cum = 0.0;
             for k in 0..n {
@@ -464,13 +525,23 @@ pub fn analyze_from_triangle(
         s_sq[0].max(0.0)
     };
 
-    let payout_se = match options.payout_estimator {
-        BfPayoutEstimator::DirectIncremental => direct_payout_se(&s_sq, &vol_k),
-        BfPayoutEstimator::ChainLadderImplied => {
-            chain_ladder_payout_se(triangle, &payout_z, options.monotonicity_policy)?
-        }
+    let (payout_se, pattern_covariance) = match options.payout_estimator {
+        // z is built from the normalised shares ŷ_k · scale, so its standard
+        // error is the share SE times the same scale. This keeps s(z) — like
+        // z itself — invariant to a uniform rescaling of the priors E_i.
+        BfPayoutEstimator::DirectIncremental => (
+            direct_payout_se(&s_sq, &vol_k)
+                .into_iter()
+                .map(|se| se * direct_scale)
+                .collect(),
+            PatternCovariance::SharedTail,
+        ),
+        BfPayoutEstimator::ChainLadderImplied => (
+            chain_ladder_payout_se(triangle, &payout_z, options.monotonicity_policy)?,
+            PatternCovariance::ChainLadderProduct,
+        ),
     };
-    analyze_from_components(
+    analyze_components_impl(
         &latest,
         prior_ultimate,
         prior_se,
@@ -478,5 +549,6 @@ pub fn analyze_from_triangle(
         &payout_se,
         &s_sq,
         options.prior_correlation,
+        pattern_covariance,
     )
 }

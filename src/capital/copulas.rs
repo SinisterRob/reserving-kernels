@@ -22,97 +22,11 @@ use crate::capital::correlation::{
     rank_match_reorder, validate_and_convert_correlation_matrix,
 };
 use crate::error::ReservingError;
-use crate::special::ln_gamma;
 use crate::stochastic::bootstrap_odp::DeterministicRng;
 
 pub use crate::capital::correlation::repair_correlation_matrix;
-
-// ===========================================================================
-// Special Functions: Regularized Incomplete Beta & Student-t CDF
-// ===========================================================================
-
-/// Evaluate the regularized incomplete beta function `I_x(a, b)` for
-/// `x ∈ [0, 1]`, `a > 0`, `b > 0` via Lentz's modified continued fraction.
-pub(crate) fn regularized_incomplete_beta(x: f64, a: f64, b: f64) -> f64 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    if x >= 1.0 {
-        return 1.0;
-    }
-    let ln_bt = ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (-x).ln_1p();
-    let bt = ln_bt.exp();
-    if x < (a + 1.0) / (a + b + 2.0) {
-        bt * betacf(a, b, x) / a
-    } else {
-        1.0 - bt * betacf(b, a, 1.0 - x) / b
-    }
-}
-
-fn betacf(a: f64, b: f64, x: f64) -> f64 {
-    const MAX_ITER: usize = 400;
-    const EPS: f64 = 3.0e-14;
-    const FPMIN: f64 = 1.0e-300;
-
-    let qab = a + b;
-    let qap = a + 1.0;
-    let qam = a - 1.0;
-    let mut c = 1.0;
-    let mut d = 1.0 - qab * x / qap;
-    if d.abs() < FPMIN {
-        d = FPMIN;
-    }
-    d = 1.0 / d;
-    let mut h = d;
-
-    for m in 1..=MAX_ITER {
-        let mf = m as f64;
-        let m2 = 2.0 * mf;
-        // Even step.
-        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2));
-        d = 1.0 + aa * d;
-        if d.abs() < FPMIN {
-            d = FPMIN;
-        }
-        c = 1.0 + aa / c;
-        if c.abs() < FPMIN {
-            c = FPMIN;
-        }
-        d = 1.0 / d;
-        h *= d * c;
-
-        // Odd step.
-        let aa = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2));
-        d = 1.0 + aa * d;
-        if d.abs() < FPMIN {
-            d = FPMIN;
-        }
-        c = 1.0 + aa / c;
-        if c.abs() < FPMIN {
-            c = FPMIN;
-        }
-        d = 1.0 / d;
-        let del = d * c;
-        h *= del;
-        if (del - 1.0).abs() < EPS {
-            break;
-        }
-    }
-    h
-}
-
-/// Student-$t$ cumulative distribution function `F_{t_ν}(x)` for `ν > 0`.
-pub fn student_t_cdf(x: f64, nu: f64) -> f64 {
-    if !x.is_finite() || !nu.is_finite() || nu <= 0.0 {
-        return f64::NAN;
-    }
-    if nu > 1.0e8 {
-        return crate::special::normal_cdf(x);
-    }
-    let t_arg = nu / (nu + x * x);
-    let ib = regularized_incomplete_beta(t_arg, 0.5 * nu, 0.5);
-    if x >= 0.0 { 1.0 - 0.5 * ib } else { 0.5 * ib }
-}
+/// Student-$t$ CDF (shared crate-wide special-function implementation).
+pub use crate::special::student_t_cdf;
 
 /// Exact analytical symmetric upper/lower tail-dependence coefficient
 /// `λ_U = λ_L = 2 * F_{t_{ν+1}}(-sqrt((ν + 1)(1 - ρ) / (1 + ρ)))`

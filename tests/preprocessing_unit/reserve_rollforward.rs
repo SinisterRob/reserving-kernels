@@ -43,3 +43,32 @@ fn rollforward_rejects_shape_mismatch() {
         Err(ReservingError::ShapeMismatch)
     );
 }
+
+#[test]
+fn between_valuations_accepts_a_new_origin_with_zero_opening_position() {
+    let prior = Triangle::from_rows(&[&[100.0, 160.0][..], &[120.0][..]]).unwrap();
+    let current = Triangle::from_rows(&[
+        &[100.0, 160.0, 170.0][..],
+        &[120.0, 190.0][..],
+        &[130.0][..],
+    ])
+    .unwrap();
+    let prior_cl = prior.chain_ladder().unwrap();
+    let current_cl = current.chain_ladder().unwrap();
+    let report = ReserveRollForward::between(&prior, &prior_cl, &current, &current_cl).unwrap();
+    assert_eq!(report.by_origin.len(), 3);
+    let new_origin = &report.by_origin[2];
+    assert_eq!(new_origin.old_ultimate, 0.0);
+    assert_eq!(new_origin.old_latest, 0.0);
+    assert_eq!(new_origin.new_latest, 130.0);
+    for row in report
+        .by_origin
+        .iter()
+        .chain(std::iter::once(&report.total))
+    {
+        let lhs = row.old_reserve + row.change_in_ultimate - row.paid_or_reported_activity;
+        assert!((lhs - row.new_reserve).abs() < 1e-9);
+    }
+    // Dropping an origin is still a shape error.
+    assert!(ReserveRollForward::between(&current, &current_cl, &prior, &prior_cl).is_err());
+}

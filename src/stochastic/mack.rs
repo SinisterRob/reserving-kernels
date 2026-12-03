@@ -143,30 +143,7 @@ fn sigma_sq_vec(t: &TriangleView<'_>, f: &[f64]) -> Vec<f64> {
         }
         // valid < 2 remains None for Mack's extrapolation below.
     }
-    // Extrapolate missing links using Mack's min-rule.
-    let mut out = vec![0.0; n - 1];
-    for k in 0..n - 1 {
-        if let Some(val) = s[k] {
-            out[k] = val;
-        } else if k >= 2 {
-            let a = out[k - 1];
-            let b = out[k - 2];
-            out[k] = if a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 {
-                if a >= b { b } else { (a * (a / b)).max(0.0) }
-            } else {
-                0.0
-            };
-        } else if k == 1 {
-            out[k] = if out[0].is_finite() {
-                out[0].max(0.0)
-            } else {
-                f64::NAN
-            };
-        } else {
-            out[k] = f64::NAN;
-        }
-    }
-    out
+    extrapolate_missing_sigma(&s)
 }
 
 fn sigma_sq_vec_observed_counts(
@@ -210,33 +187,42 @@ fn sigma_sq_vec_observed_counts(
     extrapolate_missing_sigma(&s)
 }
 
+/// Fill links with fewer than two usable pairs (`None`) by Mack's (1993)
+/// min-rule `σ²_k = min(σ⁴_{k−1}/σ²_{k−2}, σ²_{k−1}, σ²_{k−2})` on the two
+/// immediately preceding links (`σ²_1 = σ²_0` when only one precedes).
+///
+/// This is the single σ² extrapolation used by every Mack entry point. A
+/// non-finite neighbour propagates `NaN` (checked entry points then reject the
+/// fit) instead of silently extrapolating to `0`; a zero neighbour gives `0`.
 fn extrapolate_missing_sigma(sigma_sq: &[Option<f64>]) -> Vec<f64> {
-    let mut out = vec![0.0; sigma_sq.len()];
+    let mut out = vec![f64::NAN; sigma_sq.len()];
     for k in 0..sigma_sq.len() {
-        if let Some(val) = sigma_sq[k] {
-            out[k] = val;
-            continue;
-        }
-        let mut last_two = [None, None];
-        for &value in &out[..k] {
-            if value.is_finite() && value >= 0.0 {
-                last_two[0] = last_two[1];
-                last_two[1] = Some(value);
-            }
-        }
-        out[k] = match last_two {
-            [Some(b), Some(a)] => {
-                if a > 0.0 && b > 0.0 {
-                    if a >= b { b } else { (a * (a / b)).max(0.0) }
+        out[k] = match sigma_sq[k] {
+            Some(val) => val,
+            None if k >= 2 => mack_min_rule(out[k - 1], out[k - 2]),
+            None if k == 1 => {
+                if out[0].is_finite() {
+                    out[0].max(0.0)
                 } else {
-                    0.0
+                    f64::NAN
                 }
             }
-            [None, Some(a)] => a,
-            _ => f64::NAN,
+            None => f64::NAN,
         };
     }
     out
+}
+
+/// Mack's min-rule `min(a²/b, a, b)` for `a = σ²_{k−1}`, `b = σ²_{k−2}`.
+#[inline]
+fn mack_min_rule(a: f64, b: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() {
+        f64::NAN
+    } else if a > 0.0 && b > 0.0 {
+        if a >= b { b } else { a * (a / b) }
+    } else {
+        0.0
+    }
 }
 
 /// Run the full Mack analysis without validation.
@@ -246,16 +232,24 @@ fn extrapolate_missing_sigma(sigma_sq: &[Option<f64>]) -> Vec<f64> {
 /// chain-ladder development uncertainty — tail uncertainty is not modelled.
 /// Use [`analyze_with_tail_uncertainty`] to include Mack (1999) tail variance.
 ///
-/// Prefer [`analyze`] at external ingress boundaries.
+/// Prefer [`analyze`] at external ingress boundaries. Never panics: a view
+/// whose `data.len() != n_origins * n_devs` (see
+/// [`TriangleView::is_well_formed`]) yields an all-`NaN` result.
 pub fn analyze_unchecked(t: &TriangleView<'_>, tail: f64) -> Mack {
     analyze_with_tail_spec_unchecked(t, MackTailSpec::fixed(tail))
 }
 
 /// Run the full Mack (1993 / 1999) analysis with an explicit [`MackTailSpec`]
 /// without validation.
+///
+/// Never panics: a view that is not [well formed](TriangleView::is_well_formed)
+/// yields an all-`NaN` result of the usual lengths.
 pub fn analyze_with_tail_spec_unchecked(t: &TriangleView<'_>, tail_spec: MackTailSpec) -> Mack {
     let n = t.n_origins.min(t.n_devs);
     let m = n.saturating_sub(1);
+    if !t.is_well_formed() {
+        return nan_mack(n);
+    }
     let tail = tail_spec.tail_factor;
     let tail_se_sq = tail_spec.tail_se * tail_spec.tail_se;
 
@@ -792,6 +786,13 @@ impl MackOptions {
 
 /// Run generalized Mack (1993 / 1999) / Murphy (1994) analysis with explicit
 /// `alpha` weighting and optional cell weight/exclusion mask.
+///
+/// Zero cells follow [`analyze`]: a pair `C_{i,k} = 0 → C_{i,k+1} > 0` whose
+/// start cell has positive weight returns
+/// [`ReservingError::ZeroToPositiveDevelopment`] (mask it with weight `0.0`
+/// to exclude it), and zero → zero pairs are skipped and not counted in the
+/// σ² degrees of freedom. With `alpha = 1` and all-ones weights the result
+/// equals [`analyze_with_tail_uncertainty_and_policy`] up to rounding.
 pub fn analyze_with_options(
     t: &TriangleView<'_>,
     options: &MackOptions,
@@ -832,8 +833,20 @@ pub fn analyze_with_options(
         options
             .weights
             .as_ref()
-            .map_or(1.0, |w| w[i * t.n_devs + k])
+            .map_or(1.0, |w| w.get(i * t.n_devs + k).copied().unwrap_or(0.0))
     };
+
+    // Same zero-to-positive rule as `analyze` (and in the same origin-major
+    // order), applied to every pair whose start cell carries positive weight:
+    // a pair `0 -> C > 0` has no defined link ratio. Weight-0 cells are the
+    // caller's explicit exclusions and are skipped. Zero -> zero pairs carry no
+    // ratio information and are skipped below (not counted in the σ² dof).
+    // Negative cells are rejected by `validate_triangle`.
+    if let Some(pair) =
+        zero_to_positive_pairs(t, (1..=n).rev()).find(|p| cell_w(p.origin, p.from_dev) > 0.0)
+    {
+        return Err(zero_to_positive_error(pair));
+    }
 
     let n_steps = n - 1;
     let mut ldf = vec![1.0; n_steps];
@@ -1016,6 +1029,23 @@ pub fn analyze_with_options(
     };
     validate_mack_result(&result)?;
     Ok(result)
+}
+
+/// All-`NaN` result for malformed input to the unchecked kernels.
+fn nan_mack(n: usize) -> Mack {
+    let m = n.saturating_sub(1);
+    Mack {
+        ldf: vec![f64::NAN; m],
+        sigma_sq: vec![f64::NAN; m],
+        ultimate: vec![f64::NAN; n],
+        reserve: vec![f64::NAN; n],
+        standard_error: vec![f64::NAN; n],
+        cv: vec![f64::NAN; n],
+        total_reserve: f64::NAN,
+        total_mse: f64::NAN,
+        total_standard_error: f64::NAN,
+        total_cv: f64::NAN,
+    }
 }
 
 fn validate_mack_result(result: &Mack) -> Result<(), ReservingError> {

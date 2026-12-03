@@ -57,3 +57,29 @@ fn bundle_allows_optional_bf_and_cape_cod_inputs() {
     );
     assert_eq!(bundle.validation.warnings.len(), 2);
 }
+
+#[test]
+fn triangle_exhibit_honours_allow_negative_increments_policy() {
+    // Incurred-style triangle with a downward development (case release).
+    let tri = Triangle::from_rows(&[
+        &[1000.0, 1500.0, 1450.0, 1460.0][..],
+        &[1200.0, 1800.0, 1750.0][..],
+        &[1500.0, 2100.0][..],
+        &[1800.0][..],
+    ])
+    .unwrap();
+    let strict = tri.clone().with_monotonicity(MonotonicityPolicy::Strict);
+    assert!(strict.exhibit(None, None, 1.0).is_err());
+    let lenient = tri.with_monotonicity(MonotonicityPolicy::AllowNegativeIncrements);
+    assert!(lenient.chain_ladder().is_ok());
+    let bundle = lenient
+        .exhibit(None, None, 1.0)
+        .expect("policy-aware exhibit");
+    assert_eq!(bundle.projections.rows.len(), 4);
+    // Optional sections either succeed or are reported, never silently dropped.
+    assert_eq!(
+        bundle.validation.ok,
+        bundle.mack.is_some() && bundle.brosius.is_some()
+    );
+    assert_eq!(bundle.validation.ok, bundle.validation.errors.is_empty());
+}

@@ -1,4 +1,4 @@
-//! Hertig (1985) exact closed-form log-normal link-ratio reserving model.
+//! Hertig (1985) closed-form log-normal link-ratio reserving model.
 //!
 //! Implements:
 //!
@@ -10,14 +10,22 @@
 //! $$\ln\left(\frac{C_{i,k+1}}{C_{i,k}}\right) \sim \mathcal{N}(\mu_k, \sigma_k^2)$$
 //!
 //! Because the future cumulative development factor for origin $i$ is a product
-//! of independent log-normal link ratios, $\ln(U_i / C_{i, n-1-i})$ is **exact
-//! Gaussian** with predictive mean $M_i = \sum_{k=n-1-i}^{n-2} \hat{\mu}_k$ and
+//! of independent log-normal link ratios, $\ln(U_i / C_{i, n-1-i})$ is Gaussian
+//! with predictive mean $M_i = \sum_{k=n-1-i}^{n-2} \hat{\mu}_k$ and
 //! predictive variance:
 //!
 //! $$V_i = \sum_{k=n-1-i}^{n-2} \hat{\sigma}_k^2 \left(1 + \frac{\mathbb{I}_{\text{param}}}{n_k}\right)$$
 //!
-//! yielding **exact closed-form** mean, variance, skewness, cross-origin
-//! covariance, and skewed quantiles without Monte Carlo simulation.
+//! yielding closed-form mean, variance, skewness, cross-origin covariance and
+//! quantiles without Monte Carlo simulation.
+//!
+//! These moments are exact only for **known** $\sigma_k^2$: the estimates
+//! $\hat{\sigma}_k^2$ are plugged in (their own sampling error is ignored, so
+//! with few link ratios the predictive distribution is too thin-tailed — a
+//! Student-$t$ rather than Gaussian predictive would be exact), the last link's
+//! $\hat{\sigma}^2$ is extrapolated by Mack's min-rule, and the aggregate
+//! quantile is a Fenton–Wilkinson approximation. At least a 3x3 triangle is
+//! required so that some link has two observed ratios.
 
 use crate::capital::dependence::inv_normal_cdf;
 use crate::error::ReservingError;
@@ -60,28 +68,28 @@ pub struct HertigResult {
     pub log_mean: Vec<f64>,
     /// Predictive log-development variance $V_i$ per origin, length $n$.
     pub log_variance: Vec<f64>,
-    /// Exact analytical expected ultimate $E\[U_i\]$ per origin, length $n$.
+    /// Closed-form expected ultimate $E\[U_i\]$ per origin, length $n$.
     pub ultimate: Vec<f64>,
-    /// Exact analytical expected reserve $E\[R_i\] = E\[U_i\] - C_{i, n-1-i}$ per origin, length $n$.
+    /// Closed-form expected reserve $E\[R_i\] = E\[U_i\] - C_{i, n-1-i}$ per origin, length $n$.
     pub reserve: Vec<f64>,
-    /// Exact analytical reserve variance $\mathrm{Var}(R_i)$ per origin, length $n$.
+    /// Closed-form reserve variance $\mathrm{Var}(R_i)$ per origin, length $n$.
     pub variance: Vec<f64>,
-    /// Exact analytical reserve standard error per origin, length $n$.
+    /// Closed-form reserve standard error per origin, length $n$.
     pub standard_error: Vec<f64>,
-    /// Exact analytical reserve skewness per origin, length $n$.
+    /// Closed-form reserve skewness per origin, length $n$.
     pub skewness: Vec<f64>,
     /// Total expected reserve across all origins.
     pub total_reserve: f64,
-    /// Exact total reserve variance (including cross-origin parameter covariance).
+    /// Closed-form total reserve variance (including cross-origin parameter covariance).
     pub total_variance: f64,
-    /// Exact total reserve standard error.
+    /// Closed-form total reserve standard error.
     pub total_standard_error: f64,
     /// Total coefficient of variation.
     pub total_cv: f64,
 }
 
 impl HertigResult {
-    /// Exact closed-form reserve quantile at probability `p` in `(0, 1)` for origin `origin`.
+    /// Closed-form (plug-in) reserve quantile at probability `p` in `(0, 1)` for origin `origin`.
     pub fn origin_reserve_quantile(&self, origin: usize, p: f64) -> Result<f64, ReservingError> {
         if origin >= self.latest.len() {
             return Err(ReservingError::ShapeMismatch);
@@ -141,9 +149,11 @@ pub fn analyze(
     }
 
     let n = t.n_origins;
-    if n < 2 {
+    if n < 3 {
+        // A 2x2 triangle has a single link ratio: sigma^2 cannot be estimated
+        // or extrapolated, and a zero standard error would be silently wrong.
         return Err(ReservingError::InvalidParameter(
-            "triangle must be at least 2x2",
+            "Hertig variance estimation requires at least a 3x3 triangle",
         ));
     }
     let n_links = n - 1;
@@ -234,7 +244,7 @@ pub fn analyze(
         skewness[i] = skew_i;
     }
 
-    // Exact aggregate variance including bivariate log-normal cross-origin covariance.
+    // Aggregate variance including bivariate log-normal cross-origin covariance.
     let mut total_variance: f64 = variance.iter().sum();
     if options.include_parameter_error {
         for i in 1..n {

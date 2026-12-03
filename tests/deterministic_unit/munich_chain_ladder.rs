@@ -67,3 +67,59 @@ fn munich_chain_ladder_reduces_paid_incurred_gap_on_quarg_mack_2004() {
         mcl.traditional_total_ultimate_gap()
     );
 }
+
+/// Pinned Quarg–Mack (2004) ultimates under the reference default
+/// (log-linear σ/τ extrapolation).
+///
+/// * The crate's λ (0.636 / 0.436) matches the published paper; the
+///   chainladder-python 0.9.2 oracle reports 0.618 / 0.406 (an oracle quirk),
+///   so ultimates are compared to it within 0.2% rather than exactly.
+/// * Oracle (`MunichAdjustment`, `sigma_interpolation="log-linear"`) paid
+///   ultimates: 2131.0, 2381.5731, 4613.0512, 6137.8102, 4956.8846,
+///   4673.5966, 7571.4087.
+#[test]
+fn munich_log_linear_default_matches_reference_ultimates() {
+    let d = reserving_kernels::datasets::quarg_mack_2004();
+    let mcl = project(&d.paid.view(), &d.incurred.view(), 1.0, 1.0).unwrap();
+    assert!((mcl.lambda_paid - 0.636_021).abs() < 1e-6);
+    assert!((mcl.lambda_incurred - 0.436_187).abs() < 1e-6);
+
+    let pinned_paid = [
+        2131.0, 2381.8386, 4609.6235, 6133.6516, 4954.3102, 4671.8878, 7561.2197,
+    ];
+    let pinned_incurred = [
+        2174.0, 2443.3314, 4632.3253, 6180.0192, 4955.0701, 4669.756, 7653.3216,
+    ];
+    let oracle_paid = [
+        2131.0, 2381.5731, 4613.0512, 6137.8102, 4956.8846, 4673.5966, 7571.4087,
+    ];
+    let oracle_incurred = [
+        2174.0, 2443.5787, 4628.4826, 6175.2939, 4948.9264, 4661.698, 7659.3132,
+    ];
+    for i in 0..7 {
+        assert!(
+            (mcl.paid_ultimates[i] - pinned_paid[i]).abs() < 1e-3,
+            "paid {i}"
+        );
+        assert!(
+            (mcl.incurred_ultimates[i] - pinned_incurred[i]).abs() < 1e-3,
+            "inc {i}"
+        );
+        assert!(((mcl.paid_ultimates[i] - oracle_paid[i]) / oracle_paid[i]).abs() < 2e-3);
+        assert!(
+            ((mcl.incurred_ultimates[i] - oracle_incurred[i]) / oracle_incurred[i]).abs() < 2e-3
+        );
+    }
+
+    // The pre-0.7 Mack min-rule remains available and gives the old numbers.
+    let legacy = project_with_sigma_extrapolation(
+        &d.paid.view(),
+        &d.incurred.view(),
+        1.0,
+        1.0,
+        SigmaExtrapolation::MackMinRule,
+    )
+    .unwrap();
+    assert!((legacy.paid_ultimates[6] - 7504.5759).abs() < 1e-3);
+    assert_eq!(legacy.sigma_paid[5], legacy.sigma_paid[3]);
+}

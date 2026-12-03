@@ -189,9 +189,21 @@ impl std::fmt::Display for MicroReservingResult {
     }
 }
 
+/// Newton iteration cap for the reporting-delay rate.
+const RHO_MAX_ITER: usize = 100;
+/// Lower bound on the reporting-delay rate during the Newton iteration.
+const RHO_MIN: f64 = 1e-6;
+/// Largest admissible expected number of interim payments per open claim
+/// (`h_pay / h_settle`): the simulators draw payments one at a time, so a
+/// larger ratio would make a single claim take unbounded time.
+pub const MAX_EXPECTED_INTERIM_PAYMENTS: f64 = 1.0e6;
+
 /// Fit an Antonio & Plat (2014) [`MicroReservingModel`] from an observed
 /// individual-claim event log up to `valuation_time` across `n_periods` unit
 /// accident periods `[0, 1), ..., [n_periods - 1, n_periods)`.
+///
+/// Returns [`ReservingError::InvalidParameter`] if the right-truncated
+/// reporting-delay MLE does not converge to an interior maximum.
 pub fn fit_from_claims(
     claims: &[ClaimRecord],
     valuation_time: f64,
@@ -227,8 +239,13 @@ pub fn fit_from_claims(
     } else {
         10.0
     };
-    // Damped Newton-Raphson for right-truncated exponential MLE.
-    for _ in 0..40 {
+    // Damped Newton-Raphson for right-truncated exponential MLE. The
+    // log-likelihood is strictly concave in rho (ln rho − ln(1 − e^{−rho T}) is
+    // minus the log of a Laplace transform), so Newton converges whenever an
+    // interior maximum exists; anything else is reported as an error rather
+    // than silently returning the last iterate.
+    let mut rho_converged = false;
+    for _ in 0..RHO_MAX_ITER {
         let mut grad = 0.0;
         let mut hess = 0.0;
         for (&r, &cap) in delays.iter().zip(truncs.iter()) {
@@ -238,14 +255,26 @@ pub fn fit_from_claims(
             grad += 1.0 / rho - r - (cap * ex) / one_minus_ex;
             hess += -1.0 / (rho * rho) + (cap * cap * ex) / (one_minus_ex * one_minus_ex);
         }
-        if !hess.is_finite() || hess >= -1e-15 {
+        if !grad.is_finite() || !hess.is_finite() || hess >= -1e-15 {
             break;
         }
         let step = (grad / hess).clamp(-0.5 * rho, 0.5 * rho);
-        rho = (rho - step).max(1e-6);
-        if step.abs() < 1e-10 * rho {
+        let next = (rho - step).max(RHO_MIN);
+        if next <= RHO_MIN && grad < 0.0 {
+            // The score still points below the floor: no interior MLE (the
+            // delays look uniform on their truncation windows).
             break;
         }
+        rho = next;
+        if step.abs() < 1e-10 * rho {
+            rho_converged = true;
+            break;
+        }
+    }
+    if !rho_converged || !rho.is_finite() {
+        return Err(ReservingError::InvalidParameter(
+            "reporting-delay MLE did not converge (no interior maximum or iteration cap reached)",
+        ));
     }
 
     // 2. Truncation-corrected NHPP occurrence intensities per period k.
@@ -378,6 +407,11 @@ fn simulate_single_open_claim(
 
 /// Simulate RBNS and IBNR reserve distributions from a fitted [`MicroReservingModel`]
 /// and the observed claim log as of `valuation_time`.
+///
+/// Returns [`ReservingError::InvalidParameter`] when
+/// `interim_payment_hazard / settlement_hazard` exceeds
+/// [`MAX_EXPECTED_INTERIM_PAYMENTS`] (each simulated claim would need that many
+/// draws on average).
 pub fn simulate_reserves(
     claims: &[ClaimRecord],
     model: &MicroReservingModel,
@@ -404,8 +438,10 @@ pub fn simulate_reserves(
         .count();
 
     let expected_ibnr = model.expected_ibnr_count(valuation_time);
-    let p_interim =
-        model.interim_payment_hazard / (model.interim_payment_hazard + model.settlement_hazard);
+    if !expected_ibnr.is_finite() || expected_ibnr > 1.0e9 {
+        return Err(ReservingError::NotFinite);
+    }
+    let p_interim = interim_probability(model)?;
     let mut rng = DeterministicRng::from_seed(seed);
 
     let mut total_draws = Vec::with_capacity(n_simulations);
@@ -476,12 +512,7 @@ pub fn simulate_synthetic_portfolio(
     let mut next_id = 1u64;
 
     let total_rate = model.interim_payment_hazard + model.settlement_hazard;
-    let p_interim = model.interim_payment_hazard / total_rate;
-    if !(p_interim < 1.0) {
-        return Err(ReservingError::InvalidParameter(
-            "interim_payment_hazard / settlement_hazard ratio is too large to simulate",
-        ));
-    }
+    let p_interim = interim_probability(model)?;
 
     for (k, &lam) in model.occurrence_intensities.iter().enumerate() {
         let a = k as f64;
@@ -562,6 +593,21 @@ pub fn simulate_synthetic_portfolio(
     }
 
     Ok((observed, true_rbns, true_ibnr))
+}
+
+/// Probability that the next event on an open claim is an interim payment,
+/// rejecting hazard ratios whose geometric payment count would make the
+/// one-payment-at-a-time simulation effectively unbounded.
+fn interim_probability(model: &MicroReservingModel) -> Result<f64, ReservingError> {
+    let ratio = model.interim_payment_hazard / model.settlement_hazard;
+    let p_interim =
+        model.interim_payment_hazard / (model.interim_payment_hazard + model.settlement_hazard);
+    if !(ratio <= MAX_EXPECTED_INTERIM_PAYMENTS) || !(p_interim < 1.0) {
+        return Err(ReservingError::InvalidParameter(
+            "interim_payment_hazard / settlement_hazard ratio is too large to simulate",
+        ));
+    }
+    Ok(p_interim)
 }
 
 #[derive(Default)]

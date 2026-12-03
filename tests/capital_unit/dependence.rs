@@ -114,6 +114,45 @@ fn iman_conover_rejects_non_positive_definite_matrix() {
 }
 
 #[test]
+fn iman_conover_higham_repair_with_zero_eigenvalue_floor_still_samples() {
+    use reserving_kernels::capital::correlation::{CorrelationRepair, HighamOptions};
+    let a: Vec<f64> = (0..40).map(f64::from).collect();
+    let b: Vec<f64> = (0..40).map(|i| f64::from((i * 7) % 40)).collect();
+    let c: Vec<f64> = (0..40).map(|i| f64::from((i * 13) % 40)).collect();
+    #[rustfmt::skip]
+    let bad = [
+        1.0,  0.9,  0.9,
+        0.9,  1.0, -0.9,
+        0.9, -0.9,  1.0,
+    ];
+    for delta in [0.0, 1e-8] {
+        let opts = HighamOptions {
+            min_eigenvalue: delta,
+            ..HighamOptions::default()
+        };
+        let res = iman_conover_with_repair(
+            &[&a, &b, &c],
+            &bad,
+            CorrelationType::LatentGaussian,
+            7,
+            CorrelationRepair::Higham(opts),
+        )
+        .unwrap_or_else(|e| panic!("δ = {delta}: repair opted in but sampling failed: {e:?}"));
+        assert!(res.repair_frobenius_distance.is_some_and(|d| d > 0.0));
+    }
+    assert!(
+        iman_conover_with_repair(
+            &[&a, &b, &c],
+            &bad,
+            CorrelationType::LatentGaussian,
+            7,
+            CorrelationRepair::Reject,
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn iman_conover_reports_pearson_correlations_at_extreme_monetary_scales() {
     let base = [-2.0, -1.0, 0.0, 1.0, 2.0];
     let large = base.map(|v| v * 8e307);
@@ -183,6 +222,20 @@ fn synchronized_bootstrap_preserves_positive_dependence_on_comonotonic_lines() {
         sync.achieved_spearman[1]
     );
     assert!(sync.std_dev_diversification_benefit >= 0.0);
+    assert_eq!(sync.achieved_spearman_at(0, 1), sync.achieved_spearman[1]);
+    assert!(sync.achieved_spearman_at(2, 0).is_nan());
+    assert!(sync.achieved_pearson_at(0, usize::MAX).is_nan());
+
+    for iterations in [0, SYNCHRONIZED_MAX_ITERATIONS + 1, usize::MAX] {
+        let opts = OdpBootstrapOptions::shapland(iterations, 1);
+        let r = std::panic::catch_unwind(|| {
+            synchronized_odp_bootstrap(&[t1.view(), t2.view()], &[1.0, 1.0], opts)
+        });
+        assert!(
+            matches!(r, Ok(Err(ReservingError::InvalidIterations))),
+            "iterations = {iterations}"
+        );
+    }
 }
 
 #[test]

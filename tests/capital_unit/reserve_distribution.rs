@@ -127,3 +127,45 @@ fn empirical_scoring_rules_satisfy_exact_identities() {
         Err(ReservingError::InvalidProbability { value: 0.0 })
     );
 }
+
+#[test]
+fn rvar_never_panics_on_adjacent_float_bands_and_returns_an_order_statistic() {
+    use reserving_kernels::capital::capital_allocation::euler_rvar_allocation;
+    // Regression: when `p_low * n` and `p_high * n` round to the same integer
+    // k, `lo_idx = k > hi_idx = k - 1` used to panic inside select_nth.
+    let mut panics = 0usize;
+    for n in [3usize, 10, 100, 1000, 4096] {
+        let values: Vec<f64> = (0..n).map(|i| ((i * 7919) % n) as f64).collect();
+        let other: Vec<f64> = values.iter().map(|v| 2.0 * v + 1.0).collect();
+        for k in 0..n {
+            let p_low = k as f64 / n as f64;
+            let p_high = p_low.next_up();
+            if p_high > 1.0 {
+                continue;
+            }
+            let r = std::panic::catch_unwind(|| rvar(&values, p_low, p_high));
+            let Ok(result) = r else {
+                panics += 1;
+                continue;
+            };
+            let v = result.expect("rvar on a valid tiny band");
+            // A band inside one probability cell is a single order statistic.
+            assert!(
+                values.contains(&v),
+                "n={n} k={k}: {v} is not a sample value"
+            );
+            let alloc = std::panic::catch_unwind(|| {
+                euler_rvar_allocation(&[&values, &other], p_low, p_high)
+            });
+            assert!(
+                alloc.is_ok(),
+                "euler_rvar_allocation panicked at n={n} k={k}"
+            );
+        }
+    }
+    assert_eq!(panics, 0);
+    // Exact single-cell bands return the cell's order statistic.
+    let sample = [10.0, 20.0, 30.0, 40.0, 50.0];
+    assert_eq!(rvar(&sample, 0.41, 0.59).unwrap(), 30.0);
+    assert!(close(rvar(&sample, 0.2, 0.6).unwrap(), 25.0));
+}

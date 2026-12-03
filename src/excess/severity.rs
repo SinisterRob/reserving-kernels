@@ -215,16 +215,12 @@ pub(crate) fn lognormal_lev(mu: f64, sigma: f64, limit: f64) -> f64 {
             log_mean.exp() * cdf_shifted
         }
     } else {
-        // Asymptotic Mills-ratio expansion: exp(mu + sigma^2/2) * Phi(z - sigma)
-        // cancels exp(sigma^2/2) analytically against exp(-(z - sigma)^2 / 2).
-        let t = sigma - z;
-        if t > 0.0 {
-            let inv_t2 = 1.0 / (t * t);
-            let series = 1.0 - inv_t2 * (1.0 - 3.0 * inv_t2);
-            (limit * (-0.5 * z * z).exp() / (TAU.sqrt() * t) * series).max(0.0)
-        } else {
-            limit
-        }
+        // exp(log_mean) overflows: evaluate exp(log_mean) * Phi(z - sigma)
+        // = exp(log_mean + ln Q(sigma - z)) in log space. The shared helper
+        // uses the exact Q and switches to the Mills-ratio series only deep in
+        // the tail, where it is accurate (the series alone is not for O(1)
+        // arguments). The final `min(limit)` bounds any overflow.
+        lognormal_scaled_tail(log_mean, sigma - z)
     };
     (term1 + limit * normal_cdf(-z)).min(limit)
 }

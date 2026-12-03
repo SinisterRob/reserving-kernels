@@ -136,6 +136,11 @@ pub fn mack_optimal_ultimate_credibility(
 }
 
 /// Checked Benktander–Hovinen reserving service.
+///
+/// The ELR / a priori convenience entry points validate under the strict
+/// (non-decreasing cumulative) policy; for triangles with negative
+/// development use the policy-aware projection or the `Triangle` methods,
+/// which apply the triangle's own policy.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BenktanderEngine;
 

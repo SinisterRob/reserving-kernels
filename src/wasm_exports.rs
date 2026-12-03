@@ -38,6 +38,10 @@
 //! * Scalar exports (`rk_cape_cod_elr`, `rk_cape_cod`, `rk_mack`) return
 //!   `NaN` on invalid input.
 //!
+//! Invalid input includes an out-of-range `n` or tail, and also invalid
+//! buffer *contents*: a non-finite or negative value in any observed
+//! (staircase) triangle cell, a non-finite or non-positive LDF read from the
+//! LDF buffer, and a non-finite or negative premium / expected ultimate.
 //! On invalid input the affected output buffers are cleared to `NaN` so stale
 //! results from an earlier call cannot be mistaken for fresh output.
 //!
@@ -115,6 +119,11 @@ fn ldf_export(n: u32, select: impl Fn(&TriangleView<'_>) -> Vec<f64>) -> i32 {
                 return RK_STATUS_ERR;
             };
             let packed = tri_packed(n);
+            if !valid_triangle(&packed, n) {
+                // SAFETY: Guarded exclusive write; clears stale LDF output on invalid input.
+                unsafe { write_ldf(&[]) };
+                return RK_STATUS_ERR;
+            }
             let v = select(&view_of(&packed, n));
             // SAFETY: Guarded exclusive access to static output buffer `LDF`.
             unsafe { write_ldf(&v) }
@@ -149,6 +158,22 @@ unsafe fn write_buf(dst: *mut f64, src: &[f64]) {
 
 fn valid_tail(tail: f64) -> bool {
     tail.is_finite() && tail >= 1.0
+}
+
+/// `true` iff the packed `n × n` triangle has finite, non-negative values in
+/// every observed (staircase) cell. Unobserved cells are ignored.
+fn valid_triangle(packed: &[f64], n: usize) -> bool {
+    crate::validate::validate_triangle(&view_of(packed, n)).is_ok()
+}
+
+/// `true` iff every factor is finite and strictly positive (LDF inputs).
+fn valid_factors(values: &[f64]) -> bool {
+    values.iter().all(|v| v.is_finite() && *v > 0.0)
+}
+
+/// `true` iff every value is finite and non-negative (premium / expected ultimates).
+fn valid_nonnegative(values: &[f64]) -> bool {
+    values.iter().all(|v| v.is_finite() && *v >= 0.0)
 }
 
 fn tri_packed(n: usize) -> Vec<f64> {
@@ -310,6 +335,11 @@ pub extern "C" fn rk_cdf_compute(n: u32, tail: f64) -> u32 {
             }
             // SAFETY: `LDF` has length `N_MAX` and `n - 1 < N_MAX`.
             let ldf_slice = unsafe { read_buf(core::ptr::addr_of!(LDF).cast(), n - 1) };
+            if !valid_factors(&ldf_slice) {
+                // SAFETY: Guarded exclusive write; clears stale CDF output on invalid input.
+                unsafe { write_cdf(&[]) };
+                return 0;
+            }
             let cdf = ldf::cdf_from_ldf(&ldf_slice, tail);
             // SAFETY: Guarded exclusive access to static output buffer `CDF`.
             unsafe { write_cdf(&cdf) }
@@ -337,6 +367,15 @@ pub extern "C" fn rk_chain_ladder(n: u32, tail: f64) -> u32 {
             // SAFETY: Guarded exclusive read of `LDF` with `n <= N_MAX`.
             let ldf_slice = unsafe { read_ldf(n) };
             let packed = tri_packed(n);
+            if !valid_triangle(&packed, n) || !valid_factors(&ldf_slice) {
+                // SAFETY: Guarded exclusive write; clears stale outputs on invalid input.
+                unsafe {
+                    write_ult(&[]);
+                    write_res(&[]);
+                    write_cdf(&[]);
+                }
+                return 0;
+            }
             let cl = chain_ladder::project_unchecked(&view_of(&packed, n), &ldf_slice, tail);
             let cdf = ldf::cdf_from_ldf(&ldf_slice, tail);
             // SAFETY: Guarded exclusive access to static output buffers.
@@ -371,6 +410,18 @@ pub extern "C" fn rk_bf(n: u32, tail: f64) -> u32 {
             // SAFETY: `EXP` has length `N_MAX` and `n <= N_MAX` under exclusive guard.
             let exp_slice = unsafe { read_buf(core::ptr::addr_of!(EXP).cast(), n) };
             let packed = tri_packed(n);
+            if !valid_triangle(&packed, n)
+                || !valid_factors(&ldf_slice)
+                || !valid_nonnegative(&exp_slice)
+            {
+                // SAFETY: Guarded exclusive write; clears stale outputs on invalid input.
+                unsafe {
+                    write_ult(&[]);
+                    write_res(&[]);
+                    write_cdf(&[]);
+                }
+                return 0;
+            }
             let r = bf::project_unchecked(&view_of(&packed, n), &ldf_slice, tail, &exp_slice);
             let cdf = ldf::cdf_from_ldf(&ldf_slice, tail);
             // SAFETY: Guarded exclusive access to static output buffers.
@@ -397,6 +448,11 @@ pub extern "C" fn rk_bf_expected_from_premium(n: u32, elr: f64) -> u32 {
             };
             // SAFETY: `PREM` has length `N_MAX` and `n <= N_MAX`.
             let prem = unsafe { read_buf(core::ptr::addr_of!(PREM).cast(), n) };
+            if !valid_nonnegative(&prem) {
+                // SAFETY: Guarded exclusive write; clears stale EXP output on invalid input.
+                unsafe { write_buf(core::ptr::addr_of_mut!(EXP).cast(), &[]) };
+                return 0;
+            }
             let exp: Vec<f64> = prem.into_iter().map(|p| p * elr).collect();
             // SAFETY: `EXP` is a static `N_MAX`-element buffer under exclusive guard.
             unsafe { write_buf(core::ptr::addr_of_mut!(EXP).cast(), &exp) };
@@ -420,6 +476,12 @@ pub extern "C" fn rk_cape_cod_elr(n: u32, tail: f64) -> f64 {
             // SAFETY: `PREM` has length `N_MAX` and `n <= N_MAX` under exclusive guard.
             let prem_slice = unsafe { read_buf(core::ptr::addr_of!(PREM).cast(), n) };
             let packed = tri_packed(n);
+            if !valid_triangle(&packed, n)
+                || !valid_factors(&ldf_slice)
+                || !valid_nonnegative(&prem_slice)
+            {
+                return f64::NAN;
+            }
             cape_cod::elr(&view_of(&packed, n), &ldf_slice, tail, &prem_slice)
         })
     })
@@ -445,6 +507,19 @@ pub extern "C" fn rk_cape_cod(n: u32, tail: f64) -> f64 {
             // SAFETY: `PREM` has length `N_MAX` and `n <= N_MAX` under exclusive guard.
             let prem_slice = unsafe { read_buf(core::ptr::addr_of!(PREM).cast(), n) };
             let packed = tri_packed(n);
+            if !valid_triangle(&packed, n)
+                || !valid_factors(&ldf_slice)
+                || !valid_nonnegative(&prem_slice)
+            {
+                // SAFETY: Guarded exclusive write; clears stale outputs on invalid input.
+                unsafe {
+                    write_ult(&[]);
+                    write_res(&[]);
+                    write_cdf(&[]);
+                    write_buf(core::ptr::addr_of_mut!(EXP).cast(), &[]);
+                }
+                return f64::NAN;
+            }
             let (elr, r) =
                 cape_cod::project_unchecked(&view_of(&packed, n), &ldf_slice, tail, &prem_slice);
             let cdf = ldf::cdf_from_ldf(&ldf_slice, tail);
@@ -478,6 +553,16 @@ pub extern "C" fn rk_brosius(n: u32, tail: f64) -> u32 {
                 return 0;
             };
             let packed = tri_packed(n);
+            if !valid_triangle(&packed, n) {
+                // SAFETY: Guarded exclusive write; clears stale outputs on invalid input.
+                unsafe {
+                    write_buf(core::ptr::addr_of_mut!(INT).cast(), &[]);
+                    write_buf(core::ptr::addr_of_mut!(SLP).cast(), &[]);
+                    write_ult(&[]);
+                    write_res(&[]);
+                }
+                return 0;
+            }
             let r = brosius::project_unchecked(&view_of(&packed, n), tail);
             // SAFETY: Guarded exclusive access to static output buffers.
             unsafe {
@@ -514,6 +599,19 @@ pub extern "C" fn rk_mack(n: u32, tail: f64) -> f64 {
                 return f64::NAN;
             };
             let packed = tri_packed(n);
+            if !valid_triangle(&packed, n) {
+                // SAFETY: Guarded exclusive write; clears stale outputs on invalid input.
+                unsafe {
+                    write_ldf(&[]);
+                    write_ult(&[]);
+                    write_res(&[]);
+                    write_buf(core::ptr::addr_of_mut!(SE).cast(), &[]);
+                    write_buf(core::ptr::addr_of_mut!(SIG).cast(), &[]);
+                    write_cdf(&[]);
+                    *core::ptr::addr_of_mut!(MACK_TOTAL_RESERVE) = f64::NAN;
+                }
+                return f64::NAN;
+            }
             let r = mack::analyze_unchecked(&view_of(&packed, n), tail);
             // SAFETY: Guarded exclusive access to static output buffers and scalar.
             unsafe {

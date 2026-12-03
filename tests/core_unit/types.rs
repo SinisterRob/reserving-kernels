@@ -83,3 +83,31 @@ fn ragged_and_rectangular_triangle_serde_origin_row_and_monotonicity() {
         })
     );
 }
+
+#[test]
+fn try_new_normalises_unobserved_cells_and_rejects_empty_shapes() {
+    #[rustfmt::skip]
+    let dirty = vec![
+        100.0, 150.0, 170.0,
+        110.0, 168.0, -1e300,
+        120.0, f64::INFINITY, 5.0,
+    ];
+    #[rustfmt::skip]
+    let clean = vec![
+        100.0, 150.0, 170.0,
+        110.0, 168.0, f64::NAN,
+        120.0, f64::NAN, f64::NAN,
+    ];
+    let a = Triangle::try_new(3, 3, dirty).expect("unobserved cells are ignored");
+    let b = Triangle::try_new(3, 3, clean).expect("clean");
+    assert_eq!(a, b);
+    assert!(a.get(1, 2).is_nan() && a.get(2, 1).is_nan() && a.get(2, 2).is_nan());
+    // Serde round-trip goes through `from_flat` and must accept the output.
+    let json = serde_json::to_string(&a).expect("serialize");
+    let back: Triangle = serde_json::from_str(&json).expect("round-trip");
+    assert_eq!(back, a);
+    assert_eq!(back.observed_counts(), a.observed_counts());
+
+    assert!(Triangle::try_new(0, 0, vec![]).is_err());
+    assert!(Triangle::try_new(0, 3, vec![]).is_err());
+}

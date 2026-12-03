@@ -73,6 +73,21 @@ pub fn trend_to_common_level(
     apply_trend(values, years_to_level, annual_rate)
 }
 
+/// Validate per-origin trend factors: one finite, strictly positive factor per origin.
+pub(crate) fn validate_origin_factors(
+    n_origins: usize,
+    origin_factors: &[f64],
+) -> Result<(), ReservingError> {
+    if n_origins != origin_factors.len() {
+        return Err(ReservingError::ShapeMismatch);
+    }
+    validate_nonnegative_finite_slice(origin_factors)?;
+    if origin_factors.iter().any(|&f| f <= 0.0) {
+        return Err(ReservingError::DivideByZero("trend factor"));
+    }
+    Ok(())
+}
+
 /// Scale every observed cell of origin row `i` by `op(value, origin_factors[i])`.
 fn scale_origin_rows(
     triangle: &TriangleView<'_>,
@@ -80,17 +95,11 @@ fn scale_origin_rows(
     op: fn(f64, f64) -> f64,
 ) -> Result<Triangle, ReservingError> {
     validate_triangle(triangle)?;
-    if triangle.n_origins != origin_factors.len() {
-        return Err(ReservingError::ShapeMismatch);
-    }
-    validate_nonnegative_finite_slice(origin_factors)?;
+    validate_origin_factors(triangle.n_origins, origin_factors)?;
 
     let mut data = vec![f64::NAN; triangle.n_origins * triangle.n_devs];
     for origin in 0..triangle.n_origins {
         let factor = origin_factors[origin];
-        if factor <= 0.0 {
-            return Err(ReservingError::DivideByZero("trend factor"));
-        }
         for dev in 0..triangle.n_devs {
             if !triangle.is_scheduled_observed(origin, dev) {
                 continue;

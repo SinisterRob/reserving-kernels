@@ -132,6 +132,15 @@ fn median_observed_counts(cum: &[f64], n_o: usize, n_d: usize, counts: &[usize],
 /// Only links `j -> j + 1` with at least one eligible origin pair (`counts[i] > j + 1`)
 /// are estimated from data; any unobserved trailing columns beyond `max(observed_counts)`
 /// are assigned neutral factor `1.0`.
+///
+/// **Stub origins:** a partially earned origin (e.g. a 6-month stub of a
+/// 12-month accident year) is developed with CDFs estimated from full-period
+/// origins at the same age, so its `ultimates` are on a **full-period
+/// exposure** basis and its `ibnr` includes losses on exposure not yet earned
+/// at the valuation date. [`interim_bf`] and [`interim_cape_cod`] instead
+/// report earned-exposure ultimates; the two are not directly comparable.
+/// Multiply a stub origin's ultimate by its exposure fraction
+/// ([`AsymmetricAgeGrid::exposure_fractions`]) for an approximate earned basis.
 pub fn asymmetric_chain_ladder(
     cum: &[f64],
     grid: &AsymmetricAgeGrid,

@@ -135,6 +135,212 @@ pub(crate) fn ln_gamma(z: f64) -> f64 {
     0.5 * TAU.ln() + (x + 0.5) * t.ln() - t + sum.ln()
 }
 
+/// `ln Γ(a + b) − ln Γ(a)` for `a, b > 0`, without the catastrophic
+/// cancellation of differencing two large `ln Γ` values when `a ≫ 1`.
+///
+/// For `a ≥ 1000` the Stirling series (through `z⁻⁵`) is differenced
+/// analytically: `(a+b−½)·ln a + (a+b−½)·ln1p(b/a) − (a−½)·ln a − b + …`
+/// is rewritten as `b·ln a + (a+b−½)·ln1p(b/a) − b + Δ(1/(12z) − 1/(360z³) + 1/(1260z⁵))`,
+/// whose terms are all well conditioned (truncation error `< 1e-24`).
+pub(crate) fn ln_gamma_ratio(a: f64, b: f64) -> f64 {
+    if !(a > 0.0) || !(b > 0.0) || !a.is_finite() || !b.is_finite() {
+        return f64::NAN;
+    }
+    if a < 1000.0 {
+        return ln_gamma(a + b) - ln_gamma(a);
+    }
+    let c = a + b;
+    let tail = |z: f64| {
+        let z2 = z * z;
+        1.0 / (12.0 * z) - 1.0 / (360.0 * z * z2) + 1.0 / (1260.0 * z * z2 * z2)
+    };
+    b * a.ln() + ((c - 0.5) * (b / a).ln_1p() - b) + (tail(c) - tail(a))
+}
+
+/// Regularized incomplete beta function `I_x(a, b)` for `x ∈ (0, 1)`,
+/// `a > 0`, `b > 0` via Lentz's modified continued fraction
+/// (Numerical Recipes §6.4), taking caller-supplied `ln x` and `ln(1 − x)`
+/// (callers that know `x` only as a ratio compute these without rounding `x`
+/// first). The prefactor `ln B(a, b)` uses [`ln_gamma_ratio`], so it stays
+/// accurate for very large shape parameters.
+fn regularized_incomplete_beta_ln(
+    x: f64,
+    one_minus_x: f64,
+    ln_x: f64,
+    ln_1mx: f64,
+    a: f64,
+    b: f64,
+) -> f64 {
+    let ln_beta = if a >= b {
+        ln_gamma_ratio(a, b) - ln_gamma(b)
+    } else {
+        ln_gamma_ratio(b, a) - ln_gamma(a)
+    };
+    let bt = (a * ln_x + b * ln_1mx + ln_beta).exp();
+    // Compare with the complement form so neither branch depends on a
+    // rounded `1 − x` (critical when `x` is within ~1e-8 of 1).
+    if x * (b + 1.0) < one_minus_x * (a + 1.0) {
+        bt * betacf(a, b, x) / a
+    } else {
+        1.0 - bt * betacf(b, a, one_minus_x) / b
+    }
+}
+
+fn betacf(a: f64, b: f64, x: f64) -> f64 {
+    const MAX_ITER: usize = 20_000;
+    const EPS: f64 = 1.0e-15;
+    const FPMIN: f64 = 1.0e-300;
+
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < FPMIN {
+        d = FPMIN;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+
+    for m in 1..=MAX_ITER {
+        let mf = m as f64;
+        let m2 = 2.0 * mf;
+        // Even step.
+        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+
+        // Odd step.
+        let aa = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() < EPS {
+            break;
+        }
+    }
+    h
+}
+
+/// Student-$t$ cumulative distribution function `F_{t_ν}(x)` for `ν > 0`.
+///
+/// `x = ±∞` returns `1` / `0`; non-finite or non-positive `ν` and `NaN` `x`
+/// return `NaN`. Uses `F = 1 − ½ I_{ν/(ν+x²)}(ν/2, ½)` with `ln(ν/(ν+x²))`
+/// evaluated as `−ln1p(x²/ν)` and a cancellation-free `ln B(ν/2, ½)`, so the
+/// result stays below `Φ(x)` for `x > 0` and converges to it as `ν → ∞`
+/// (beyond `ν = 1e12` the normal CDF is returned; the gap is `< 1e-12`).
+pub fn student_t_cdf(x: f64, nu: f64) -> f64 {
+    if x.is_nan() || !nu.is_finite() || nu <= 0.0 {
+        return f64::NAN;
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { 1.0 } else { 0.0 };
+    }
+    if nu > 1.0e12 {
+        return normal_cdf(x);
+    }
+    let r = x * x / nu;
+    if r == 0.0 {
+        return 0.5;
+    }
+    // t = ν / (ν + x²) = 1 / (1 + r) and 1 − t = r / (1 + r), both formed
+    // without subtracting from 1.
+    let t_arg = 1.0 / (1.0 + r);
+    let one_minus_t = r / (1.0 + r);
+    let ln_t = -r.ln_1p();
+    let ln_1mt = r.ln() - r.ln_1p();
+    let ib = regularized_incomplete_beta_ln(t_arg, one_minus_t, ln_t, ln_1mt, 0.5 * nu, 0.5);
+    if x >= 0.0 { 1.0 - 0.5 * ib } else { 0.5 * ib }
+}
+
+/// Inverse standard normal CDF `Φ⁻¹(p)` for `p ∈ (0, 1)`: Acklam's (2003)
+/// rational approximation (relative error `< 1.15e-9`) refined by one Halley
+/// step on the accurate [`normal_cdf`], giving close to full double precision.
+/// Returns `NaN` outside `(0, 1)`; `0` and `1` map to `∓∞`.
+pub(crate) fn inv_normal_cdf(p: f64) -> f64 {
+    const A: [f64; 6] = [
+        -3.969_683_028_665_376e1,
+        2.209_460_984_245_205e2,
+        -2.759_285_104_469_687e2,
+        1.383_577_518_672_69e2,
+        -3.066_479_806_614_716e1,
+        2.506_628_277_459_239e0,
+    ];
+    const B: [f64; 5] = [
+        -5.447_609_879_822_406e1,
+        1.615_858_368_580_409e2,
+        -1.556_989_798_598_866e2,
+        6.680_131_188_771_972e1,
+        -1.328_068_155_288_572e1,
+    ];
+    const C: [f64; 6] = [
+        -7.784_894_002_430_293e-3,
+        -3.223_964_580_411_365e-1,
+        -2.400_758_277_161_838e0,
+        -2.549_732_539_343_734e0,
+        4.374_664_141_464_968e0,
+        2.938_163_982_698_783e0,
+    ];
+    const D: [f64; 4] = [
+        7.784_695_709_041_462e-3,
+        3.224_671_290_700_398e-1,
+        2.445_134_137_142_996e0,
+        3.754_408_661_907_416e0,
+    ];
+    const P_LOW: f64 = 0.02425;
+    const P_HIGH: f64 = 1.0 - P_LOW;
+
+    if p.is_nan() || !(0.0..=1.0).contains(&p) {
+        return f64::NAN;
+    }
+    if p == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if p == 1.0 {
+        return f64::INFINITY;
+    }
+    let x = if p < P_LOW {
+        let q = (-2.0 * p.ln()).sqrt();
+        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    } else if p <= P_HIGH {
+        let q = p - 0.5;
+        let r = q * q;
+        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
+            / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+    } else {
+        let q = (-2.0 * (1.0 - p).ln()).sqrt();
+        -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    };
+    // Halley refinement. In the upper tail work with the complement so the
+    // residual keeps relative precision.
+    let (e, sign) = if p > 0.5 {
+        (normal_cdf(-x) - (1.0 - p), -1.0)
+    } else {
+        (normal_cdf(x) - p, 1.0)
+    };
+    let u = sign * e * TAU.sqrt() * (0.5 * x * x).exp();
+    let refined = x - u / (1.0 + 0.5 * x * u);
+    if refined.is_finite() { refined } else { x }
+}
+
 /// Regularized upper incomplete gamma `Q(a, x) = Γ(a, x) / Γ(a)` for
 /// `a > 0`, `x >= 0` (series for `x < a + 1`, Lentz continued fraction
 /// otherwise; Numerical Recipes §6.2). Returns `NaN` on invalid input.
@@ -205,10 +411,14 @@ pub(crate) fn chi_square_survival(x: f64, degrees_of_freedom: usize) -> f64 {
 }
 
 /// 1-based average (mid) ranks with ties sharing their mean rank.
+///
+/// The sort breaks equal values by index, so the result is deterministic.
+/// This is the crate's single rank implementation (diagnostics and capital
+/// both use it).
 pub(crate) fn average_ranks(values: &[f64]) -> Vec<f64> {
     let n = values.len();
     let mut order: Vec<usize> = (0..n).collect();
-    order.sort_unstable_by(|&a, &b| values[a].total_cmp(&values[b]));
+    order.sort_unstable_by(|&a, &b| values[a].total_cmp(&values[b]).then(a.cmp(&b)));
 
     let mut ranks = vec![0.0; n];
     let mut i = 0;
@@ -217,6 +427,7 @@ pub(crate) fn average_ranks(values: &[f64]) -> Vec<f64> {
         while j < n && values[order[j]] == values[order[i]] {
             j += 1;
         }
+        // 1-based midrank for indices i..j is (i + 1 + j) / 2.
         let avg_rank = f64::midpoint((i + 1) as f64, j as f64);
         for &idx in &order[i..j] {
             ranks[idx] = avg_rank;
@@ -226,8 +437,11 @@ pub(crate) fn average_ranks(values: &[f64]) -> Vec<f64> {
     ranks
 }
 
-/// Sample Pearson correlation; `NaN` when undefined.
-pub(crate) fn pearson_correlation(x: &[f64], y: &[f64]) -> f64 {
+/// Sample Pearson correlation between two equal-length slices (`NaN` when
+/// undefined: fewer than 2 points, length mismatch, a constant column, or
+/// non-finite data). Falls back to a rescaled computation when the direct
+/// sums overflow or underflow, so extreme monetary scales are handled.
+pub fn pearson_correlation(x: &[f64], y: &[f64]) -> f64 {
     let n = x.len();
     if n < 2 || n != y.len() {
         return f64::NAN;
@@ -235,43 +449,73 @@ pub(crate) fn pearson_correlation(x: &[f64], y: &[f64]) -> f64 {
     let nf = n as f64;
     let mx = x.iter().sum::<f64>() / nf;
     let my = y.iter().sum::<f64>() / nf;
-    if !mx.is_finite() || !my.is_finite() {
-        return f64::NAN;
-    }
-    let mut scale_x = 0.0_f64;
-    let mut scale_y = 0.0_f64;
-    for (&a, &b) in x.iter().zip(y.iter()) {
-        let ax = (a - mx).abs();
-        let ay = (b - my).abs();
-        if !ax.is_finite() || !ay.is_finite() {
-            return f64::NAN;
-        }
-        scale_x = scale_x.max(ax);
-        scale_y = scale_y.max(ay);
-    }
-    if !(scale_x > 0.0) || !(scale_y > 0.0) {
-        return f64::NAN;
-    }
     let mut sxx = 0.0;
     let mut syy = 0.0;
     let mut sxy = 0.0;
     for (&a, &b) in x.iter().zip(y.iter()) {
-        let dx = (a - mx) / scale_x;
-        let dy = (b - my) / scale_y;
+        let dx = a - mx;
+        let dy = b - my;
         sxx += dx * dx;
         syy += dy * dy;
         sxy += dx * dy;
     }
-    let denom = sxx.sqrt() * syy.sqrt();
-    if denom.is_finite() && denom > 0.0 && sxy.is_finite() {
+    let denom = (sxx * syy).sqrt();
+    if sxx.is_normal()
+        && syy.is_normal()
+        && denom.is_normal()
+        && sxy.is_finite()
+        && x.iter().any(|&value| value != x[0])
+        && y.iter().any(|&value| value != y[0])
+    {
         (sxy / denom).clamp(-1.0, 1.0)
     } else {
-        f64::NAN
+        scaled_pearson(x, y)
     }
 }
 
-/// Tie-adjusted Spearman rank correlation; `NaN` when undefined.
-pub(crate) fn spearman_correlation(x: &[f64], y: &[f64]) -> f64 {
+/// Pearson after rescaling each column to avoid overflow or underflow.
+pub(crate) fn scaled_pearson(x: &[f64], y: &[f64]) -> f64 {
+    let max_abs = |values: &[f64]| {
+        values.iter().try_fold(0.0_f64, |scale, &value| {
+            value.is_finite().then(|| scale.max(value.abs()))
+        })
+    };
+    let (Some(scale_x), Some(scale_y)) = (max_abs(x), max_abs(y)) else {
+        return f64::NAN;
+    };
+    if scale_x == 0.0 || scale_y == 0.0 {
+        return f64::NAN;
+    }
+
+    // Centering near the first observation keeps small differences between
+    // large, nearly equal values when shifting by that observation is finite.
+    let shifted = |value: f64, anchor: f64, scale: f64| {
+        let delta = value - anchor;
+        if delta.is_finite() {
+            delta / scale
+        } else {
+            value / scale - anchor / scale
+        }
+    };
+    let scaled_x = |value| shifted(value, x[0], scale_x);
+    let scaled_y = |value| shifted(value, y[0], scale_y);
+    let n = x.len() as f64;
+    let mx = x.iter().copied().map(scaled_x).sum::<f64>() / n;
+    let my = y.iter().copied().map(scaled_y).sum::<f64>() / n;
+    let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
+    for (&a, &b) in x.iter().zip(y) {
+        let dx = scaled_x(a) - mx;
+        let dy = scaled_y(b) - my;
+        sxx += dx * dx;
+        syy += dy * dy;
+        sxy += dx * dy;
+    }
+    (sxy / (sxx.sqrt() * syy.sqrt())).clamp(-1.0, 1.0)
+}
+
+/// Tie-adjusted Spearman rank correlation between two equal-length slices
+/// (`NaN` when undefined or when either slice contains `NaN`).
+pub fn spearman_correlation(x: &[f64], y: &[f64]) -> f64 {
     if x.len() < 2 || x.len() != y.len() {
         return f64::NAN;
     }
@@ -293,6 +537,79 @@ mod tests {
         assert!((normal_cdf(3.0) - 0.998_650_101_968_369_9).abs() < 1e-13);
         assert!((two_sided_normal_p_value(1.959_963_984_540_054) - 0.05).abs() < 1e-12);
         assert!(two_sided_normal_p_value(f64::NAN).is_nan());
+    }
+
+    /// Reference values from mpmath at 50 digits.
+    #[test]
+    fn student_t_cdf_matches_high_precision_references_including_huge_nu() {
+        let cases = [
+            (1.0, 9e7, 0.841_344_744_724_261_1),
+            (1.0, 4.0, 0.813_049_516_849_970_6),
+            (-5.0, 5.0, 0.002_052_357_990_026_661),
+            (2.5, 30.0, 0.990_942_175_465_966_7),
+            (-30.0, 3.0, 4.067_640_213_581_979e-5),
+            (0.3, 1e5, 0.617_911_110_404_831_2),
+        ];
+        for (x, nu, reference) in cases {
+            let got = student_t_cdf(x, nu);
+            assert!(
+                ((got - reference) / reference).abs() < 1e-11,
+                "t_cdf({x}, {nu}) = {got}, reference {reference}"
+            );
+        }
+        // Heavier tails than the normal: F_t(1) < Phi(1) for any finite nu.
+        assert!(student_t_cdf(1.0, 9e7) < normal_cdf(1.0));
+        assert_eq!(student_t_cdf(f64::INFINITY, 3.0), 1.0);
+        assert_eq!(student_t_cdf(f64::NEG_INFINITY, 3.0), 0.0);
+        assert_eq!(student_t_cdf(0.0, 3.0), 0.5);
+        assert!(student_t_cdf(f64::NAN, 3.0).is_nan());
+        assert!(student_t_cdf(1.0, 0.0).is_nan());
+    }
+
+    /// References from mpmath `loggamma(a + b) − loggamma(a)` at 40 digits,
+    /// on both sides of the asymptotic switch at `a = 1000`.
+    #[test]
+    fn ln_gamma_ratio_matches_references_on_both_sides_of_the_switch() {
+        let cases = [
+            (999.999, 0.5, 3.453_752_139_371_027),
+            (999.999, 2.5, 17.271_259_450_497_193),
+            (1000.0, 0.5, 3.453_752_639_496_277),
+            (1000.0, 1.0, 6.907_755_278_982_137),
+            (1000.0, 2.5, 17.271_261_948_625_938),
+        ];
+        for (a, b, reference) in cases {
+            let got = ln_gamma_ratio(a, b);
+            assert!(
+                ((got - reference) / reference).abs() < 1e-12,
+                "ln_gamma_ratio({a}, {b}) = {got}, reference {reference}"
+            );
+        }
+        // Γ(n + 1) / Γ(n) = n.
+        assert!((ln_gamma_ratio(5e7, 1.0) - 5e7_f64.ln()).abs() < 1e-12);
+    }
+
+    /// Reference quantiles from mpmath at 50 digits, evaluated at the exact
+    /// binary value of each `f64` probability (e.g. `0.999_999_f64` is
+    /// `1 − 1.0000000000267e-6`, which moves the quantile by ~5e-12).
+    #[test]
+    fn inv_normal_cdf_is_accurate_to_near_double_precision() {
+        let cases = [
+            (0.975, 1.959_963_984_540_053_9),
+            (1e-10, -6.361_340_902_404_056),
+            (0.999_999, 4.753_424_308_817_088),
+            (0.3, -0.524_400_512_708_040_8),
+        ];
+        for (p, reference) in cases {
+            let got = inv_normal_cdf(p);
+            assert!(
+                ((got - reference) / reference).abs() < 1e-13,
+                "inv_normal_cdf({p}) = {got}, reference {reference}"
+            );
+        }
+        assert_eq!(inv_normal_cdf(0.5), 0.0);
+        assert_eq!(inv_normal_cdf(0.0), f64::NEG_INFINITY);
+        assert_eq!(inv_normal_cdf(1.0), f64::INFINITY);
+        assert!(inv_normal_cdf(1.5).is_nan());
     }
 
     #[test]

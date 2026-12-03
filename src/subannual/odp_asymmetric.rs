@@ -318,6 +318,10 @@ pub fn fit_asymmetric_odp(
     })
 }
 
+/// Maximum `iterations` accepted by [`asymmetric_odp_bootstrap`] (10⁸);
+/// larger values return `InvalidIterations`.
+pub const ASYMMETRIC_MAX_ITERATIONS: usize = 100_000_000;
+
 /// Run Shapland (2016) ODP residual bootstrap on an asymmetric `n_origins × n_devs`
 /// triangle with partial stub diagonals.
 pub fn asymmetric_odp_bootstrap(
@@ -326,7 +330,10 @@ pub fn asymmetric_odp_bootstrap(
     tail: f64,
     options: OdpBootstrapOptions,
 ) -> Result<AsymmetricOdpBootstrapResult, ReservingError> {
-    if options.iterations == 0 {
+    // Upper bound matches the square ODP bootstrap: per-origin result vectors
+    // are pre-sized by `iterations`, so an unbounded value would abort on
+    // allocation ("capacity overflow") instead of returning an error.
+    if options.iterations == 0 || options.iterations > ASYMMETRIC_MAX_ITERATIONS {
         return Err(ReservingError::InvalidIterations);
     }
     let fit = fit_asymmetric_odp(cum, grid, tail, options.monotonicity_policy)?;

@@ -1,6 +1,7 @@
 /target
 /bindings/xll/target
-Cargo.lock
+# Cargo.lock (root and bindings/xll) is committed so the released WASM and XLL
+# binaries are reproducible and cargo-deny/audit check the locked graph.
 .env
 .env.*
 

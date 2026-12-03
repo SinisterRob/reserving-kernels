@@ -216,11 +216,22 @@ fn mack_bf_direct_pattern_se_uses_mack_2008_min_rule() {
     let var_y: Vec<f64> = (0..n)
         .map(|j| res.process_sigma_sq[j] / (prior[0] * (n - j) as f64))
         .collect();
+    // z is built from shares normalised by 1 / Σ max(ŷ_j, 0); s(z) carries the
+    // same scale.
+    let y_hat: Vec<f64> = (0..n)
+        .map(|j| {
+            let inc: f64 = (0..(n - j))
+                .map(|i| raa.get(i, j) - if j > 0 { raa.get(i, j - 1) } else { 0.0 })
+                .sum();
+            inc / (prior[0] * (n - j) as f64)
+        })
+        .collect();
+    let scale = 1.0 / y_hat.iter().map(|y| y.max(0.0)).sum::<f64>();
     let total: f64 = var_y.iter().sum();
     let mut lower = 0.0;
     for k in 0..(n - 1) {
         lower += var_y[k];
-        let expect = lower.min(total - lower).sqrt();
+        let expect = scale * lower.min(total - lower).sqrt();
         assert!(
             close_rel(res.payout_se[k], expect, 1e-12),
             "k={k}: {} vs {expect}",
@@ -229,7 +240,7 @@ fn mack_bf_direct_pattern_se_uses_mack_2008_min_rule() {
     }
     assert_eq!(res.payout_se[n - 1], 0.0);
     // Early ages use the (smaller) lower sum: strictly below the upper-only rule.
-    let upper0 = (total - var_y[0]).sqrt();
+    let upper0 = scale * (total - var_y[0]).sqrt();
     assert!(res.payout_se[0] < upper0);
 }
 
@@ -796,4 +807,260 @@ fn odp_cdr_obeys_the_failure_limit_for_aligned_trials() {
     assert_eq!(aligned.failed_iterations, 0);
     assert_eq!(aligned.simulated_total_cdr.len(), options.iterations);
     assert!(bootstrap_odp_cdr_with_numerics(&triangle.view(), 1.0, options, strict).is_err());
+}
+
+// ===========================================================================
+// 0.7.0 review: GMCL conditioning, Mack-BF pattern covariance, Clark convergence
+// ===========================================================================
+
+/// `1.5 × GenIns` with deterministic relative noise of size `noise`.
+fn genins_scaled_copy(noise: f64) -> Triangle {
+    let g = genins_triangle();
+    let n = 10;
+    let mut state: u64 = 12345;
+    let mut data = vec![NAN; n * n];
+    for i in 0..n {
+        for j in 0..(n - i) {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let u = (state >> 11) as f64 / (1u64 << 53) as f64 - 0.5;
+            data[i * n + j] = g.get(i, j) * 1.5 * (1.0 + noise * u);
+        }
+    }
+    Triangle::try_new(n, n, data).expect("triangle")
+}
+
+#[test]
+fn gmcl_collinear_lines_fall_back_to_diagonal_mcl() {
+    let a = genins_triangle();
+    let gmcl = MultivariateClOptions {
+        model: MultivariateModel::GeneralGmcl,
+        policy: MonotonicityPolicy::AllowNegativeIncrements,
+    };
+    let mack_a = mack::analyze(&a.view(), 1.0).expect("mack");
+    // Near-proportional line: every link's design is collinear (condition
+    // number ~1e11). Previously B_0 ≈ [[41351, −27565], [62023, −41345]] and
+    // line A's reserve was 17.40M instead of the chain-ladder 18.68M.
+    for noise in [1e-5, 1e-2] {
+        let b = genins_scaled_copy(noise);
+        let r = analyze_multivariate_cl(&[a.view(), b.view()], &gmcl).expect("gmcl");
+        assert_eq!(
+            r.fallback_links,
+            (0..9).collect::<Vec<_>>(),
+            "noise={noise}"
+        );
+        assert!(close_rel(
+            r.total_reserves_by_line[0],
+            mack_a.total_reserve,
+            1e-12
+        ));
+        assert!(close_rel(r.total_reserves_by_line[0], 18_680_855.61, 1e-9));
+        for bk in &r.development_matrices {
+            assert_eq!((bk[1], bk[2]), (0.0, 0.0));
+        }
+    }
+}
+
+#[test]
+fn gmcl_well_conditioned_links_use_full_regression_with_matching_dof() {
+    let a = genins_triangle();
+    let b = genins_jittered();
+    let views = [a.view(), b.view()];
+    let r = analyze_multivariate_cl(
+        &views,
+        &MultivariateClOptions {
+            model: MultivariateModel::GeneralGmcl,
+            policy: MonotonicityPolicy::AllowNegativeIncrements,
+        },
+    )
+    .expect("gmcl");
+    // Only links with n_k <= K = 2 fall back.
+    assert_eq!(r.fallback_links, vec![7, 8]);
+    assert!(r.development_matrices[0][1] != 0.0);
+    // Σ_k of a GMCL link uses n_k − K degrees of freedom on the fitted B_k.
+    let n = 10;
+    for k in [0usize, 3, 6] {
+        let nk = n - 1 - k;
+        let bk = &r.development_matrices[k];
+        let mut ss = [0.0; 4];
+        for i in 0..nk {
+            let x = [views[0].get(i, k), views[1].get(i, k)];
+            let e: Vec<f64> = (0..2)
+                .map(|l| {
+                    (views[l].get(i, k + 1) - bk[l * 2] * x[0] - bk[l * 2 + 1] * x[1]) / x[l].sqrt()
+                })
+                .collect();
+            for p in 0..2 {
+                for q in 0..2 {
+                    ss[p * 2 + q] += e[p] * e[q];
+                }
+            }
+        }
+        for idx in 0..4 {
+            let want = ss[idx] / (nk - 2) as f64;
+            assert!(
+                close_rel(r.sigma_matrices[k][idx], want, 1e-9),
+                "k={k} idx={idx}: {} vs {want}",
+                r.sigma_matrices[k][idx]
+            );
+        }
+    }
+    for sig in &r.sigma_matrices {
+        assert!(sig[1].abs() <= (sig[0] * sig[3]).sqrt() * (1.0 + 1e-12));
+    }
+    let diag = analyze_multivariate_cl(&views, &MultivariateClOptions::default()).expect("mcl");
+    assert_eq!(diag.fallback_links, Vec::<usize>::new());
+}
+
+/// Total Mack-BF estimation variance with `s(E_i) = 0` for the chain-ladder
+/// implied pattern, by the delta method with a central finite-difference
+/// gradient of `R(f) = Σ_i E_i (1 − Π_{l ≥ d_i} f_l⁻¹)` and Mack's
+/// `Var(f̂_k) = σ²_k / S_k` (uncorrelated factors).
+fn bf_cl_delta_method_variance(tri: &Triangle, prior: &[f64]) -> f64 {
+    let n = tri.n_origins();
+    let m = mack::analyze(&tri.view(), 1.0).expect("mack");
+    let reserve = |f: &[f64]| -> f64 {
+        (0..n)
+            .map(|i| {
+                let d = n - 1 - i;
+                let z: f64 = f[d..].iter().map(|v| 1.0 / v).product();
+                prior[i] * (1.0 - z)
+            })
+            .sum()
+    };
+    let mut var = 0.0;
+    for k in 0..(n - 1) {
+        let h = 1e-6 * m.ldf[k];
+        let mut up = m.ldf.clone();
+        let mut dn = m.ldf.clone();
+        up[k] += h;
+        dn[k] -= h;
+        let grad = (reserve(&up) - reserve(&dn)) / (2.0 * h);
+        let s_k: f64 = (0..(n - 1 - k)).map(|i| tri.get(i, k)).sum();
+        var += grad * grad * m.sigma_sq[k] / s_k;
+    }
+    var
+}
+
+#[test]
+fn mack_bf_chain_ladder_cross_origin_covariance_is_delta_method() {
+    let g = genins_triangle();
+    let m = mack::analyze(&g.view(), 1.0).expect("mack");
+    for prior in [m.ultimate.clone(), vec![5_000_000.0; 10]] {
+        let res = mack_bf::analyze_from_triangle(
+            &g.view(),
+            &prior,
+            &[0.0; 10],
+            MackBfOptions {
+                payout_estimator: BfPayoutEstimator::ChainLadderImplied,
+                prior_correlation: 0.0,
+                monotonicity_policy: MonotonicityPolicy::Strict,
+            },
+        )
+        .expect("bf");
+        let want = bf_cl_delta_method_variance(&g, &prior);
+        assert!(
+            close_rel(res.total_estimation_variance, want, 1e-6),
+            "{} vs {want}",
+            res.total_estimation_variance
+        );
+    }
+    // GenIns with CL ultimates as priors: total SE 1,189,394 (the old
+    // Cov(z_a, z_b) = s(z_a)² rule gave 1,336,267).
+    let res = mack_bf::analyze_from_triangle(
+        &g.view(),
+        &m.ultimate,
+        &[0.0; 10],
+        MackBfOptions::default()
+            .with_payout_estimator(BfPayoutEstimator::ChainLadderImplied)
+            .with_policy(MonotonicityPolicy::AllowNegativeIncrements),
+    )
+    .expect("bf");
+    assert!((res.total_standard_error - 1_189_394.5).abs() < 1.0);
+}
+
+#[test]
+fn mack_bf_direct_pattern_se_is_invariant_to_prior_rescaling() {
+    // z is normalised, so a uniform rescaling of the priors must leave z and
+    // s(z) unchanged (previously s(z) scaled like 1 / prior).
+    let g = genins_triangle();
+    let m = mack::analyze(&g.view(), 1.0).expect("mack");
+    let prior = m.ultimate.clone();
+    let prior_up: Vec<f64> = prior.iter().map(|u| 1.25 * u).collect();
+    let opts = MackBfOptions::default().with_policy(MonotonicityPolicy::AllowNegativeIncrements);
+    let a = mack_bf::analyze_from_triangle(&g.view(), &prior, &[0.0; 10], opts).expect("a");
+    let b = mack_bf::analyze_from_triangle(&g.view(), &prior_up, &[0.0; 10], opts).expect("b");
+    for k in 0..10 {
+        assert!(close_rel(a.payout_z[k], b.payout_z[k], 1e-12));
+        assert!(
+            close_rel(a.payout_se[k], b.payout_se[k], 1e-12),
+            "k={k}: {} vs {}",
+            a.payout_se[k],
+            b.payout_se[k]
+        );
+    }
+    assert!(a.payout_se[5] > 0.0);
+    // Reserves scale with the prior; pattern variance with its square;
+    // process variance E_i Σ s_k² is invariant (s_k² ∝ 1 / prior).
+    assert!(close_rel(b.total_reserve, 1.25 * a.total_reserve, 1e-12));
+    for i in 0..10 {
+        assert!(close_rel(
+            b.pattern_variance[i],
+            1.25 * 1.25 * a.pattern_variance[i],
+            1e-10
+        ));
+        assert!(close_rel(
+            b.process_variance[i],
+            a.process_variance[i],
+            1e-10
+        ));
+    }
+}
+
+#[test]
+fn clark_reports_non_convergence_at_search_bound() {
+    // Nearly fully developed after one period: the likelihood increases
+    // without bound towards a degenerate curve. Previously returned Ok with
+    // omega = e^-6, max_grad 7.46 and a 6,154 reserve with no indication.
+    let tri = Triangle::try_new(
+        5,
+        5,
+        vec![
+            1000.0, 1000.5, 1000.6, 1000.6, 1000.6, //
+            1100.0, 1100.4, 1100.5, 1100.5, NAN, //
+            1200.0, 1200.6, 1200.7, NAN, NAN, //
+            1300.0, 1300.5, NAN, NAN, NAN, //
+            1400.0, NAN, NAN, NAN, NAN,
+        ],
+    )
+    .expect("triangle");
+    for opts in [ClarkOptions::loglogistic(), ClarkOptions::weibull()] {
+        let r = fit_clark_ldf(&tri.view(), &opts).expect("returns best point");
+        assert!(r.at_bound, "{:?}", opts.curve);
+        assert!(!r.converged);
+        assert!(r.max_grad_norm > 1.0);
+    }
+    // Well-posed fits converge, with the gradient tolerance relative to the
+    // losses (the old absolute 1e-9 test was unreachable at GenIns scale).
+    let g = genins_triangle();
+    for opts in [ClarkOptions::loglogistic(), ClarkOptions::weibull()] {
+        let r = fit_clark_ldf(&g.view(), &opts).expect("genins");
+        assert!(r.converged && !r.at_bound);
+        let cc = fit_clark_cape_cod(&g.view(), &[10_000_000.0; 10], &opts).expect("cc");
+        assert!(cc.converged && !cc.at_bound);
+    }
+}
+
+#[test]
+fn clark_ldf_minimum_size_is_three_by_three() {
+    let t3 = Triangle::try_from_upper_rows(&[&[100.0, 160.0, 195.0], &[120.0, 190.0], &[135.0]])
+        .expect("3x3");
+    let r = fit_clark_ldf(&t3.view(), &ClarkOptions::loglogistic()).expect("3x3 fits");
+    assert_eq!(r.degrees_of_freedom, 1);
+    let t2 = Triangle::try_from_upper_rows(&[&[100.0, 160.0], &[120.0]]).expect("2x2");
+    assert_eq!(
+        fit_clark_ldf(&t2.view(), &ClarkOptions::loglogistic()).unwrap_err(),
+        ReservingError::InvalidParameter("Clark MLE requires at least a 3x3 triangle")
+    );
 }

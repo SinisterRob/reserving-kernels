@@ -56,3 +56,26 @@ fn mean_preserving_discretization_matches_exact_lev() {
     let exact_lev = dist.limited_expected_value(max_idx as f64 * step).unwrap();
     assert!((disc_mean - exact_lev).abs() / exact_lev < 1e-12);
 }
+
+#[test]
+fn stop_loss_premium_rejects_heavily_truncated_grids_and_matches_full_grids() {
+    let sev = [0.0, 0.5, 0.3, 0.2];
+    let freq = FrequencyDistribution::Poisson { lambda: 3.5 };
+    let full = panjer_recursion(freq, &sev, 1.0, 256).expect("full grid");
+    // Exact identity on a complete grid: E[(S - 0)_+] = E[S] = lambda * E[X].
+    let mean = 3.5 * (0.5 + 0.6 + 0.6);
+    assert!((full.stop_loss_premium(0.0).unwrap() - mean).abs() < 1e-9);
+    let at_mean = full.stop_loss_premium(mean).unwrap();
+    assert!(at_mean > 0.0 && at_mean < mean);
+
+    // A grid truncated near the mean loses most of the upper tail: the
+    // premium at a high retention must be refused rather than reported low.
+    let truncated = panjer_recursion(freq, &sev, 1.0, 8).expect("truncated grid");
+    assert!(truncated.missing_mass() > 0.01);
+    assert!(truncated.stop_loss_premium(6.0).is_err());
+    // With an explicit permissive budget the result is a lower bound.
+    let lower = truncated
+        .stop_loss_premium_with_tolerance(6.0, f64::MAX)
+        .unwrap();
+    assert!(lower <= full.stop_loss_premium(6.0).unwrap() + 1e-12);
+}

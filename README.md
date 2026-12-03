@@ -14,7 +14,7 @@ The library has `serde` as its only dependency, forbids `unsafe` code in default
 
 ## API Stability
 
-`reserving-kernels` is at `v0.6.x`. The core triangle types (`Triangle`, `TriangleView`, `triangle!`), fluent builders (`mack`, `merz_wuthrich`, `bootstrap_odp`, `ldfs`, `diagnostics`), and result traits are in active use and covered by parity tests against published datasets; minor pre-1.0 releases may still refine signatures and are documented in [`CHANGELOG.md`](https://github.com/SinisterRob/reserving-kernels/blob/main/CHANGELOG.md). The `wasm_exports` C-ABI surface (`--features wasm`) is single-threaded and intended for browser builds.
+`reserving-kernels` is at `v0.7.x`. The core triangle types (`Triangle`, `TriangleView`, `triangle!`), fluent builders (`mack`, `merz_wuthrich`, `bootstrap_odp`, `ldfs`, `diagnostics`), and result traits are in active use and covered by parity tests against published datasets; minor pre-1.0 releases may still refine signatures and are documented in [`CHANGELOG.md`](https://github.com/SinisterRob/reserving-kernels/blob/main/CHANGELOG.md). The `wasm_exports` C-ABI surface (`--features wasm`) is single-threaded and intended for browser builds.
 
 ## Documentation & Repository
 
@@ -35,7 +35,7 @@ Or add it to `Cargo.toml`:
 
 ```toml
 [dependencies]
-reserving-kernels = "0.6"
+reserving-kernels = "0.7"
 ```
 
 The default feature set enables the full pure-Rust library with `#![forbid(unsafe_code)]`. Enable `--features wasm` to expose the single-threaded C-ABI exports for `wasm32-unknown-unknown` builds.
@@ -131,7 +131,7 @@ cargo bench --bench kernels
 
 Additional worked examples (`export_exhibit`, `odp_bootstrap_capital`, `multivariate_pic`, `ragged_subannual`) can be run with `cargo run --example <name>`.
 
-The [one-year reserve capital worked example](docs/examples/one-year-reserve-capital.md) shows how to fit paid triangles, carry complete cash-flow records through dependent trials, and reconcile Euler capital from JSON and CSV.
+The [one-year reserve capital worked example](https://github.com/SinisterRob/reserving-kernels/blob/main/docs/examples/one-year-reserve-capital.md) shows how to fit paid triangles, carry complete cash-flow records through dependent trials, and reconcile Euler capital from JSON and CSV.
 
 ## WebAssembly & Excel XLL
 
@@ -139,7 +139,7 @@ Build and smoke-test the browser WebAssembly binary locally (or download it from
 
 ```bash
 rustup target add wasm32-unknown-unknown
-cargo build --release --target wasm32-unknown-unknown --features wasm
+cargo rustc --release --target wasm32-unknown-unknown --features wasm --lib --crate-type cdylib
 node scripts/wasm-smoke.mjs
 ```
 

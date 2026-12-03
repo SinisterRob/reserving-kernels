@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-02
+
+This release applies the 2026-12-02 peer review. It is **breaking** (pre-1.0 minor):
+some result structs gain fields, several inputs that used to return `Ok` with
+wrong or NaN numbers now return errors, and a few defaults move to the
+reference conventions. Numbers change where noted.
+
+### Fixed (critical)
+- **Backtest look-ahead and ragged geometry** (`preprocessing::selection::backtest`, `Triangle::backtest`): holdouts are now whole calendar periods built from each row's observed counts, and every cell in a held-out period (including first-development cells) is masked from training. Previously ragged/rectangular triangles held out interior cells while training on later diagonals, and `holdout_diagonals >= 2` predicted held-out cells from same-window data. New `holdout_last_k_calendar_periods(&Triangle, k)`; `LastN(0)` candidates are rejected; composite scores use the same holdout.
+
+### Fixed
+- **Panics on public input:** `rvar` / `euler_rvar_allocation` on adjacent-float probability bands; `Triangle::get` / `TriangleView::get` out of range (now `NaN`), and row-slicing kernels on malformed views (`chain_ladder`/`bf`/`brosius`/`cape_cod` unchecked projections, diagnostics, `preprocessing::triangle`, Mack unchecked); bootstraps with huge `iterations` (now `InvalidIterations` above `MAX_BOOTSTRAP_ITERATIONS` / `SYNCHRONIZED_MAX_ITERATIONS` / `ASYMMETRIC_MAX_ITERATIONS` = 10⁸).
+- **Silent data loss:** `Triangle::cap`, `excess`, `layer`, `detrend`, `retrend` keep every observed cell (they dropped cells beyond the anti-diagonal and rejected rectangular triangles).
+- **Rectangular views:** `TriangleView::is_scheduled_observed` uses each row's observed prefix when `n_origins != n_devs`; view-based LDF selectors, link-ratio and structural diagnostics, `latest_diagonal`, and `total_paid` read every observed link instead of the leading square block. New `TriangleView::observed_len`, `latest_observed`, `is_well_formed`.
+- **WASM C-ABI:** exports reject non-finite or negative observed cells, invalid LDF buffers, and negative premium / expected ultimates with the error status (previously success with NaN or wrong outputs).
+- **Munich Chain Ladder:** undefined `σ`/`τ` are filled by log-linear extrapolation by default, matching chainladder-python and R ChainLadder (paid ultimates moved 1–1.6% toward the references); `SigmaExtrapolation::MackMinRule` keeps the old rule (`project_with_sigma_extrapolation`, builder `.sigma_extrapolation(..)`).
+- **Mack family:** `analyze_with_options` rejects zero-to-positive pairs like `analyze`; diagonal multivariate CL uses Mack LDFs/σ² (it inflated LDFs and under-stated MSE on zero cells); GMCL falls back per link when the Gram matrix is ill-conditioned (`fallback_links`, `GMCL_MAX_CONDITION`) and clamps Σ off-diagonals; Mack-BF chain-ladder-implied cross-origin covariance and direct-incremental pattern SE corrected (GenIns total SE 1,336,267 → 1,189,395).
+- **Clark:** `ClarkMleResult` gains `converged` / `at_bound` and `ClarkExactAgeResult` gains `converged`, using gradient tolerances relative to the likelihood scale (fits on the search box were reported as clean `Ok`).
+- **ODP bootstrap:** an observed non-zero increment in a zero-mean cell is an error (it was dropped from residuals, `N` and φ); `OdpFit::structural_zero_cells`.
+- **GLM / Bayesian / PTF:** `fit_glm` drops non-estimable columns like `fit_odp` (`structural_zero_cells`); internal scale normalisation makes log-link GLMs unit-invariant; exhausted step-halving keeps the previous iterate and reports `converged = false`; PTF skips non-positive cells as documented; the Meyers ESS gate compares pooled ESS with pooled draws (`n_draws`) and the bivariate CCL gate runs after box rejection.
+- **Capital / excess:** Higham repair feeding a sampler floors `δ` at `SAMPLING_MIN_EIGENVALUE`; `stop_loss_premium` checks truncated/aliased mass (`stop_loss_premium_with_tolerance`); lognormal LEV is accurate when the mean overflows; unlimited lognormal layers use the direct excess; `LayerSpec::from_attachment_top` rejects `top < attachment`; `achieved_*_at` return `NaN` out of range; the synchronized bootstrap checks full residual coordinate sets.
+- **Special functions:** one implementation in `special` — Student-t CDF accurate for huge `ν` (was above `Φ` at `ν = 9e7`) and correct at `±∞`; inverse normal CDF refined by a Halley step (≈1e-15); a single Pearson/Spearman shared by diagnostics and capital.
+- **Other:** `Triangle::try_new` stores unobserved cells as `NaN` and rejects `0 × 0`; `Triangle::latest_diagonal` never returns silent zeros; `ReserveRollForward::between` accepts new origins; the exhibit bundle honours the monotonicity policy and reports optional Mack/Brosius failures in `validation`; `DevelopmentFactors::with_tail_and_policy` / `Tail::resolve_with_policy` accept sub-unity tails under `AllowNegativeIncrements`; inverse-power sub-annual extrapolation no longer jumps to 1 past a sub-unity anchor; `fit_odp` reports an all-zero denominator as `DivideByZero`; XLL strings capped at the XLOPER12 limit and empty ranges return `#N/A`.
+
+### Changed
+- Kalman, Hertig and micro-reserving now return errors on inputs they previously answered with placeholder values (2×2 triangles without an observation variance, non-converged ρ).
+- `Cargo.lock` is committed; a yanked dev-only `pin-project-lite` was updated.
+- README build instructions use `cargo rustc --crate-type cdylib` for the WASM module.
+
+### Tests
+- Pinned published values: Merz–Wüthrich (2008) per-origin and total CDR, Mack (1994) Appendix G/H on RAA, Quarg–Mack MCL ultimates (vs chainladder-python), the Clark/MW parity-script values, and high-precision special-function references.
+
 ### Added
 - `var_least_index` returns the least-quantile rank for callers with a sorted sample.
 - `tvar_scenario_weights` exposes tie-symmetric weights for applying the same portfolio tail to any scenario-aligned component.

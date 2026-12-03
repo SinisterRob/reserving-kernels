@@ -306,6 +306,20 @@ pub fn rvar(values: &[f64], p_low: f64, p_high: f64) -> Result<f64, ReservingErr
         .saturating_sub(1)
         .min(n_len - 1);
     let mut work = values.to_vec();
+    if lo_idx >= hi_idx {
+        // The band lies inside a single order statistic's probability cell, on
+        // which the quantile function is constant. `lo_idx > hi_idx` happens
+        // when `p_low` and `p_high` are adjacent floats whose products with `n`
+        // round to the same integer: locate the cell from the band midpoint.
+        let idx = if lo_idx == hi_idx {
+            hi_idx
+        } else {
+            let mid = f64::midpoint(p_low, p_high) * n;
+            (mid.ceil() as usize).saturating_sub(1).min(n_len - 1)
+        };
+        let (_, value, _) = work.select_nth_unstable_by(idx, f64::total_cmp);
+        return Ok(*value);
+    }
     // Cascading O(n) partial selection isolates the exact [lo_idx..=hi_idx] band.
     let (_, hi_val_ref, _) = work.select_nth_unstable_by(hi_idx, f64::total_cmp);
     let hi_val = *hi_val_ref;

@@ -20,7 +20,7 @@ use crate::deterministic::murphy::{self, MurphyOptions, MurphyResult};
 use crate::error::ReservingError;
 use crate::excess::excess_layers::LayerSpec;
 use crate::preprocessing::apriori::APriori;
-use crate::preprocessing::exhibit::{ExhibitBundle, build_exhibit_bundle};
+use crate::preprocessing::exhibit::{ExhibitBundle, build_exhibit_bundle_with_policy};
 use crate::preprocessing::large_loss;
 use crate::preprocessing::ragged::{
     ex_hi_lo_observed_counts, geometric_average_observed_counts, median_observed_counts,
@@ -51,23 +51,40 @@ use super::builders::{BrosiusBuilder, MackBuilder, MerzWuthrichBuilder, OdpBoots
 use super::diagnostics::{BacktestBuilder, TriangleDiagnosticsFacade};
 
 impl Triangle {
-    /// Extract the latest-observed cumulative anti-diagonal.
+    /// Latest observed cumulative value of each origin row (the last cell of
+    /// each row's observed prefix, per [`Self::observed_counts`]).
+    ///
+    /// For a standard square triangle this is the anti-diagonal; for ragged or
+    /// rectangular triangles it is each row's own latest cell. Rows that
+    /// cannot be read are `NaN` (never a silent zero).
     pub fn latest_diagonal(&self) -> Vec<f64> {
-        let mut latest = vec![0.0; self.n_origins()];
+        let mut latest = vec![f64::NAN; self.n_origins()];
         let mut latest_dev = vec![0usize; self.n_origins()];
-        let _ = latest_observed_by_origin_observed_counts(
+        if latest_observed_by_origin_observed_counts(
             self.data(),
             self.n_origins(),
             self.n_devs(),
             self.observed_counts(),
             &mut latest,
             &mut latest_dev,
-        );
+        )
+        .is_err()
+        {
+            latest.fill(f64::NAN);
+        }
         latest
     }
 
     /// Convert this cumulative triangle to an incremental [`Triangle`], preserving
     /// shape (`n_origins × n_devs`), ragged observed counts, and monotonicity policy.
+    ///
+    /// The result is an **incremental container**, not a cumulative triangle:
+    /// cells may be negative (salvage, case releases), so it does not satisfy
+    /// the cumulative non-negativity contract. Do not pass it to the
+    /// cumulative reserving methods (they reject negative cells), and do not
+    /// round-trip it through serde (deserialization validates cumulative
+    /// data). Rebuild a cumulative triangle with
+    /// [`Triangle::from_incremental_rows`].
     pub fn to_incremental(&self) -> Self {
         let n_origins = self.n_origins();
         let n_devs = self.n_devs();
@@ -101,34 +118,41 @@ impl Triangle {
     }
 
     /// Cap each observed cell at `cap` (cellwise per-claim semantics; see [`large_loss`]).
+    ///
+    /// Every observed cell (per [`Self::observed_counts`]) is transformed, so
+    /// ragged, rectangular, and fully observed square triangles keep their
+    /// shape and observed counts.
     pub fn cap(&self, cap: f64) -> Result<Self, ReservingError> {
-        Ok(large_loss::cap_triangle(&self.view(), cap)?.with_monotonicity(self.monotonicity()))
+        let op = large_loss::cap_op(cap)?;
+        large_loss::map_observed_cells(self, |_, value| Ok(op(value)))
     }
 
     /// Keep only the portion of each observed cell above `attachment` (cellwise per-claim semantics).
     pub fn excess(&self, attachment: f64) -> Result<Self, ReservingError> {
-        Ok(large_loss::excess_triangle(&self.view(), attachment)?
-            .with_monotonicity(self.monotonicity()))
+        let op = large_loss::excess_op(attachment)?;
+        large_loss::map_observed_cells(self, |_, value| Ok(op(value)))
     }
 
     /// Keep only the layer portion defined by `spec` (`min(max(x - attachment, 0), limit)`).
     pub fn layer(&self, spec: LayerSpec) -> Result<Self, ReservingError> {
-        Ok(
-            large_loss::layer_triangle(&self.view(), spec.attachment, spec.limit)?
-                .with_monotonicity(self.monotonicity()),
-        )
+        let op = large_loss::layer_op(spec.attachment, spec.limit)?;
+        large_loss::map_observed_cells(self, |_, value| Ok(op(value)))
     }
 
     /// Detrend each origin row by dividing through `origin_factors`.
     pub fn detrend(&self, origin_factors: &[f64]) -> Result<Self, ReservingError> {
-        Ok(trend::detrend_triangle(&self.view(), origin_factors)?
-            .with_monotonicity(self.monotonicity()))
+        trend::validate_origin_factors(self.n_origins(), origin_factors)?;
+        large_loss::map_observed_cells(self, |origin, value| {
+            Ok(value / origin_factors.get(origin).copied().unwrap_or(f64::NAN))
+        })
     }
 
     /// Retrend each origin row by multiplying through `origin_factors`.
     pub fn retrend(&self, origin_factors: &[f64]) -> Result<Self, ReservingError> {
-        Ok(trend::retrend_triangle(&self.view(), origin_factors)?
-            .with_monotonicity(self.monotonicity()))
+        trend::validate_origin_factors(self.n_origins(), origin_factors)?;
+        large_loss::map_observed_cells(self, |origin, value| {
+            Ok(value * origin_factors.get(origin).copied().unwrap_or(f64::NAN))
+        })
     }
 
     /// Select age-to-age development factors (LDFs) and CDFs with `tail = 1.0`.
@@ -681,14 +705,21 @@ impl Triangle {
         OdpBootstrapBuilder::new(self, 1.0, options)
     }
 
-    /// Build a complete JSON-serializable reserving exhibit bundle.
+    /// Build a complete JSON-serializable reserving exhibit bundle under this
+    /// triangle's [`MonotonicityPolicy`].
     pub fn exhibit(
         &self,
         premium: Option<&[f64]>,
         expected_ultimate: Option<&[f64]>,
         tail: f64,
     ) -> Result<ExhibitBundle, ReservingError> {
-        build_exhibit_bundle(&self.view(), premium, expected_ultimate, tail)
+        build_exhibit_bundle_with_policy(
+            &self.view(),
+            premium,
+            expected_ultimate,
+            tail,
+            self.monotonicity(),
+        )
     }
 
     /// Fit a reserving GLM (`Odp`, `Gamma`, `Tweedie`, or `LogNormal`) via Householder QR IRLS.

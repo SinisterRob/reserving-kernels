@@ -26,7 +26,11 @@
 //!
 //!   $$w_k^{(r,s)} = n_k - 2 + \frac{\left(\sum_{i=0}^{n_k-1} \sqrt{C_{i,k}^{(r)} C_{i,k}^{(s)}}\right)^2}{S_k^{(r)} S_k^{(s)}}$$
 //!
-//!   which reduces identically to $n_k - 1$ when $r = s$.
+//!   which reduces identically to $n_k - 1$ when $r = s$. Links where fewer
+//!   than two origins are positive in both triangles (always the last link)
+//!   are extrapolated with a sign-preserving Mack min-rule on
+//!   $|\hat{\sigma}_{k-1}^{(r,s)}|, |\hat{\sigma}_{k-2}^{(r,s)}|$ (copying link 0
+//!   at link 1) and clamped to the Cauchy–Schwarz bound.
 //! * Cross-triangle total-reserve covariance between lines $r$ and $s$ sums
 //!   same-origin process + parameter covariance and cross-origin parameter
 //!   covariance across shared links $k \ge n - 1 - i$.
@@ -240,7 +244,10 @@ pub fn analyze_with_policy(
                     0.0
                 };
 
-                let cov_rs = if nk >= 2 {
+                // Braun's estimator needs two origins positive in both lines
+                // (`None` otherwise, e.g. the last link or zero-heavy rows);
+                // missing links are extrapolated exactly like the last link.
+                let direct = if nk >= 2 {
                     braun_link_covariance(
                         &triangles[r],
                         &triangles[s],
@@ -249,10 +256,14 @@ pub fn analyze_with_policy(
                         marginal_mack[r].ldf[k],
                         marginal_mack[s].ldf[k],
                     )
-                    .map_or(0.0, |c| c.clamp(-max_abs_cov, max_abs_cov))
+                } else {
+                    None
+                };
+                let cov_rs = if let Some(c) = direct {
+                    c.clamp(-max_abs_cov, max_abs_cov)
                 } else if k >= 2 {
-                    // Extrapolate last-link covariance via Braun (2004) Mack-style min-rule
-                    // preserving sign and Cauchy-Schwarz bound.
+                    // Extrapolate a missing link covariance via Braun (2004) Mack-style
+                    // min-rule preserving sign and Cauchy-Schwarz bound.
                     let prev1 = link_covariances[k - 1][r * n_lines + s];
                     let prev2 = link_covariances[k - 2][r * n_lines + s];
                     let a = prev1.abs();
