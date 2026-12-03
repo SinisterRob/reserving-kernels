@@ -385,3 +385,38 @@ fn bayesian_odp_prior_mean_centres_the_shrinkage() {
         ReservingError::NotFinite
     );
 }
+
+/// Codex review (PR #14): when the `(θ_MAP, φ)` fixed point is cut off at its
+/// iteration cap, the reported dispersion must be the one the posterior
+/// covariance was evaluated at, and `converged` must report the cut-off.
+#[test]
+fn bayesian_odp_dispersion_is_consistent_with_reported_covariance() {
+    let tri = Triangle::try_new(
+        3,
+        3,
+        vec![
+            1000.0,
+            3000.0,
+            4000.0,
+            2000.0,
+            6500.0,
+            f64::NAN,
+            1500.0,
+            f64::NAN,
+            f64::NAN,
+        ],
+    )
+    .unwrap();
+    let opts = BayesianOdpOptions {
+        prior_sd: 1.2675,
+        ..BayesianOdpOptions::default()
+    };
+    let r = bayesian_odp_laplace(&tri.view(), &opts).unwrap();
+    // The fixed point does not settle within its cap on this triangle.
+    assert!(!r.converged);
+    assert!(r.dispersion.is_finite() && r.dispersion > 0.0);
+    assert!(
+        (r.process_variance - r.dispersion * r.total_reserve).abs()
+            <= 1e-12 * r.process_variance.abs()
+    );
+}
