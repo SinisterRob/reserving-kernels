@@ -22,14 +22,14 @@ dependencies = [
 
 [[package]]
 name = "reserving-kernels"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "reserving-kernels-xll"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "reserving-kernels",
 ]

@@ -80,9 +80,11 @@ pub struct BayesianOdpResult {
     /// Effective prior standard deviation `σ_0` used (selected via EB if enabled).
     pub prior_sd: f64,
     /// Pearson chi-squared dispersion estimate
-    /// `φ_hat = Σ (y - μ)^2 / μ / (N - p)` evaluated at the reported `θ_MAP`
-    /// (the MAP and `φ_hat` are iterated to a joint fixed point, since the
-    /// prior's relative weight depends on `φ`).
+    /// `φ_hat = Σ (y - μ)^2 / μ / (N - p)`. The MAP and `φ_hat` are iterated to
+    /// a joint fixed point (the prior's relative weight depends on `φ`); the
+    /// reported value is the one at which `θ_MAP`, the covariance and the
+    /// marginal likelihood were evaluated, even if the fixed point hit its
+    /// iteration cap (then `converged` is `false`).
     pub dispersion: f64,
     /// Laplace posterior covariance `Σ_post = (-H(θ_MAP))^{-1}` (`p × p` row-major).
     pub posterior_covariance: Vec<f64>,
@@ -102,7 +104,10 @@ pub struct BayesianOdpResult {
     pub prediction_error: f64,
     /// Laplace log-marginal likelihood approximation.
     pub log_marginal_likelihood: f64,
-    /// Whether Newton–Raphson converged within tolerance.
+    /// Whether the inner Newton–Raphson solve converged within tolerance
+    /// **and** the outer `(θ_MAP, φ_hat)` fixed point converged within its
+    /// iteration cap. When `false`, `dispersion` is the last iterate, which is
+    /// the value at which the reported covariance was evaluated.
     pub converged: bool,
 }
 
@@ -335,22 +340,11 @@ pub fn bayesian_odp_laplace(
     };
     // Joint fixed point of (θ_MAP, φ_hat) at a given prior precision, starting
     // from the φ = 1 MAP: φ only rescales the likelihood relative to the prior.
-    let phi_fixed_point = |prec: f64, phi_start: f64| -> Result<(OdpMapFit, f64), ReservingError> {
-        let mut phi = phi_start;
-        let mut fit = fit_odp_map(
-            &obs,
-            n,
-            phi,
-            &mu0,
-            prec,
-            options.max_iterations,
-            options.tolerance,
-        )?;
-        for _ in 0..PHI_FIXED_POINT_MAX_ITER {
-            let next = pearson_phi(&fit.theta);
-            let done = (next - phi).abs() <= PHI_FIXED_POINT_RTOL * phi;
-            phi = next;
-            fit = fit_odp_map(
+    let phi_fixed_point =
+        |prec: f64, phi_start: f64| -> Result<(OdpMapFit, f64, bool), ReservingError> {
+            let mut phi = phi_start;
+            let mut fixed_point_converged = false;
+            let mut fit = fit_odp_map(
                 &obs,
                 n,
                 phi,
@@ -359,14 +353,28 @@ pub fn bayesian_odp_laplace(
                 options.max_iterations,
                 options.tolerance,
             )?;
-            if done {
-                break;
+            for _ in 0..PHI_FIXED_POINT_MAX_ITER {
+                let next = pearson_phi(&fit.theta);
+                let done = (next - phi).abs() <= PHI_FIXED_POINT_RTOL * phi;
+                phi = next;
+                fit = fit_odp_map(
+                    &obs,
+                    n,
+                    phi,
+                    &mu0,
+                    prec,
+                    options.max_iterations,
+                    options.tolerance,
+                )?;
+                if done {
+                    fixed_point_converged = true;
+                    break;
+                }
             }
-        }
-        Ok((fit, phi))
-    };
+            Ok((fit, phi, fixed_point_converged))
+        };
     let init_prec = 1.0 / (options.prior_sd * options.prior_sd);
-    let (_, phi) = phi_fixed_point(init_prec, 1.0)?;
+    let (_, phi, _) = phi_fixed_point(init_prec, 1.0)?;
 
     // Optional Empirical Bayes selection of prior_sd via golden-section search.
     let prior_sd = if options.empirical_bayes {
@@ -409,9 +417,10 @@ pub fn bayesian_odp_laplace(
     };
 
     let prior_prec = 1.0 / (prior_sd * prior_sd);
-    let (fit, _) = phi_fixed_point(prior_prec, phi)?;
-    // Report the dispersion consistent with the reported MAP.
-    let phi = pearson_phi(&fit.theta);
+    // `fit` (MAP, Hessian, log posterior) was evaluated at exactly `phi`, so
+    // the covariance, marginal likelihood and process variance below share
+    // one dispersion even if the fixed point stopped at its iteration cap.
+    let (fit, phi, fixed_point_converged) = phi_fixed_point(prior_prec, phi)?;
 
     let posterior_covariance = invert_spd(&fit.neg_hess, p)?;
     let log_det = log_det_spd(&fit.neg_hess, p)?;
@@ -458,7 +467,7 @@ pub fn bayesian_odp_laplace(
         total_msep,
         prediction_error: total_msep.sqrt(),
         log_marginal_likelihood,
-        converged: fit.converged,
+        converged: fit.converged && fixed_point_converged,
     })
 }
 

@@ -260,11 +260,25 @@ pub fn student_t_cdf(x: f64, nu: f64) -> f64 {
         return 0.5;
     }
     // t = ν / (ν + x²) = 1 / (1 + r) and 1 − t = r / (1 + r), both formed
-    // without subtracting from 1.
-    let t_arg = 1.0 / (1.0 + r);
-    let one_minus_t = r / (1.0 + r);
-    let ln_t = -r.ln_1p();
-    let ln_1mt = r.ln() - r.ln_1p();
+    // without subtracting from 1. When `x²` overflows, work with
+    // `1/r = ν/x²` from `ln r = 2 ln|x| − ln ν` instead.
+    let (t_arg, one_minus_t, ln_t, ln_1mt) = if r.is_finite() {
+        (
+            1.0 / (1.0 + r),
+            r / (1.0 + r),
+            -r.ln_1p(),
+            r.ln() - r.ln_1p(),
+        )
+    } else {
+        let ln_r = 2.0 * x.abs().ln() - nu.ln();
+        let inv_r = (-ln_r).exp();
+        (
+            inv_r / (1.0 + inv_r),
+            1.0 / (1.0 + inv_r),
+            -ln_r - inv_r.ln_1p(),
+            -inv_r.ln_1p(),
+        )
+    };
     let ib = regularized_incomplete_beta_ln(t_arg, one_minus_t, ln_t, ln_1mt, 0.5 * nu, 0.5);
     if x >= 0.0 { 1.0 - 0.5 * ib } else { 0.5 * ib }
 }
@@ -564,6 +578,35 @@ mod tests {
         assert_eq!(student_t_cdf(0.0, 3.0), 0.5);
         assert!(student_t_cdf(f64::NAN, 3.0).is_nan());
         assert!(student_t_cdf(1.0, 0.0).is_nan());
+    }
+
+    /// `x²` overflows for `|x| > ~1.34e154`; the CDF must still return the
+    /// endpoint probabilities. For `ν = 1` (Cauchy), `F(x) = ½ + atan(x)/π`,
+    /// so `F(−x) ≈ 1/(πx)` for large `x`.
+    #[test]
+    fn student_t_cdf_handles_overflowing_squares() {
+        for x in [1.0e155, 1.0e200, 1.0e300] {
+            let lower = student_t_cdf(-x, 1.0);
+            let expected = 1.0 / (std::f64::consts::PI * x);
+            assert!(
+                (lower - expected).abs() <= 1e-12 * expected,
+                "x={x}: {lower} vs {expected}"
+            );
+            assert_eq!(student_t_cdf(x, 1.0), 1.0);
+            for nu in [0.05, 0.5, 3.0, 30.0] {
+                let lo = student_t_cdf(-x, nu);
+                let hi = student_t_cdf(x, nu);
+                assert!((0.0..=0.5).contains(&lo), "nu={nu}, x={x}: {lo}");
+                assert!((0.5..=1.0).contains(&hi), "nu={nu}, x={x}: {hi}");
+            }
+        }
+        let at_max = student_t_cdf(-f64::MAX, 1.0);
+        assert!(at_max > 0.0 && at_max < 2e-309, "{at_max}");
+        assert_eq!(student_t_cdf(f64::MAX, 0.5), 1.0);
+        // Continuity across the overflow switch.
+        let below = student_t_cdf(-1.3e154, 1.0);
+        let above = student_t_cdf(-1.4e154, 1.0);
+        assert!(((below / above) - 1.4 / 1.3).abs() < 1e-12);
     }
 
     /// References from mpmath `loggamma(a + b) − loggamma(a)` at 40 digits,

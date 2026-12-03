@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-02
+
+Fixes the two review findings on PR #14.
+
+### Fixed
+
+- `special::student_t_cdf` (and the Student-t copula) no longer returns `NaN` for
+  finite `|x| > ~1.34e154`, where `x²` overflows; the transformation switches to
+  log space and returns the correct endpoint probabilities.
+- `bayesian_odp_laplace` reports the dispersion at which the MAP, posterior
+  covariance and log marginal likelihood were evaluated (previously a fresh
+  Pearson estimate, inconsistent when the `(θ, φ)` fixed point hit its
+  iteration cap), and `converged` is now `false` when that fixed point does not
+  converge.
+
 ## [0.7.0] - 2026-12-02
 
 This release applies the 2026-12-02 peer review. It is **breaking** (pre-1.0 minor):
