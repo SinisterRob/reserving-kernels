@@ -49,7 +49,8 @@ pub use interp::{
     interp_spliced_weibull, interp_swimon, interpolate_pattern,
 };
 pub use odp_asymmetric::{
-    AsymmetricOdpBootstrapResult, AsymmetricOdpFit, asymmetric_odp_bootstrap, fit_asymmetric_odp,
+    ASYMMETRIC_MAX_ITERATIONS, AsymmetricOdpBootstrapResult, AsymmetricOdpFit,
+    asymmetric_odp_bootstrap, fit_asymmetric_odp,
 };
 pub use reserving::{
     AsymmetricChainLadderProjection, InterimBfProjection, InterimCapeCodProjection,

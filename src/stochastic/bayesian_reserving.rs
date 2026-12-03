@@ -29,7 +29,7 @@ use crate::linalg::{
     cholesky_lower, cholesky_solve, invert_spd, jacobi_eigen_symmetric, quad_form,
     solve_lower_into, solve_upper_transpose_into,
 };
-use crate::stochastic::bootstrap_odp::DeterministicRng;
+use crate::stochastic::bootstrap_odp::{DeterministicRng, MAX_BOOTSTRAP_ITERATIONS};
 use crate::types::TriangleView;
 use crate::validate::validate_triangle;
 
@@ -40,8 +40,14 @@ use crate::validate::validate_triangle;
 /// Configuration for [`bayesian_odp_laplace`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BayesianOdpOptions {
-    /// Isotropic Gaussian prior standard deviation `σ_0 > 0` (default `10.0`).
-    /// Ignored as the initial value only when `empirical_bayes` is `true`.
+    /// Isotropic Gaussian prior standard deviation `σ_0 > 0` on the log-scale
+    /// parameters `θ` (default `10.0`).
+    ///
+    /// With `empirical_bayes = false` this is the prior used for the fit.
+    /// With `empirical_bayes = true` it only seeds the dispersion estimate
+    /// (`φ_hat` is first computed at this `σ_0`); the prior actually used is
+    /// selected by Type-II maximum likelihood over `ln σ_0 ∈ [-1, 5]` and
+    /// returned in [`BayesianOdpResult::prior_sd`].
     pub prior_sd: f64,
     /// Optional prior mean vector `μ_0` of length `2n - 1` (defaults to zeros).
     pub prior_mean: Option<Vec<f64>>,
@@ -73,7 +79,10 @@ pub struct BayesianOdpResult {
     pub theta_map: Vec<f64>,
     /// Effective prior standard deviation `σ_0` used (selected via EB if enabled).
     pub prior_sd: f64,
-    /// Pearson chi-squared dispersion estimate `φ_hat`.
+    /// Pearson chi-squared dispersion estimate
+    /// `φ_hat = Σ (y - μ)^2 / μ / (N - p)` evaluated at the reported `θ_MAP`
+    /// (the MAP and `φ_hat` are iterated to a joint fixed point, since the
+    /// prior's relative weight depends on `φ`).
     pub dispersion: f64,
     /// Laplace posterior covariance `Σ_post = (-H(θ_MAP))^{-1}` (`p × p` row-major).
     pub posterior_covariance: Vec<f64>,
@@ -185,6 +194,16 @@ fn fit_odp_map(
 
         let f0 = eval_log_post(&theta);
         let dir_deriv: f64 = grad.iter().zip(step.iter()).map(|(g, s)| g * s).sum();
+        // Near the mode the predicted ascent (Newton decrement) drops below
+        // the rounding of the objective (large increments / dispersions), so
+        // the Armijo test can no longer be resolved; the quadratic model is
+        // then exact to working precision and the full Newton step is taken.
+        if dir_deriv.is_finite() && dir_deriv >= 0.0 && dir_deriv <= 1e-10 * (1.0 + f0.abs()) {
+            for (t, s) in theta.iter_mut().zip(&step) {
+                *t += s;
+            }
+            continue;
+        }
         let mut alpha_step = 1.0;
         let mut candidate = vec![0.0; p];
         let mut accepted = false;
@@ -239,11 +258,17 @@ fn log_det_spd(a: &[f64], dim: usize) -> Result<f64, ReservingError> {
     Ok(2.0 * sum)
 }
 
+/// Maximum MAP / dispersion fixed-point refits in [`bayesian_odp_laplace`].
+const PHI_FIXED_POINT_MAX_ITER: usize = 20;
+/// Relative dispersion change at which the MAP / `φ` fixed point stops.
+const PHI_FIXED_POINT_RTOL: f64 = 1e-10;
+
 /// Empirical Bayes / Laplace-approximated Bayesian Chain Ladder (ODP GLM).
 ///
 /// Finds `θ_MAP` via damped Newton–Raphson with exact gradient and Hessian,
-/// estimates Pearson dispersion `φ_hat`, and computes the analytical Laplace
-/// predictive MSEP `φ_hat * R_hat + J_R^T Σ_post J_R`.
+/// estimates Pearson dispersion `φ_hat` at that MAP (iterating MAP and `φ_hat`
+/// to a fixed point, starting from a `φ = 1` MAP), and computes the
+/// analytical Laplace predictive MSEP `φ_hat * R_hat + J_R^T Σ_post J_R`.
 pub fn bayesian_odp_laplace(
     cumulative: &TriangleView<'_>,
     options: &BayesianOdpOptions,
@@ -296,31 +321,52 @@ pub fn bayesian_odp_laplace(
         ));
     }
 
-    // Estimate Pearson dispersion phi from initial ODP fit.
-    let init_prec = 1.0 / (options.prior_sd * options.prior_sd);
-    let init_fit = fit_odp_map(
-        &obs,
-        n,
-        1.0,
-        &mu0,
-        init_prec,
-        options.max_iterations,
-        options.tolerance,
-    )?;
-    let mut pearson_chi2 = 0.0;
-    for &(i, j, y) in &obs {
-        let eta = init_fit.theta[i]
-            + if j == 0 {
-                0.0
-            } else {
-                init_fit.theta[n + j - 1]
-            };
-        let mu = eta.clamp(-40.0, 40.0).exp();
-        if mu > 0.0 {
-            pearson_chi2 += (y - mu).powi(2) / mu;
+    // Pearson dispersion at a MAP estimate.
+    let pearson_phi = |theta: &[f64]| -> f64 {
+        let mut pearson_chi2 = 0.0;
+        for &(i, j, y) in &obs {
+            let eta = theta[i] + if j == 0 { 0.0 } else { theta[n + j - 1] };
+            let mu = eta.clamp(-40.0, 40.0).exp();
+            if mu > 0.0 {
+                pearson_chi2 += (y - mu).powi(2) / mu;
+            }
         }
-    }
-    let phi = (pearson_chi2 / (n_obs - p) as f64).max(1e-12);
+        (pearson_chi2 / (n_obs - p) as f64).max(1e-12)
+    };
+    // Joint fixed point of (θ_MAP, φ_hat) at a given prior precision, starting
+    // from the φ = 1 MAP: φ only rescales the likelihood relative to the prior.
+    let phi_fixed_point = |prec: f64, phi_start: f64| -> Result<(OdpMapFit, f64), ReservingError> {
+        let mut phi = phi_start;
+        let mut fit = fit_odp_map(
+            &obs,
+            n,
+            phi,
+            &mu0,
+            prec,
+            options.max_iterations,
+            options.tolerance,
+        )?;
+        for _ in 0..PHI_FIXED_POINT_MAX_ITER {
+            let next = pearson_phi(&fit.theta);
+            let done = (next - phi).abs() <= PHI_FIXED_POINT_RTOL * phi;
+            phi = next;
+            fit = fit_odp_map(
+                &obs,
+                n,
+                phi,
+                &mu0,
+                prec,
+                options.max_iterations,
+                options.tolerance,
+            )?;
+            if done {
+                break;
+            }
+        }
+        Ok((fit, phi))
+    };
+    let init_prec = 1.0 / (options.prior_sd * options.prior_sd);
+    let (_, phi) = phi_fixed_point(init_prec, 1.0)?;
 
     // Optional Empirical Bayes selection of prior_sd via golden-section search.
     let prior_sd = if options.empirical_bayes {
@@ -363,15 +409,9 @@ pub fn bayesian_odp_laplace(
     };
 
     let prior_prec = 1.0 / (prior_sd * prior_sd);
-    let fit = fit_odp_map(
-        &obs,
-        n,
-        phi,
-        &mu0,
-        prior_prec,
-        options.max_iterations,
-        options.tolerance,
-    )?;
+    let (fit, _) = phi_fixed_point(prior_prec, phi)?;
+    // Report the dispersion consistent with the reported MAP.
+    let phi = pearson_phi(&fit.theta);
 
     let posterior_covariance = invert_spd(&fit.neg_hess, p)?;
     let log_det = log_det_spd(&fit.neg_hess, p)?;
@@ -594,13 +634,23 @@ pub struct MeyersOptions {
     /// Weight `δ` of the defensive Laplace-$t$ component in the final
     /// mixture proposal `(1 − δ) q_adapt + δ q_laplace` (Hesterberg 1995; default `0.1`).
     pub defensive_weight: f64,
-    /// Number of Self-Normalized Importance Sampling (SNIS) draws `M` per round (default `4096`).
+    /// Number of Self-Normalized Importance Sampling (SNIS) draws `M` per round
+    /// (default `4096`). `(adaptation_rounds + 1) · n_samples` must not exceed
+    /// [`crate::stochastic::bootstrap_odp::MAX_BOOTSTRAP_ITERATIONS`]
+    /// ([`ReservingError::InvalidIterations`] otherwise).
     pub n_samples: usize,
-    /// Minimum acceptable `ESS / M` (default `0.025`, i.e. ESS ≥ ~102 at `M = 4096`).
-    /// Below it the fit returns [`ReservingError::InvalidParameter`] unless
+    /// Minimum acceptable `ESS / N_draws` (default `0.025`), where `ESS` is
+    /// the effective sample size of the pooled importance weights after
+    /// zero-weighting draws outside the support, and `N_draws` the number of
+    /// pooled draws over all SNIS rounds actually run (normally
+    /// `(adaptation_rounds + 1) · n_samples`, reported as
+    /// [`MeyersResult::n_draws`]). Pooled ESS is the sum of the per-round
+    /// ESS, so this is the average per-round ESS fraction (e.g. ESS ≥ 512 for
+    /// the default 5 × 4096 draws). Below it the fit returns
+    /// [`ReservingError::InvalidParameter`] unless
     /// [`Self::fallback_to_laplace`] is set.
     pub min_ess_fraction: f64,
-    /// When `true` and the final ESS is below the minimum, fall back to
+    /// When `true` and the pooled ESS is below the minimum, fall back to
     /// unweighted draws from the Gaussian Laplace approximation and flag the
     /// result with `laplace_fallback = true` and `converged = false`.
     pub fallback_to_laplace: bool,
@@ -659,11 +709,18 @@ pub struct MeyersResult {
     pub total_mean_reserve: f64,
     /// Importance-weighted total predictive reserve standard deviation.
     pub total_sd_reserve: f64,
-    /// Effective Sample Size `ESS = 1 / Σ w_m^2` of the final SNIS round.
+    /// Effective Sample Size `ESS = 1 / Σ w_m^2` of the pooled, normalised
+    /// importance weights over all SNIS rounds (`n_draws` draws), computed
+    /// after zero-weighting draws outside the support (`n_samples` for the
+    /// unweighted Laplace fallback).
     pub ess: f64,
-    /// Minimum ESS required by [`MeyersOptions::min_ess_fraction`].
+    /// Number of pooled draws behind [`Self::ess`] (`(rounds run) ·
+    /// n_samples`; `n_samples` for the Laplace fallback).
+    #[serde(default)]
+    pub n_draws: usize,
+    /// Minimum ESS required: `min_ess_fraction · n_draws`.
     pub min_ess: f64,
-    /// `true` when `ESS < 0.1 * n_samples`.
+    /// `true` when `ESS < 0.1 · n_draws`.
     pub low_ess_warning: bool,
     /// `true` when ESS fell below `min_ess` and the unweighted Laplace
     /// fallback was used (only with [`MeyersOptions::fallback_to_laplace`]).
@@ -687,8 +744,13 @@ pub struct BivariateCclResult {
     pub portfolio_mean_reserve: f64,
     /// Correlated joint portfolio reserve standard deviation.
     pub portfolio_sd_reserve: f64,
-    /// Effective Sample Size of the joint importance sampler.
+    /// Effective Sample Size of the joint importance sampler's pooled weights
+    /// after zero-weighting draws outside the support (gated against
+    /// `min_ess_fraction · n_draws` like [`MeyersResult::ess`]).
     pub ess: f64,
+    /// Number of pooled joint draws behind [`Self::ess`].
+    #[serde(default)]
+    pub n_draws: usize,
     /// `true` when the joint fit used the unweighted Laplace fallback.
     pub laplace_fallback: bool,
     /// Whether the joint MAP (L-BFGS + Newton polish) converged.
@@ -1250,6 +1312,15 @@ fn validate_meyers_options(options: &MeyersOptions) -> Result<(), ReservingError
     if options.n_samples == 0 || options.max_map_iterations == 0 {
         return Err(ReservingError::InvalidIterations);
     }
+    // Pooled draws are stored for every adaptation round: bound the total
+    // before any allocation (capacity overflow / OOM on absurd requests).
+    let pooled = options
+        .adaptation_rounds
+        .checked_add(1)
+        .and_then(|r| r.checked_mul(options.n_samples));
+    if pooled.is_none_or(|d| d > MAX_BOOTSTRAP_ITERATIONS) {
+        return Err(ReservingError::InvalidIterations);
+    }
     if !options.proposal_nu.is_finite() || options.proposal_nu <= 2.0 {
         return Err(ReservingError::InvalidParameter(
             "proposal_nu must be finite and > 2.0",
@@ -1516,7 +1587,6 @@ fn normalize_log_weights(log_w: &[f64], temperature: f64) -> Option<(Vec<f64>, f
 struct ImportanceSample {
     draws: Vec<f64>,
     weights: Vec<f64>,
-    ess: f64,
     laplace_fallback: bool,
 }
 
@@ -1719,18 +1789,18 @@ where
     }
     let ess = 1.0 / weights.iter().map(|w| w * w).sum::<f64>().max(1e-300);
     let draws = pooled_draws;
-    let min_ess = options.min_ess_fraction * m as f64;
+    // Pooled ESS (= Σ per-round ESS) is gated against the pooled draw count.
+    let min_ess = options.min_ess_fraction * weights.len() as f64;
     if ess >= min_ess {
         return Ok(ImportanceSample {
             draws,
             weights,
-            ess,
             laplace_fallback: false,
         });
     }
     if !options.fallback_to_laplace {
         return Err(ReservingError::InvalidParameter(
-            "Meyers SNIS effective sample size fell below min_ess_fraction * n_samples; increase \
+            "Meyers SNIS effective sample size fell below min_ess_fraction * pooled draws; increase \
              n_samples / adaptation_rounds or set fallback_to_laplace",
         ));
     }
@@ -1752,7 +1822,6 @@ where
     Ok(ImportanceSample {
         draws,
         weights: vec![1.0 / m as f64; m],
-        ess: m as f64,
         laplace_fallback: true,
     })
 }
@@ -1980,14 +2049,47 @@ fn weighted_mean_sd(weights: &[f64], values: &[f64]) -> (f64, f64) {
 ///
 /// # Errors
 ///
-/// Returns [`ReservingError::InvalidParameter`] when the final ESS is below
-/// `min_ess_fraction · n_samples` and `fallback_to_laplace` is `false`.
+/// Returns [`ReservingError::InvalidParameter`] when the pooled ESS (before
+/// or after zero-weighting out-of-support draws) is below
+/// `min_ess_fraction · n_draws` and `fallback_to_laplace` is `false`.
 pub fn meyers_laplace_snis(
     cumulative: &TriangleView<'_>,
     options: &MeyersOptions,
 ) -> Result<MeyersResult, ReservingError> {
     let (res, _, _, _) = meyers_laplace_snis_internal(cumulative, options)?;
     Ok(res)
+}
+
+/// Normalise post-rejection importance weights in place, recompute their ESS
+/// and apply the [`MeyersOptions::min_ess_fraction`] gate against the pooled
+/// draw count (skipped for the unweighted Laplace fallback).
+///
+/// Returns `(ess, min_ess)`.
+fn normalize_and_gate_post_rejection(
+    weights: &mut [f64],
+    options: &MeyersOptions,
+    laplace_fallback: bool,
+) -> Result<(f64, f64), ReservingError> {
+    let w_sum: f64 = weights.iter().sum();
+    if !(w_sum > 0.0) || !w_sum.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
+    for w in weights.iter_mut() {
+        *w /= w_sum;
+    }
+    let w_sq_sum: f64 = weights.iter().map(|w| w * w).sum();
+    let ess = if w_sq_sum > 0.0 && w_sq_sum.is_finite() {
+        1.0 / w_sq_sum
+    } else {
+        0.0
+    };
+    let min_ess = options.min_ess_fraction * weights.len() as f64;
+    if !laplace_fallback && ess < min_ess {
+        return Err(ReservingError::InvalidParameter(
+            "meyers SNIS ESS below min_ess after box rejection",
+        ));
+    }
+    Ok((ess, min_ess))
 }
 
 #[allow(clippy::type_complexity)]
@@ -2100,25 +2202,8 @@ fn meyers_laplace_snis_internal(
         }
         draw_totals.push(tot_r);
     }
-    let w_sum: f64 = weights.iter().sum();
-    if !(w_sum > 0.0) {
-        return Err(ReservingError::NotFinite);
-    }
-    for w in &mut weights {
-        *w /= w_sum;
-    }
-    let w_sq_sum: f64 = weights.iter().map(|w| w * w).sum();
-    let actual_ess = if w_sq_sum > 0.0 && w_sq_sum.is_finite() {
-        1.0 / w_sq_sum
-    } else {
-        0.0
-    };
-    let min_ess = options.min_ess_fraction * options.n_samples as f64;
-    if !sample.laplace_fallback && actual_ess < min_ess {
-        return Err(ReservingError::InvalidParameter(
-            "meyers SNIS ESS below min_ess after box rejection",
-        ));
-    }
+    let (actual_ess, min_ess) =
+        normalize_and_gate_post_rejection(&mut weights, options, sample.laplace_fallback)?;
 
     let (rho_posterior_mean, _) = weighted_mean_sd(&weights, &draw_rhos);
     let (total_mean_reserve, total_sd_reserve) = weighted_mean_sd(&weights, &draw_totals);
@@ -2148,8 +2233,9 @@ fn meyers_laplace_snis_internal(
         total_mean_reserve,
         total_sd_reserve,
         ess: actual_ess,
+        n_draws: m_draws,
         min_ess,
-        low_ess_warning: actual_ess < 0.1 * options.n_samples as f64,
+        low_ess_warning: actual_ess < 0.1 * m_draws as f64,
         laplace_fallback: sample.laplace_fallback,
         map_log_posterior,
         converged: converged && !sample.laplace_fallback,
@@ -2297,7 +2383,8 @@ fn meyers_bivariate_log_posterior_and_grad(
 /// # Errors
 ///
 /// As [`meyers_laplace_snis`], including the `min_ess_fraction` gate applied
-/// to each standalone fit and to the joint sampler.
+/// to each standalone fit and to the joint sampler, both before and after
+/// zero-weighting joint draws outside the support.
 pub fn meyers_bivariate_ccl(
     line1: &TriangleView<'_>,
     line2: &TriangleView<'_>,
@@ -2470,19 +2557,17 @@ pub fn meyers_bivariate_ccl(
         }
         port_totals.push(tot);
     }
-    let w_sum: f64 = weights.iter().sum();
-    if !(w_sum > 0.0) {
-        return Err(ReservingError::NotFinite);
-    }
-    for w in &mut weights {
-        *w /= w_sum;
-    }
+    // Recompute and gate the ESS after zero-weighting out-of-support draws,
+    // exactly as for the univariate fit.
+    let (joint_ess, _) =
+        normalize_and_gate_post_rejection(&mut weights, options, sample.laplace_fallback)?;
 
     let (cross_line_rho, _) = weighted_mean_sd(&weights, &draw_rhos);
     let (portfolio_mean_reserve, portfolio_sd_reserve) = weighted_mean_sd(&weights, &port_totals);
 
     Ok(BivariateCclResult {
-        ess: sample.ess,
+        ess: joint_ess,
+        n_draws: m,
         laplace_fallback: sample.laplace_fallback,
         converged: converged && !sample.laplace_fallback,
         line1: fit1,

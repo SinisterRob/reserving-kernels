@@ -44,9 +44,39 @@ impl LinkPair {
     }
 }
 
-/// Scheduled-observed pairs for link `dev -> dev + 1` of a right triangle
-/// (`i + dev + 1 < min(n_origins, n_devs)`). Out-of-range `dev` yields no pairs.
+/// Number of development links of a view: `n − 1` for square views and
+/// `n_devs − 1` for rectangular views (whose rows are read by observed prefix).
+pub(crate) fn n_links(t: &TriangleView<'_>) -> usize {
+    if t.n_origins == t.n_devs {
+        t.n_origins.saturating_sub(1)
+    } else {
+        t.n_devs.saturating_sub(1)
+    }
+}
+
+/// Scheduled-observed pairs for link `dev -> dev + 1`.
+///
+/// Square views use right-triangle geometry (`i + dev + 1 < n`). Rectangular
+/// views use each row's observed prefix ([`TriangleView::observed_len`]), so
+/// tall and wide triangles contribute every observed link. Out-of-range `dev`
+/// or a malformed view yields no pairs.
 pub(crate) fn link_pairs(t: &TriangleView<'_>, dev: usize) -> Vec<LinkPair> {
+    if t.n_origins != t.n_devs {
+        let Some(next_dev) = dev.checked_add(1) else {
+            return Vec::new();
+        };
+        if next_dev >= t.n_devs || !t.is_well_formed() {
+            return Vec::new();
+        }
+        return (0..t.n_origins)
+            .filter(|&origin| t.observed_len(origin) > next_dev)
+            .map(|origin| LinkPair {
+                origin,
+                current: t.get(origin, dev),
+                next: t.get(origin, next_dev),
+            })
+            .collect();
+    }
     let n = t.n_origins.min(t.n_devs);
     let Some(next_dev) = dev.checked_add(1) else {
         return Vec::new();

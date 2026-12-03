@@ -16,7 +16,13 @@
 //!
 //! For strictly positive incremental claims `Y_{i,j}` (origin `i = 0..n-1`,
 //! development `j = 0..n-1`, calendar period `t = i + j`), optionally divided
-//! by exposure `E_i`:
+//! by exposure `E_i`. Observed cells with a zero or negative incremental have
+//! no logarithm and are treated as missing (skipped), as in Barnett &
+//! Zehnwirth (2000) and ICRFS; [`PtfResult::n_observed`] counts only the
+//! strictly positive cells that enter the regression. If skipping cells leaves
+//! a parameter without information (for example a zero in the single cell
+//! `(0, n-1)` with [`DevelopmentSpec::PerPeriod`]) or `N <= p`, the fit
+//! returns [`ReservingError::InvalidParameter`].
 //!
 //! `ln(Y_{i,j} / E_i) = alpha_i + sum_{k=1}^j gamma_k + sum_{t=1}^{i+j} iota_t + eps_{i,j}`
 //!
@@ -44,8 +50,17 @@
 //! Future incremental cells `(i, j)` (`i + j >= n`) are projected on the
 //! log scale as `eta_hat_{i,j} = x_{i,j}^T beta_hat + ln(E_i)` with parameter
 //! covariance `Cov(eta_hat_a, eta_hat_b) = sigma^2 * x_a^T (X^T W X)^{-1} x_b`,
-//! log-normal bias correction, and exact analytical log-normal reserve MSEP
-//! including full cross-cell parameter covariance.
+//! log-normal bias correction, and an analytical log-normal reserve MSEP
+//! including full cross-cell parameter covariance:
+//! `Var_a = mu_a^2 (exp(v_proc,a + v_est,a) - 1)` and
+//! `Cov_ab = mu_a mu_b (exp(Cov(eta_hat_a, eta_hat_b)) - 1)`.
+//!
+//! With [`LogNormalMeanMode::FullPredictive`] `mu_a` is the log-normal
+//! predictive mean and these moments are the exact predictive moments of the
+//! log-normal model (with `sigma^2` treated as known). With the default
+//! [`LogNormalMeanMode::ProcessVariance`] `mu_a = exp(eta_hat + sigma^2 / 2)`
+//! is a plug-in mean, so the same formulas give an approximate (plug-in)
+//! MSEP that is slightly smaller than the FullPredictive one.
 
 use crate::error::ReservingError;
 use crate::linalg::{quad_form, weighted_least_squares_qr};
@@ -215,7 +230,8 @@ pub struct PtfResult {
     pub sigma_sq: f64,
     /// Residual standard error `sigma = sqrt(sigma_sq)`.
     pub sigma: f64,
-    /// Number of observed positive incremental cells `N`.
+    /// Number of observed strictly positive incremental cells `N` entering the
+    /// regression (zero / negative observed increments are skipped as missing).
     pub n_observed: usize,
     /// Number of fitted parameters `p`.
     pub n_params: usize,
@@ -237,7 +253,9 @@ pub struct PtfResult {
     pub standard_error: Vec<f64>,
     /// Total projected reserve across origins.
     pub total_reserve: f64,
-    /// Analytical aggregate prediction MSEP (including cross-cell parameter covariance).
+    /// Analytical aggregate prediction MSEP (including cross-cell parameter
+    /// covariance); exact log-normal moments under
+    /// [`LogNormalMeanMode::FullPredictive`], plug-in approximation otherwise.
     pub total_msep: f64,
     /// Analytical aggregate prediction standard error `sqrt(total_msep)`.
     pub total_standard_error: f64,
@@ -247,6 +265,18 @@ pub struct PtfResult {
 
 /// Fit the Barnett & Zehnwirth (2000) Probabilistic Trend Family (PTF) model
 /// to a cumulative loss triangle.
+///
+/// Observed zero or negative incrementals are skipped (treated as missing).
+///
+/// # Errors
+///
+/// * [`ReservingError::InvalidParameter`] for fewer than 3 origins, invalid
+///   knots, `N <= p` after skipping non-positive cells, or a rank-deficient
+///   design (a parameter with no remaining observations).
+/// * [`ReservingError::ShapeMismatch`] (wrong length),
+///   [`ReservingError::DivideByZero`] (non-positive entry) or
+///   [`ReservingError::NotFinite`] for malformed `exposure` / `dev_weights`,
+///   and [`ReservingError::NotFinite`] for a non-finite `future_calendar_rate`.
 pub fn fit_ptf(
     triangle: &TriangleView<'_>,
     options: &PtfOptions,
@@ -286,7 +316,8 @@ pub fn fit_ptf(
     )?;
     let p = schema.param_names.len();
 
-    // Assemble observed rows for all strictly positive observed incremental cells.
+    // Assemble observed rows for all strictly positive observed incremental cells;
+    // zero / negative increments have no logarithm and are skipped as missing.
     let max_obs = n * (n + 1) / 2;
     let mut obs_cells: Vec<(usize, usize)> = Vec::with_capacity(max_obs);
     let mut x_flat: Vec<f64> = Vec::with_capacity(max_obs * p);
@@ -298,10 +329,11 @@ pub fn fit_ptf(
         let log_exp = options.exposure.as_ref().map_or(0.0, |e| e[i].ln());
         for j in 0..(n - i) {
             let val = inc[i * n + j];
-            if !(val > 0.0) || !val.is_finite() {
-                return Err(ReservingError::InvalidParameter(
-                    "PTF log-linear regression requires strictly positive observed incremental losses",
-                ));
+            if !val.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
+            if val <= 0.0 {
+                continue;
             }
             schema.fill_row(i, j, None, &mut row_buf);
             x_flat.extend_from_slice(&row_buf);
@@ -319,6 +351,8 @@ pub fn fit_ptf(
     }
     let dof = n_obs - p;
 
+    // Rank deficiency (e.g. a parameter whose only cells were skipped) is
+    // detected by the QR factorisation and reported as InvalidParameter.
     let sol = weighted_least_squares_qr(&x_flat, &y_vec, &w_vec, n_obs, p)?;
 
     // Weighted residual sum of squares and R^2.
@@ -399,7 +433,8 @@ pub fn fit_ptf(
         }
     }
 
-    // Per-origin and aggregate reserves + exact analytical log-normal MSEP.
+    // Per-origin and aggregate reserves + analytical log-normal MSEP (exact
+    // predictive moments under FullPredictive, plug-in under ProcessVariance).
     let mut reserves = vec![0.0; n];
     let mut origin_msep = vec![0.0; n];
     for &(i, mu, _vp, _ve) in &future_meta {

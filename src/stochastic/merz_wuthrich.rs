@@ -132,13 +132,10 @@ pub fn analyze_with_policy(
     t: &TriangleView<'_>,
     policy: MonotonicityPolicy,
 ) -> Result<MerzWuthrichResult, ReservingError> {
+    // `mack::analyze_with_policy` validates the square triangle and rejects
+    // n < 3 ("Mack variance estimation requires at least a 3x3 triangle").
     let m = mack::analyze_with_policy(t, 1.0, policy)?;
     let n = t.n_origins;
-    if n < 3 {
-        return Err(ReservingError::InvalidParameter(
-            "Merz & Wuthrich CDR requires at least a 3x3 triangle",
-        ));
-    }
 
     let last_idx = n - 1;
     let ldf = &m.ldf;
@@ -262,13 +259,9 @@ pub fn runoff_decomposition(
     t: &TriangleView<'_>,
     policy: MonotonicityPolicy,
 ) -> Result<RunoffCdrDecomposition, ReservingError> {
+    // `mack::analyze_with_policy` validates the square triangle and rejects n < 3.
     let m = mack::analyze_with_policy(t, 1.0, policy)?;
     let n = t.n_origins;
-    if n < 2 {
-        return Err(ReservingError::InvalidParameter(
-            "run-off decomposition requires at least a 2x2 triangle",
-        ));
-    }
 
     let last_idx = n - 1;
     let ldf = &m.ldf;

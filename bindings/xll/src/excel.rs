@@ -21,6 +21,10 @@ const XL_BIT_DLL_FREE: u32 = 0x4000;
 
 pub const XLERR_VALUE: i32 = 15;
 pub const XLERR_NUM: i32 = 36;
+/// `#N/A`: returned for an empty result range (Excel has no 0-row array).
+pub const XLERR_NA: i32 = 42;
+/// Maximum characters in an `XLOPER12` string (Excel 2007+).
+const XL_MAX_STRING_UNITS: usize = 32_767;
 
 /// Typed cell for mixed-content Excel array returns (`return_table`).
 pub enum XlCell {
@@ -124,7 +128,7 @@ impl Xloper12 {
 
     fn owned_string(text: &str) -> Self {
         let mut units: Vec<u16> = std::iter::once(0)
-            .chain(text.encode_utf16().take(usize::from(u16::MAX)))
+            .chain(text.encode_utf16().take(XL_MAX_STRING_UNITS))
             .collect();
         units[0] = (units.len() - 1) as u16;
         let boxed: Box<[u16]> = units.into_boxed_slice();
@@ -143,6 +147,9 @@ impl Xloper12 {
     }
 
     pub fn return_matrix(rows: usize, cols: usize, cells: Vec<f64>) -> *mut Self {
+        if rows == 0 || cols == 0 {
+            return Self::return_error(XLERR_NA);
+        }
         let (Ok(row_count), Ok(col_count)) = (i32::try_from(rows), i32::try_from(cols)) else {
             return Self::return_error(XLERR_NUM);
         };
@@ -163,6 +170,9 @@ impl Xloper12 {
     }
 
     pub fn return_table(rows: usize, cols: usize, cells: Vec<XlCell>) -> *mut Self {
+        if rows == 0 || cols == 0 {
+            return Self::return_error(XLERR_NA);
+        }
         let (Ok(row_count), Ok(col_count)) = (i32::try_from(rows), i32::try_from(cols)) else {
             return Self::return_error(XLERR_NUM);
         };

@@ -316,6 +316,7 @@ pub struct MunichChainLadderBuilder<'a> {
     incurred: &'a Triangle,
     paid_tail: f64,
     incurred_tail: f64,
+    sigma_extrapolation: munich_chain_ladder::SigmaExtrapolation,
 }
 
 impl MunichChainLadder {
@@ -328,6 +329,7 @@ impl MunichChainLadder {
             incurred,
             paid_tail: 1.0,
             incurred_tail: 1.0,
+            sigma_extrapolation: munich_chain_ladder::SigmaExtrapolation::default(),
         }
     }
 }
@@ -355,13 +357,23 @@ impl MunichChainLadderBuilder<'_> {
         self
     }
 
+    /// Rule for filling undefined `σ` / `τ` variances (default
+    /// [`SigmaExtrapolation::LogLinear`](munich_chain_ladder::SigmaExtrapolation::LogLinear),
+    /// matching chainladder-python and R ChainLadder).
+    #[inline]
+    pub fn sigma_extrapolation(mut self, rule: munich_chain_ladder::SigmaExtrapolation) -> Self {
+        self.sigma_extrapolation = rule;
+        self
+    }
+
     /// Execute the Munich Chain Ladder projection.
     pub fn run(self) -> Result<MunichChainLadder, ReservingError> {
-        munich_chain_ladder::project(
+        munich_chain_ladder::project_with_sigma_extrapolation(
             &self.paid.view(),
             &self.incurred.view(),
             self.paid_tail,
             self.incurred_tail,
+            self.sigma_extrapolation,
         )
     }
 }

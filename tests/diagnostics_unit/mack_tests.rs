@@ -244,3 +244,36 @@ fn correlation_test_computes_exact_null_variance() {
     assert!((res.null_variance - 1.0 / 6.0).abs() < 1e-12);
     assert!(res.two_sided_p_value >= 0.0 && res.two_sided_p_value <= 1.0);
 }
+
+/// Published Mack (1994) Appendix G/H results on the RAA triangle (also
+/// reproduced by chainladder-python): T = 0.0696 with Var(T) = 1/28 and a
+/// 50% band of ±0.1275; Z = 14 with E[Z] = 12.875 and Var(Z) = 3.9785.
+#[test]
+fn raa_mack_appendix_g_and_h_statistics_match_published_values() {
+    let raa = reserving_kernels::datasets::raa();
+    let g = adjacent_factor_correlation_test(&raa.view());
+    assert!(
+        (g.statistic_t - 0.0696).abs() < 5e-5,
+        "T = {}",
+        g.statistic_t
+    );
+    assert!((g.null_variance - 1.0 / 28.0).abs() < 1e-12);
+    assert!(
+        (g.bound_50_pct - 0.1275).abs() < 5e-5,
+        "bound = {}",
+        g.bound_50_pct
+    );
+
+    let h = calendar_year_effect_test(&raa.view());
+    assert!(
+        (h.statistic_z - 14.0).abs() < 1e-12,
+        "Z = {}",
+        h.statistic_z
+    );
+    assert!((h.expected_z - 12.875).abs() < 1e-12);
+    assert!(
+        (h.variance_z - 3.9785).abs() < 5e-5,
+        "Var(Z) = {}",
+        h.variance_z
+    );
+}

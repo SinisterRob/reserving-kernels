@@ -172,23 +172,22 @@ pub fn diagnose_all(
     method: LdfSelectionMethod,
 ) -> Result<Vec<LinkRatioDiagnostics>, ReservingError> {
     let select = method_selector(method)?;
-    let n = t.n_origins.min(t.n_devs);
-    if n < 2 {
-        return Ok(Vec::new());
+    if !t.is_well_formed() {
+        return Err(ReservingError::ShapeMismatch);
     }
-    Ok((0..n - 1)
+    Ok((0..crate::deterministic::averaging::n_links(t))
         .map(|dev_age| diagnose_with(t, dev_age, &select))
         .collect())
 }
 
 /// Diagnose all development-age links against explicit caller-selected
-/// factors (`selected.len()` must equal `min(n_origins, n_devs) - 1`).
+/// factors (`selected.len()` must equal the number of links: `n − 1` for
+/// square views, `n_devs − 1` for rectangular views).
 pub fn diagnose_all_selected(
     t: &TriangleView<'_>,
     selected: &[f64],
 ) -> Result<Vec<LinkRatioDiagnostics>, ReservingError> {
-    let n = t.n_origins.min(t.n_devs);
-    if selected.len() != n.saturating_sub(1) {
+    if !t.is_well_formed() || selected.len() != crate::deterministic::averaging::n_links(t) {
         return Err(ReservingError::ShapeMismatch);
     }
     Ok(selected

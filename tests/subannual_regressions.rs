@@ -572,3 +572,33 @@ fn asymmetric_odp_bootstrap_is_reproducible_with_house_seed() {
     assert_eq!(a.simulated_totals, b.simulated_totals);
     assert_eq!(a.simulated_totals.len() + a.failed_iterations, 200);
 }
+
+#[test]
+fn inverse_power_extrapolation_does_not_jump_past_a_sub_unity_last_anchor() {
+    // Decaying development to age 36, then a negative final link (CDF < 1).
+    let ages = [12.0, 24.0, 36.0, 48.0];
+    let cdfs = [1.60, 1.15, 1.04, 0.98];
+    let res = interp_inverse_power(&ages, &cdfs, &[47.0, 48.0, 49.0, 60.0]).unwrap();
+    let c = &res.pattern.cdfs;
+    assert!((c[1] - 0.98).abs() < 1e-12, "knot preserved");
+    // Previously clamped to 1.0 immediately after the last anchor.
+    assert!((c[2] - 0.98).abs() < 1e-12, "held flat, not {}", c[2]);
+    assert!((c[3] - 0.98).abs() < 1e-12);
+}
+
+#[test]
+fn asymmetric_bootstrap_rejects_unbounded_iterations_without_allocating() {
+    let tri = genins();
+    let n = tri.n();
+    let grid = asymmetric_age_grid(n, n, 12.0, 12.0, 12.0, None).unwrap();
+    for iterations in [0, ASYMMETRIC_MAX_ITERATIONS + 1, usize::MAX] {
+        let options = OdpBootstrapOptions::england_verrall(iterations, 1);
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            asymmetric_odp_bootstrap(tri.data(), &grid, 1.0, options)
+        }));
+        assert!(
+            matches!(r, Ok(Err(ReservingError::InvalidIterations))),
+            "iterations = {iterations}"
+        );
+    }
+}

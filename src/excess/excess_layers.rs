@@ -40,6 +40,11 @@ impl LayerSpec {
 
     /// Construct a validated layer using standard reinsurance notation: `limit`
     /// excess of `attachment` (e.g. `LayerSpec::xs(1_000_000.0, 500_000.0)` for `$1M xs $500k`).
+    ///
+    /// **Argument order is `(limit, attachment)`**, the reverse of
+    /// [`Self::from_attachment_limit`] and [`Self::from_attachment_top`], to
+    /// read like "limit xs attachment". Prefer the named constructors when the
+    /// order could be ambiguous.
     #[inline]
     pub fn xs(limit: f64, attachment: f64) -> Result<Self, ReservingError> {
         Self::from_attachment_limit(attachment, limit)
@@ -51,7 +56,11 @@ impl LayerSpec {
         Self::from_attachment_limit(0.0, limit)
     }
 
-    /// Construct a validated layer from `(attachment, top)` where `limit = (top - attachment).max(0.0)`.
+    /// Construct a validated layer from `(attachment, top)` where `limit = top - attachment`.
+    ///
+    /// Returns `InvalidParameter` when `top < attachment` (an inverted layer is
+    /// an input error, not a zero-width layer); `top == attachment` is a valid
+    /// zero-width layer.
     pub fn from_attachment_top(attachment: f64, top: f64) -> Result<Self, ReservingError> {
         if !attachment.is_finite() || !top.is_finite() {
             return Err(ReservingError::NotFinite);
@@ -59,9 +68,14 @@ impl LayerSpec {
         if attachment < 0.0 || top < 0.0 {
             return Err(ReservingError::Negative);
         }
+        if top < attachment {
+            return Err(ReservingError::InvalidParameter(
+                "layer top must be >= attachment",
+            ));
+        }
         Ok(Self {
             attachment,
-            limit: (top - attachment).max(0.0),
+            limit: top - attachment,
         })
     }
 
@@ -162,7 +176,10 @@ impl LognormalLayerModel {
             return 0.0;
         }
         if !top.is_finite() {
-            return (self.mean - self.exact_lev(att)).max(0.0);
+            // Direct expected excess, avoiding `mean − LEV(att)` cancellation
+            // for high attachments.
+            // `log_mean` holds the lognormal μ (`ln mean − σ²/2`).
+            return crate::excess::severity::lognormal_excess(self.log_mean, self.sigma, att);
         }
         lognormal_layer(self.log_mean, self.sigma, att, top - att)
     }

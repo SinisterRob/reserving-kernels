@@ -10,30 +10,29 @@ use crate::types::TriangleView;
 ///
 /// For a square triangle of size `n`, origin `i`'s latest observed
 /// development age is `n − 1 − i` (anti-diagonal). Returns a `Vec<f64>` of
-/// length `n`.
+/// length `n = min(n_origins, n_devs)` (the leading square block; engines that
+/// pair this with staircase ages rely on that). For per-origin latest values
+/// of rectangular views use [`TriangleView::latest_observed`]. Unreadable
+/// cells (malformed views) are `NaN`; never panics.
 pub fn latest_diagonal(t: &TriangleView<'_>) -> Vec<f64> {
     let n = t.n_origins.min(t.n_devs);
-    let mut out = vec![0.0; n];
-    for i in 0..n {
-        out[i] = t.get(i, n - 1 - i);
-    }
-    out
+    (0..n).map(|i| t.get(i, n - 1 - i)).collect()
 }
 
 /// Convert cumulative to incremental in-place semantics: returns a new
-/// triangle-shaped `Vec<f64>` whose observed cells are period deltas.
-/// Cell `(i, 0)` is copied as-is; cell `(i, j)` with `j > 0` is
-/// `C_{i,j} − C_{i,j−1}`. Unobserved cells become `NaN`.
+/// `n × n` (`n = min(n_origins, n_devs)`) staircase `Vec<f64>` whose observed
+/// cells are period deltas. Cell `(i, 0)` is copied as-is; cell `(i, j)` with
+/// `j > 0` is `C_{i,j} − C_{i,j−1}`. Unobserved cells become `NaN`, and so
+/// does any cell outside a malformed view's buffer (never panics).
 pub fn cumulative_to_incremental(t: &TriangleView<'_>) -> Vec<f64> {
     let n = t.n_origins.min(t.n_devs);
     let mut out = vec![f64::NAN; n * n];
     for i in 0..n {
-        let row_len = n - i;
-        let in_row = &t.data[i * t.n_devs..i * t.n_devs + row_len];
-        let out_row = &mut out[i * n..i * n + row_len];
-        out_row[0] = in_row[0];
-        for j in 1..row_len {
-            out_row[j] = in_row[j] - in_row[j - 1];
+        let mut prev = 0.0;
+        for j in 0..n - i {
+            let curr = t.get(i, j);
+            out[i * n + j] = if j == 0 { curr } else { curr - prev };
+            prev = curr;
         }
     }
     out
@@ -44,13 +43,10 @@ pub fn incremental_to_cumulative(t: &TriangleView<'_>) -> Vec<f64> {
     let n = t.n_origins.min(t.n_devs);
     let mut out = vec![f64::NAN; n * n];
     for i in 0..n {
-        let row_len = n - i;
-        let in_row = &t.data[i * t.n_devs..i * t.n_devs + row_len];
-        let out_row = &mut out[i * n..i * n + row_len];
         let mut acc = 0.0;
-        for j in 0..row_len {
-            acc += in_row[j];
-            out_row[j] = acc;
+        for j in 0..n - i {
+            acc += t.get(i, j);
+            out[i * n + j] = acc;
         }
     }
     out

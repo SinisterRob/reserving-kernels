@@ -70,3 +70,20 @@ fn analytical_moments_and_quantiles_match_monte_carlo_lognormal_links() {
     assert!((mc_q90 - exact_q90).abs() / exact_q90 < 0.02);
     assert!(h.skewness[origin] > 0.0);
 }
+
+#[test]
+fn two_by_two_triangle_is_rejected_instead_of_zero_standard_error() {
+    // One link ratio: σ² can be neither estimated nor extrapolated (was σ² = 0,
+    // SE = 0 silently).
+    let tri = Triangle::try_from_upper_rows(&[&[100.0, 150.0], &[110.0]]).unwrap();
+    assert!(matches!(
+        analyze(&tri.view(), HertigOptions::default()),
+        Err(ReservingError::InvalidParameter(_))
+    ));
+    let tri3 = Triangle::try_from_upper_rows(&[&[100.0, 150.0, 160.0], &[110.0, 170.0], &[120.0]])
+        .unwrap();
+    let r = analyze(&tri3.view(), HertigOptions::default()).unwrap();
+    // 3x3: the single-ratio last link copies link 0's variance (Mack's rule).
+    assert_eq!(r.sigma_sq[1], r.sigma_sq[0]);
+    assert!(r.total_standard_error > 0.0);
+}

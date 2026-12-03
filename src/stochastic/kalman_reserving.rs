@@ -23,8 +23,11 @@
 //! Uses sequential scalar Joseph-form Kalman updates per diagonal cell
 //! (guaranteed symmetric positive-semidefinite covariance without matrix
 //! inversion). When $\mathbf{Q} = \mathbf{0}$ and the calendar state is
-//! disabled, the filtered posterior reproduces the static log-linear Chain
-//! Ladder OLS estimates identically.
+//! disabled, the filtered posterior approximately reproduces the static
+//! log-linear Chain Ladder OLS estimates: the diffuse prior
+//! $\mathbf{P}_0 = \kappa \mathbf{I}$ (default $\kappa = 10^8$) acts as a
+//! weak ridge penalty of order $\sigma_\varepsilon^2 / \kappa$, so agreement
+//! is to roughly that relative precision rather than exact.
 
 use crate::error::ReservingError;
 use crate::linalg::weighted_least_squares_qr_beta_only;
@@ -36,7 +39,9 @@ use crate::validate::validate_triangle;
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct KalmanReservingOptions {
     /// Observation noise variance $\sigma_\varepsilon^2 > 0$. If `None`, estimated
-    /// from the static log-linear Chain-Ladder residual variance.
+    /// from the static log-linear Chain-Ladder residual variance, which needs
+    /// at least a 3x3 triangle (a 2x2 triangle has no residual degrees of
+    /// freedom and returns [`ReservingError::InvalidParameter`]).
     pub observation_variance: Option<f64>,
     /// Random-walk process variance $q_\alpha \ge 0$ for origin levels $\alpha_i$.
     pub origin_transition_var: f64,
@@ -147,7 +152,10 @@ fn estimate_static_obs_variance(inc: &[f64], n: usize) -> Result<f64, ReservingE
         }
     }
     if n_obs <= p {
-        return Ok(1e-4);
+        // Only n = 2 (3 cells, 3 parameters): no residual degrees of freedom.
+        return Err(ReservingError::InvalidParameter(
+            "Kalman observation variance cannot be estimated below a 3x3 triangle; supply observation_variance",
+        ));
     }
     let w = vec![1.0; n_obs];
     let beta = weighted_least_squares_qr_beta_only(&x, &y, &w, n_obs, p)?;

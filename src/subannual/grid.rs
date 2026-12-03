@@ -265,8 +265,7 @@ impl AsymmetricAgeGrid {
 /// * `first_dev_age_months` — valuation age in months of column `0` (typically `dev_months`).
 /// * `stub_months` — optional duration in months of the most recent origin at the
 ///   valuation date (`0 < stub_months <= origin_months`). When `None`, the most
-///   recent origin is valued at `origin_months` (or `first_dev_age_months` if
-///   `n_origins == 1` and `n_devs == 1`). When `Some(s)`, the valuation date is
+///   recent origin is valued at `origin_months`. When `Some(s)`, the valuation date is
 ///   set to `(n_origins - 1) * origin_months + s`, creating an interim valuation
 ///   where origin `n_origins - 1` is an `s`-month stub.
 pub fn asymmetric_age_grid(

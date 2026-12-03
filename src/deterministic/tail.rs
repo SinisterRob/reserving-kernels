@@ -20,7 +20,8 @@
 use crate::error::ReservingError;
 use crate::stochastic::mack::MackTailSpec;
 use crate::validate::{
-    validate_nonnegative_finite_slice, validate_positive_finite_slice, validate_tail,
+    MonotonicityPolicy, validate_nonnegative_finite_slice, validate_positive_finite_slice,
+    validate_tail_with_policy,
 };
 
 /// Tail-factor specification for extending development factors to ultimate.
@@ -59,10 +60,21 @@ impl Tail {
 
     /// Resolve this tail specification into a validated multiplicative tail factor (`>= 1.0`).
     pub fn resolve(self, ldfs: &[f64]) -> Result<f64, ReservingError> {
+        self.resolve_with_policy(ldfs, MonotonicityPolicy::Strict)
+    }
+
+    /// Resolve under an explicit [`MonotonicityPolicy`]: a fixed tail must be
+    /// `>= 1.0` under `Strict` and merely positive and finite under
+    /// `AllowNegativeIncrements` (consistent with the policy-aware engines).
+    pub fn resolve_with_policy(
+        self,
+        ldfs: &[f64],
+        policy: MonotonicityPolicy,
+    ) -> Result<f64, ReservingError> {
         match self {
             Self::None => Ok(1.0),
             Self::Fixed(tail) => {
-                validate_tail(tail)?;
+                validate_tail_with_policy(tail, policy)?;
                 Ok(tail)
             }
             Self::Bondy => Ok(bondy(ldfs)?.tail_factor),

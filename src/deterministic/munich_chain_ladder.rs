@@ -22,7 +22,7 @@
 //! Î_{i, k+1} = Î_{i, k} · [ f_k^I + λ^I · (σ_k^I / τ_k^I) · (P̂_{i,k}/Î_{i,k} - q_k) ]
 //! ```
 
-use crate::deterministic::ldf::{mack_sigma_sq_by_link, volume_weighted};
+use crate::deterministic::ldf::{mack_sigma_sq_raw_by_link, volume_weighted};
 use crate::error::ReservingError;
 use crate::preprocessing::triangle::latest_diagonal;
 use crate::types::TriangleView;
@@ -90,14 +90,37 @@ impl MunichChainLadder {
     }
 }
 
-fn extrapolate_last_sigma_sq(s: &mut [f64]) {
-    let raw: Vec<Option<f64>> = s.iter().map(|&v| v.is_finite().then_some(v)).collect();
-    let extrap = crate::deterministic::ldf::extrapolate_mack_min_rule(&raw);
-    s.copy_from_slice(&extrap);
+/// How undefined variances (links or ratio ages with a single observation:
+/// the last development link `σ_{n−2}` and the last ratio age `τ_{n−1}`) are
+/// filled before projection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
+pub enum SigmaExtrapolation {
+    /// Log-linear regression of `ln σ` on the development index over all
+    /// defined entries. Default of chainladder-python (`MunichAdjustment`,
+    /// `sigma_interpolation="log-linear"`) and R ChainLadder (`MunichChainLadder`,
+    /// `est.sigmaP = est.sigmaI = "log-linear"`).
+    #[default]
+    LogLinear,
+    /// Mack (1993) rule `σ²_{k} = min(σ⁴_{k−1}/σ²_{k−2}, σ²_{k−2}, σ²_{k−1})`
+    /// (the crate's behaviour before 0.7.0).
+    MackMinRule,
+}
+
+impl SigmaExtrapolation {
+    fn fill(self, s: &mut [f64]) {
+        let raw: Vec<Option<f64>> = s.iter().map(|&v| v.is_finite().then_some(v)).collect();
+        let filled = match self {
+            Self::LogLinear => crate::deterministic::ldf::extrapolate_log_linear(&raw),
+            Self::MackMinRule => crate::deterministic::ldf::extrapolate_mack_min_rule(&raw),
+        };
+        s.copy_from_slice(&filled);
+    }
 }
 
 /// Fit and project the Quarg & Mack (2004) Munich Chain Ladder model from
-/// aligned cumulative paid and incurred triangles.
+/// aligned cumulative paid and incurred triangles, filling undefined
+/// variances by [`SigmaExtrapolation::LogLinear`] (the reference default).
 ///
 /// Both triangles must share square `n × n` geometry (`n >= 3`) with strictly
 /// positive observed cells so `P/I` and `I/P` ratios are well defined.
@@ -108,6 +131,24 @@ pub fn project(
     incurred: &TriangleView<'_>,
     paid_tail: f64,
     incurred_tail: f64,
+) -> Result<MunichChainLadder, ReservingError> {
+    project_with_sigma_extrapolation(
+        paid,
+        incurred,
+        paid_tail,
+        incurred_tail,
+        SigmaExtrapolation::default(),
+    )
+}
+
+/// [`project`] with an explicit [`SigmaExtrapolation`] rule for the
+/// undefined development (`σ`) and ratio (`τ`) variances.
+pub fn project_with_sigma_extrapolation(
+    paid: &TriangleView<'_>,
+    incurred: &TriangleView<'_>,
+    paid_tail: f64,
+    incurred_tail: f64,
+    sigma_extrapolation: SigmaExtrapolation,
 ) -> Result<MunichChainLadder, ReservingError> {
     validate_triangle(paid)?;
     validate_triangle(incurred)?;
@@ -143,7 +184,11 @@ pub fn project(
         return Err(ReservingError::DivideByZero("univariate LDF"));
     }
 
-    let sigma_paid: Vec<f64> = mack_sigma_sq_by_link(paid, &paid_ldfs)
+    let mut sigma_sq_paid = mack_sigma_sq_raw_by_link(paid, &paid_ldfs);
+    let mut sigma_sq_incurred = mack_sigma_sq_raw_by_link(incurred, &incurred_ldfs);
+    sigma_extrapolation.fill(&mut sigma_sq_paid);
+    sigma_extrapolation.fill(&mut sigma_sq_incurred);
+    let sigma_paid: Vec<f64> = sigma_sq_paid
         .into_iter()
         .map(|v| {
             if v.is_finite() {
@@ -153,7 +198,7 @@ pub fn project(
             }
         })
         .collect::<Result<_, _>>()?;
-    let sigma_incurred: Vec<f64> = mack_sigma_sq_by_link(incurred, &incurred_ldfs)
+    let sigma_incurred: Vec<f64> = sigma_sq_incurred
         .into_iter()
         .map(|v| {
             if v.is_finite() {
@@ -203,8 +248,8 @@ pub fn project(
             tau_incurred_sq[k] = acc_i / (mk as f64 - 1.0);
         }
     }
-    extrapolate_last_sigma_sq(&mut tau_paid_sq);
-    extrapolate_last_sigma_sq(&mut tau_incurred_sq);
+    sigma_extrapolation.fill(&mut tau_paid_sq);
+    sigma_extrapolation.fill(&mut tau_incurred_sq);
 
     let tau_paid: Vec<f64> = tau_paid_sq
         .into_iter()

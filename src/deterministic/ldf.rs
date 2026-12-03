@@ -109,11 +109,26 @@ impl DevelopmentFactors {
     /// Supports `Tail::None`, `Tail::Fixed(f64)` (or a bare `f64`), `Tail::Bondy`,
     /// `Tail::GeneralizedBondy`, `Tail::Exponential`, `Tail::InversePower`, and
     /// `Tail::Weibull`.
+    ///
+    /// A fixed tail must be `>= 1.0` (strict policy). For factors selected under
+    /// [`MonotonicityPolicy::AllowNegativeIncrements`] (e.g. incurred triangles
+    /// with case releases), use [`Self::with_tail_and_policy`] to accept a
+    /// positive tail below `1.0`.
     pub fn with_tail(
-        mut self,
+        self,
         tail: impl Into<crate::deterministic::tail::Tail>,
     ) -> Result<Self, ReservingError> {
-        let resolved_tail = tail.into().resolve(&self.ldfs)?;
+        self.with_tail_and_policy(tail, MonotonicityPolicy::Strict)
+    }
+
+    /// [`Self::with_tail`] validating a fixed tail under `policy`
+    /// (`AllowNegativeIncrements` accepts `0 < tail < 1`).
+    pub fn with_tail_and_policy(
+        mut self,
+        tail: impl Into<crate::deterministic::tail::Tail>,
+        policy: MonotonicityPolicy,
+    ) -> Result<Self, ReservingError> {
+        let resolved_tail = tail.into().resolve_with_policy(&self.ldfs, policy)?;
         let cdfs = cdf_from_ldf(&self.ldfs, resolved_tail);
         if cdfs.iter().any(|cdf| !cdf.is_finite()) {
             return Err(ReservingError::NotFinite);
@@ -438,11 +453,7 @@ pub fn latest_maturity_percentages(
 
 /// Apply one shared averaging kernel to every development link of `t`.
 fn per_link(t: &TriangleView<'_>, average: impl Fn(&[averaging::LinkPair]) -> f64) -> Vec<f64> {
-    let n = t.n_origins.min(t.n_devs);
-    if n < 2 {
-        return Vec::new();
-    }
-    (0..n - 1)
+    (0..averaging::n_links(t))
         .map(|j| average(&averaging::link_pairs(t, j)))
         .collect()
 }
@@ -452,9 +463,17 @@ fn per_link(t: &TriangleView<'_>, average: impl Fn(&[averaging::LinkPair]) -> f6
 ///
 /// This is the classical chain-ladder factor. Returns a vector of length
 /// `n − 1`. Links whose denominator is zero emit `NaN`; a malformed view
-/// (`data.len() < n_origins * n_devs`) emits all-`NaN`.
+/// (`data.len() < n_origins * n_devs`) emits all-`NaN`. Rectangular views
+/// (`n_origins != n_devs`) read each row's observed prefix and return
+/// `n_devs − 1` factors.
 pub fn volume_weighted(t: &TriangleView<'_>) -> Vec<f64> {
-    let n = t.n_origins.min(t.n_devs);
+    if t.n_origins != t.n_devs {
+        if !t.is_well_formed() {
+            return vec![f64::NAN; averaging::n_links(t)];
+        }
+        return per_link(t, averaging::volume_weighted);
+    }
+    let n = t.n_origins;
     if n < 2 {
         return Vec::new();
     }
@@ -651,23 +670,65 @@ pub(crate) fn extrapolate_mack_min_rule(raw: &[Option<f64>]) -> Vec<f64> {
     out
 }
 
-/// Mack (1993) `σ²_k` by development link for a square triangle with
-/// selected `ldfs`, using the shared `n_k − 1` estimator
-/// ([`averaging::mack_sigma_sq`]) and the Mack min-rule for links with fewer
-/// than two defined ratios.
+/// Fill undefined variances by log-linear extrapolation, the default of
+/// chainladder-python (`sigma_interpolation="log-linear"`) and R ChainLadder
+/// (`est.sigma = "log-linear"`).
 ///
-/// This is the single crate-internal deterministic definition shared by
-/// Munich Chain Ladder and the actual-vs-expected residual scale.
-pub(crate) fn mack_sigma_sq_by_link(t: &TriangleView<'_>, ldfs: &[f64]) -> Vec<f64> {
-    let raw: Vec<Option<f64>> = mack_sigma_sq_raw_by_link(t, ldfs)
-        .into_iter()
-        .map(|s| s.is_finite().then_some(s))
+/// Fits `ln σ_k = a + b·k` by unweighted least squares over the defined
+/// entries (a zero `σ` enters as `ln(1e-320)`, as in chainladder-python) and
+/// replaces each undefined entry with `exp(a + b·k)`. Inputs and outputs are
+/// variances `σ²_k`; fitting `ln σ²` is equivalent. With fewer than two
+/// defined entries it falls back to [`extrapolate_mack_min_rule`].
+pub(crate) fn extrapolate_log_linear(raw: &[Option<f64>]) -> Vec<f64> {
+    const ZERO_SIGMA: f64 = 1e-320;
+    let points: Vec<(f64, f64)> = raw
+        .iter()
+        .enumerate()
+        .filter_map(|(k, v)| {
+            v.map(|s2| {
+                let sigma = s2.max(0.0).sqrt();
+                let ln_sigma = if sigma > 0.0 {
+                    sigma.ln()
+                } else {
+                    ZERO_SIGMA.ln()
+                };
+                (k as f64, ln_sigma)
+            })
+        })
         .collect();
-    extrapolate_mack_min_rule(&raw)
+    if points.len() < 2 {
+        return extrapolate_mack_min_rule(raw);
+    }
+    let m = points.len() as f64;
+    let x_bar = points.iter().map(|p| p.0).sum::<f64>() / m;
+    let y_bar = points.iter().map(|p| p.1).sum::<f64>() / m;
+    let sxx: f64 = points.iter().map(|p| (p.0 - x_bar).powi(2)).sum();
+    let sxy: f64 = points.iter().map(|p| (p.0 - x_bar) * (p.1 - y_bar)).sum();
+    if !(sxx > 0.0) {
+        return extrapolate_mack_min_rule(raw);
+    }
+    let slope = sxy / sxx;
+    let intercept = y_bar - slope * x_bar;
+    raw.iter()
+        .enumerate()
+        .map(|(k, v)| {
+            if let Some(s2) = v {
+                return s2.max(0.0);
+            }
+            let sigma = (intercept + slope * k as f64).exp();
+            if sigma.is_finite() {
+                sigma * sigma
+            } else {
+                0.0
+            }
+        })
+        .collect()
 }
 
-/// Unextrapolated Mack `σ²_k` by link (`NaN` where fewer than two defined
-/// ratios exist). See [`mack_sigma_sq_by_link`] for the min-rule-filled form.
+/// Unextrapolated Mack (1993) `σ²_k` by link using the shared `n_k − 1`
+/// estimator ([`averaging::mack_sigma_sq`]); `NaN` where fewer than two
+/// defined ratios exist. Fill with [`extrapolate_mack_min_rule`] or
+/// [`extrapolate_log_linear`].
 pub(crate) fn mack_sigma_sq_raw_by_link(t: &TriangleView<'_>, ldfs: &[f64]) -> Vec<f64> {
     ldfs.iter()
         .enumerate()

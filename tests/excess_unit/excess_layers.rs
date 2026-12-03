@@ -77,3 +77,24 @@ fn validates_model_and_sampler_inputs() {
     let model = LognormalLayerModel::try_new(100_000.0, 1.0).expect("model");
     assert!(LognormalLayerSampler::try_new(model, 1, 42).is_err());
 }
+
+#[test]
+fn layer_spec_rejects_inverted_layers_and_unlimited_layer_uses_direct_excess() {
+    assert!(LayerSpec::from_attachment_top(500.0, 100.0).is_err());
+    let zero_width = LayerSpec::from_attachment_top(100.0, 100.0).unwrap();
+    assert_eq!(zero_width.limit, 0.0);
+
+    let model = LognormalLayerModel::try_new(100_000.0, 1.0).unwrap();
+    // Unlimited layer equals the limit of very wide finite layers.
+    for att in [0.0, 1e5, 1e7] {
+        let unlimited = model.exact_layer(att, f64::INFINITY);
+        let wide = model.exact_layer(att, 1e15);
+        assert!(
+            (unlimited - wide).abs() <= 1e-9 * unlimited.max(1e-300),
+            "att={att}: {unlimited} vs {wide}"
+        );
+    }
+    // Deep attachment keeps relative precision instead of cancelling to 0.
+    let deep = model.exact_layer(5e7, f64::INFINITY);
+    assert!(deep > 0.0 && deep.is_finite());
+}

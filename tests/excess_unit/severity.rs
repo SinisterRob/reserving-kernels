@@ -62,3 +62,21 @@ fn parametric_lev_matches_numerical_survival_integral() {
         );
     }
 }
+
+#[test]
+fn lognormal_lev_is_accurate_when_the_mean_overflows() {
+    // mu = 700, sigma = 0.5 -> exp(mu + sigma^2/2) overflows f64; at L = e^700
+    // (z = 0): LEV / L = e^{0.125} * Phi(-0.5) + 0.5 = 0.84962...
+    let dist = SeverityDistribution::Lognormal {
+        mu: 700.0,
+        sigma: 0.5,
+    };
+    let limit = 700.0_f64.exp();
+    let lev = dist.lev(limit).unwrap();
+    let expected = 0.125_f64.exp() * 0.308_537_538_725_986_9 + 0.5;
+    assert!(
+        (lev / limit - expected).abs() < 1e-9,
+        "LEV/L = {}, expected {expected}",
+        lev / limit
+    );
+}

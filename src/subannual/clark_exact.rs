@@ -91,8 +91,15 @@ pub struct ClarkExactAgeResult {
     pub degrees_of_freedom: usize,
     /// Maximum ODP quasi-log-likelihood achieved (`sum(c ln mu - mu)`).
     pub log_likelihood: f64,
-    /// Maximum absolute gradient component in `(ln omega, ln theta)` at optimum.
+    /// Maximum absolute gradient component in `(ln omega, ln theta)` at the
+    /// returned parameters.
     pub max_grad_norm: f64,
+    /// `true` when the optimizer reached a stationary point
+    /// (`max_grad_norm ≤ 1e-6 · (1 + |log_likelihood|)`). `false` means the
+    /// iteration cap, a failed line search, or a non-finite gradient ended the
+    /// search: treat the fit (and its standard errors) as unreliable.
+    #[serde(default)]
+    pub converged: bool,
     /// Latest observed cumulative losses by origin.
     pub latest: Vec<f64>,
     /// Exact average claim age of the latest observed cell for each origin.
@@ -371,7 +378,7 @@ fn optimize_exact_age_params(
     data: &ExactAgeData,
     exposure_weights: Option<&[f64]>,
     curve: GrowthCurve,
-) -> Result<(f64, f64, f64, f64), ReservingError> {
+) -> Result<(f64, f64, f64, f64, bool), ReservingError> {
     let omega_grid = [0.4_f64, 0.8, 1.3, 2.0, 3.2];
     let theta_mults = [0.25_f64, 0.5, 1.0, 2.0, 4.0];
 
@@ -401,7 +408,6 @@ fn optimize_exact_age_params(
     let mut u = best_u;
     let mut v = best_v;
     let mut ll = best_ll;
-    let mut max_grad = f64::INFINITY;
     let h_hess = 1e-5;
 
     for _iter in 0..80 {
@@ -410,8 +416,8 @@ fn optimize_exact_age_params(
             break;
         }
         ll = ll_cur;
-        max_grad = gu.abs().max(gv.abs());
-        if max_grad < 1e-9 {
+        let max_grad = gu.abs().max(gv.abs());
+        if max_grad < 1e-9 || max_grad <= 1e-3 * CLARK_EXACT_REL_GRAD_TOL * (1.0 + ll.abs()) {
             break;
         }
 
@@ -492,8 +498,26 @@ fn optimize_exact_age_params(
         }
     }
 
-    Ok((u.exp(), v.exp(), ll, max_grad))
+    // Report the gradient at the returned point (not the last iterate's
+    // pre-step value), and judge convergence relative to the likelihood
+    // scale: an absolute tolerance is meaningless when `ll` is ~1e9.
+    let (ll_final, gu, gv) = profile_log_lik_and_grad(data, exposure_weights, curve, u, v);
+    if ll_final.is_finite() {
+        ll = ll_final;
+    }
+    let max_grad = if gu.is_finite() && gv.is_finite() {
+        gu.abs().max(gv.abs())
+    } else {
+        f64::INFINITY
+    };
+    let converged = max_grad <= CLARK_EXACT_REL_GRAD_TOL * (1.0 + ll.abs());
+
+    Ok((u.exp(), v.exp(), ll, max_grad, converged))
 }
+
+/// Relative gradient tolerance for [`clark_mle_exact_age`] convergence:
+/// `max |∂ℓ/∂(ln ω, ln θ)| ≤ tol · (1 + |ℓ|)`.
+const CLARK_EXACT_REL_GRAD_TOL: f64 = 1e-6;
 
 /// Fit Clark (2003) Loglogistic or Weibull ODP MLE on a rectangular/asymmetric
 /// triangle with per-cell exact average claim ages and optional stub exposure
@@ -536,7 +560,7 @@ pub fn clark_mle_exact_age(
         ));
     }
 
-    let (omega, theta, log_lik, max_grad) =
+    let (omega, theta, log_lik, max_grad, converged) =
         optimize_exact_age_params(&data, exposure_weights, options.curve)?;
 
     let (g_max, dg_max_dw, dg_max_dt) = match options.max_age {
@@ -692,6 +716,7 @@ pub fn clark_mle_exact_age(
         degrees_of_freedom: dof,
         log_likelihood: log_lik,
         max_grad_norm: max_grad,
+        converged,
         latest: data.latest,
         latest_ages: data.latest_ages,
         latest_growth_pct: latest_g,

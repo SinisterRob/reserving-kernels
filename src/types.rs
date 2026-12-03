@@ -148,13 +148,13 @@ impl Triangle {
         // Checked product first: with untrusted (e.g. deserialized) dimensions
         // `n_origins * n_devs` can overflow and wrap to `data.len()`, which
         // would otherwise let a `2^32 × 2^32` header with empty data through.
-        if n_origins.checked_mul(n_devs) != Some(data.len()) {
+        if n_origins == 0 || n_devs == 0 || n_origins.checked_mul(n_devs) != Some(data.len()) {
             return Err(ReservingError::ShapeMismatch);
         }
-        let observed_counts = (0..n_origins)
+        let observed_counts: Vec<usize> = (0..n_origins)
             .map(|i| n_origins.saturating_sub(i))
             .collect();
-        let triangle = Self {
+        let mut triangle = Self {
             n_origins,
             n_devs,
             data,
@@ -162,6 +162,15 @@ impl Triangle {
             monotonicity: MonotonicityPolicy::default(),
         };
         validate_triangle(&triangle.view())?;
+        // Cells below the anti-diagonal are unobserved by construction: store
+        // them as `NaN` so equality, serialization, and `from_flat` round-trips
+        // never see stale values the validator deliberately ignored.
+        for (i, &count) in triangle.observed_counts.iter().enumerate() {
+            let row_start = i * n_devs;
+            if let Some(row) = triangle.data.get_mut(row_start + count..row_start + n_devs) {
+                row.fill(f64::NAN);
+            }
+        }
         Ok(triangle)
     }
 
@@ -433,9 +442,15 @@ impl Triangle {
     }
 
     /// Cumulative value at origin `i`, development `j`. `NaN` if unobserved.
+    ///
+    /// Never panics: an index outside the buffer also returns `NaN`.
     #[inline]
     pub fn get(&self, i: usize, j: usize) -> f64 {
-        self.data[i * self.n_devs + j]
+        i.checked_mul(self.n_devs)
+            .and_then(|row| row.checked_add(j))
+            .and_then(|idx| self.data.get(idx))
+            .copied()
+            .unwrap_or(f64::NAN)
     }
 
     /// Observed cumulative slice for origin `i` (length `observed_counts[i]`, excluding trailing `NaN`s).
@@ -547,17 +562,76 @@ impl fmt::Display for TriangleView<'_> {
 
 impl TriangleView<'_> {
     /// Cumulative value at origin `i`, development `j`. `NaN` if unobserved.
+    ///
+    /// Never panics: an index outside the buffer also returns `NaN`.
     #[inline]
     pub fn get(&self, i: usize, j: usize) -> f64 {
-        self.data[i * self.n_devs + j]
+        i.checked_mul(self.n_devs)
+            .and_then(|row| row.checked_add(j))
+            .and_then(|idx| self.data.get(idx))
+            .copied()
+            .unwrap_or(f64::NAN)
     }
 
-    /// `true` iff cell `(i, j)` is scheduled to be observed under the
-    /// upper-triangular square-triangle convention (`i + j < n`).
+    /// `true` iff `data.len() == n_origins * n_devs` (without overflow).
+    ///
+    /// `TriangleView` has public fields, so callers can build inconsistent
+    /// views. Kernels that slice rows directly must check this first and
+    /// return an error (or a `NaN` result for `*_unchecked` kernels).
+    #[inline]
+    pub fn is_well_formed(&self) -> bool {
+        self.n_origins
+            .checked_mul(self.n_devs)
+            .is_some_and(|len| len == self.data.len())
+    }
+
+    /// `true` iff cell `(i, j)` is scheduled to be observed.
+    ///
+    /// Square views use the upper-triangular convention (`i + j < n`).
+    /// Rectangular views (`n_origins != n_devs`) carry no staircase, so a cell
+    /// is scheduled when it lies in its row's observed prefix: the run of
+    /// finite cells starting at development 0 (the [`Triangle::from_flat`]
+    /// convention). See [`Self::observed_len`].
     #[inline]
     pub fn is_scheduled_observed(&self, i: usize, j: usize) -> bool {
-        let n = self.n_origins.min(self.n_devs);
-        i < n && j < n && i + j < n
+        if self.n_origins == self.n_devs {
+            let n = self.n_origins;
+            i < n && j < n && i + j < n
+        } else {
+            j < self.observed_len(i)
+        }
+    }
+
+    /// Latest scheduled observed value of every origin row (length
+    /// `n_origins`; `NaN` for rows with no observed cell).
+    ///
+    /// Equals the anti-diagonal for square views and each row's last
+    /// observed-prefix cell for rectangular views. Never panics.
+    pub fn latest_observed(&self) -> Vec<f64> {
+        (0..self.n_origins)
+            .map(|i| match self.observed_len(i) {
+                0 => f64::NAN,
+                len => self.get(i, len - 1),
+            })
+            .collect()
+    }
+
+    /// Number of scheduled observed cells in origin row `i`.
+    ///
+    /// Square views: `n - i` (staircase). Rectangular views: the length of the
+    /// row's finite prefix. Out-of-range rows (or rows outside a malformed
+    /// view's buffer) have length `0`.
+    #[inline]
+    pub fn observed_len(&self, i: usize) -> usize {
+        if i >= self.n_origins {
+            return 0;
+        }
+        if self.n_origins == self.n_devs {
+            return self.n_origins - i;
+        }
+        (0..self.n_devs)
+            .take_while(|&j| self.get(i, j).is_finite())
+            .count()
     }
 
     /// `true` iff cell `(i, j)` is scheduled observed and holds a finite value.
@@ -596,5 +670,15 @@ mod tests {
         assert!(!short.is_valid_observed(0, 2));
         assert!(!short.is_valid_observed(1, 0));
         assert_eq!(short.to_string(), "100.00\t200.00\t-\n-\t-\t-\n-\t-\t-");
+        assert!(!short.is_well_formed());
+        assert!(short.get(2, 2).is_nan());
+        assert!(short.get(usize::MAX, 2).is_nan());
+        let ok = TriangleView {
+            n_origins: 1,
+            n_devs: 2,
+            data: &[1.0, 2.0],
+        };
+        assert!(ok.is_well_formed());
+        assert_eq!(ok.get(0, 1), 2.0);
     }
 }

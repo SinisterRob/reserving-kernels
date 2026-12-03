@@ -1638,3 +1638,28 @@ fn england_verrall_wuthrich_2019_one_year_re_reserving_genins_table_2_benchmark(
     assert!(odp.adverse_development_summary.std_dev > 0.0);
     assert!(odp.adverse_development_summary.std_dev < odp.lifetime_reserve_summary.std_dev);
 }
+
+/// Values that `scripts/parity_python.py` and `scripts/parity_r.R` check
+/// against the external oracles (chainladder-python `ClarkLDF`, R
+/// `CDR(MackChainLadder(RAA))`), pinned here so a crate-side regression is
+/// caught without the oracles installed.
+#[test]
+fn parity_script_reference_values_are_pinned() {
+    let clark_ll = fit_clark_ldf(
+        &genins_triangle().view(),
+        &ClarkOptions::new(GrowthCurve::Loglogistic),
+    )
+    .expect("Clark Loglogistic");
+    assert!(
+        close_rel(clark_ll.total_reserve, 35_534_710.25, 1e-6),
+        "Clark LL GenIns reserve = {}",
+        clark_ll.total_reserve
+    );
+
+    let mw_raa = merz_wuthrich::analyze(&raa_triangle().view()).expect("MW RAA");
+    assert!(
+        close_rel(mw_raa.total_cdr_standard_error, 25_181.95, 1e-6),
+        "MW RAA total CDR SE = {}",
+        mw_raa.total_cdr_standard_error
+    );
+}

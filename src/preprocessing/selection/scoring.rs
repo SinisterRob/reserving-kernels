@@ -6,8 +6,10 @@ use crate::diagnostics::link_ratio_diagnostics::{
     LinkRatioDiagnostics, diagnose_all, diagnose_all_selected,
 };
 use crate::preprocessing::selection::CandidateSelector;
-use crate::preprocessing::selection::backtest::BacktestScore;
-use crate::types::TriangleView;
+use crate::preprocessing::selection::backtest::{
+    BacktestScore, HoldoutSet, selector_ldfs_observed_counts,
+};
+use crate::types::{Triangle, TriangleView};
 
 /// Scored selector candidate with its factor vector.
 #[derive(Debug, Clone, PartialEq)]
@@ -139,24 +141,34 @@ fn score_selector_with_holdout(
     t: &TriangleView<'_>,
     selector: CandidateSelector,
     tail: f64,
-    holdout: &crate::preprocessing::selection::backtest::HoldoutSet,
+    holdout: &HoldoutSet,
 ) -> SelectorScore {
     let ldfs = selector_ldfs(t, &selector);
     let diagnostics = selector_diagnostics(t, &selector);
+    combine_scores(selector, ldfs, &diagnostics, tail, holdout)
+}
+
+fn combine_scores(
+    selector: CandidateSelector,
+    ldfs: Vec<f64>,
+    diagnostics: &[LinkRatioDiagnostics],
+    tail: f64,
+    holdout: &HoldoutSet,
+) -> SelectorScore {
     let backtest = crate::preprocessing::selection::backtest::fit_predict_score(
         holdout,
         selector.clone(),
         tail,
     );
 
-    let stability = stability_score(&diagnostics);
+    let stability = stability_score(diagnostics);
     let backtest_score = backtest_component(&backtest);
     let smoothness = smoothness_score(&ldfs);
     // Manual factors are fixed by the actuary and have zero leave-one-out sensitivity.
     let outlier_penalty = if matches!(selector, CandidateSelector::Manual(_)) {
         0.0
     } else {
-        outlier_penalty(&diagnostics)
+        outlier_penalty(diagnostics)
     };
     let total_score = stability + backtest_score + smoothness - outlier_penalty;
 
@@ -182,5 +194,41 @@ pub fn score_selector_family(
         .iter()
         .cloned()
         .map(|selector| score_selector_with_holdout(t, selector, tail, &holdout))
+        .collect()
+}
+
+/// Score a selector family on a (possibly ragged) triangle against a caller-supplied holdout.
+///
+/// Selected factors use the triangle's observed counts (the same kernels as
+/// [`Triangle::ldfs`]). Link-ratio stability and leave-one-out diagnostics are
+/// defined on square staircase geometry only, so for ragged or rectangular
+/// triangles they are omitted (neutral stability `0`, outlier penalty `0`) and
+/// the composite rests on holdout accuracy and smoothness.
+pub fn score_selector_family_with_holdout(
+    t: &Triangle,
+    selectors: &[CandidateSelector],
+    tail: f64,
+    holdout: &HoldoutSet,
+) -> Vec<SelectorScore> {
+    let view = t.view();
+    let ragged = t.is_ragged();
+    selectors
+        .iter()
+        .cloned()
+        .map(|selector| {
+            let ldfs = selector_ldfs_observed_counts(
+                t.data(),
+                t.n_origins(),
+                t.n_devs(),
+                t.observed_counts(),
+                &selector,
+            );
+            let diagnostics = if ragged {
+                Vec::new()
+            } else {
+                selector_diagnostics(&view, &selector)
+            };
+            combine_scores(selector, ldfs, &diagnostics, tail, holdout)
+        })
         .collect()
 }

@@ -130,14 +130,15 @@ fn meyers_min_ess_gate_errors_or_falls_back_to_laplace() {
 #[test]
 fn meyers_bivariate_ccl_captures_positive_cross_line_correlation() {
     let t1 = genins();
-    // Scaled copy with small deterministic jitter => strong (but not
-    // degenerate) positive cross-line residual correlation. An exact scaled
-    // copy makes the ρ_12 posterior improper (mass piles up at ρ_12 → 1).
+    // Scaled copy with deterministic jitter => strong (but not degenerate)
+    // positive cross-line residual correlation. An exact scaled copy (or a
+    // 2% jitter) piles the ρ_12 posterior up near 1, where the joint sampler's
+    // pooled ESS falls below the documented `min_ess_fraction · n_draws` gate.
     let n = 10;
     let mut data2 = vec![f64::NAN; n * n];
     for i in 0..n {
         for j in 0..(n - i) {
-            let jitter = 1.0 + 0.02 * (((i * 7 + j * 13) % 5) as f64 - 2.0);
+            let jitter = 1.0 + 0.1 * (((i * 7 + j * 13) % 5) as f64 - 2.0);
             data2[i * n + j] = t1.get(i, j) * 1.5 * jitter;
         }
     }
@@ -150,8 +151,237 @@ fn meyers_bivariate_ccl_captures_positive_cross_line_correlation() {
     };
     let bi = meyers_bivariate_ccl(&t1.view(), &t2.view(), &opts).expect("bivariate ccl");
     assert!(bi.cross_line_rho > 0.5, "rho12={}", bi.cross_line_rho);
-    assert!(bi.ess >= opts.min_ess_fraction * opts.n_samples as f64);
+    assert_eq!(bi.n_draws, (opts.adaptation_rounds + 1) * opts.n_samples);
+    assert!(bi.ess >= opts.min_ess_fraction * bi.n_draws as f64);
+    assert!(bi.ess <= bi.n_draws as f64);
     assert!(bi.converged);
     assert!(bi.portfolio_mean_reserve > 0.0);
     assert!(bi.portfolio_sd_reserve > 0.0);
+}
+
+#[test]
+fn meyers_ess_gate_compares_pooled_ess_with_pooled_draws() {
+    let tri = genins();
+    let base = MeyersOptions {
+        model: MeyersModel::Lcl,
+        n_samples: 256,
+        adaptation_rounds: 3,
+        min_ess_fraction: 0.0,
+        ..MeyersOptions::default()
+    };
+    let fit = meyers_laplace_snis(&tri.view(), &base).expect("lcl");
+    assert_eq!(fit.n_draws, 4 * 256);
+    assert_eq!(fit.min_ess, 0.0);
+    assert!(fit.ess > 0.0 && fit.ess <= fit.n_draws as f64);
+    let frac = fit.ess / fit.n_draws as f64;
+    // A threshold between the pooled fraction and the (larger) ESS / n_samples
+    // ratio must reject: the gate is no longer (rounds + 1)x looser.
+    assert!(fit.ess / 256.0 > 1.5 * frac);
+    let gated = MeyersOptions {
+        min_ess_fraction: (1.2 * frac).min(1.0),
+        ..base.clone()
+    };
+    assert!(matches!(
+        meyers_laplace_snis(&tri.view(), &gated),
+        Err(ReservingError::InvalidParameter(_))
+    ));
+    let passing = MeyersOptions {
+        min_ess_fraction: 0.8 * frac,
+        ..base
+    };
+    let ok = meyers_laplace_snis(&tri.view(), &passing).expect("passes gate");
+    assert!((ok.min_ess - 0.8 * frac * ok.n_draws as f64).abs() < 1e-9);
+    assert_eq!(ok.low_ess_warning, ok.ess < 0.1 * ok.n_draws as f64);
+}
+
+#[test]
+fn meyers_rejects_pooled_draw_counts_above_the_iteration_cap() {
+    let tri = genins();
+    let opts = MeyersOptions {
+        n_samples: usize::MAX / 2,
+        ..MeyersOptions::default()
+    };
+    assert_eq!(
+        meyers_laplace_snis(&tri.view(), &opts).unwrap_err(),
+        ReservingError::InvalidIterations
+    );
+    let opts = MeyersOptions {
+        n_samples: 1 << 20,
+        adaptation_rounds: usize::MAX,
+        ..MeyersOptions::default()
+    };
+    assert_eq!(
+        meyers_laplace_snis(&tri.view(), &opts).unwrap_err(),
+        ReservingError::InvalidIterations
+    );
+}
+
+#[test]
+fn meyers_monograph_with_earned_premium() {
+    // Primary Monograph 1 path: alpha_i prior centred on ln(Prem_i) + logelr.
+    let tri = genins();
+    let n = 10;
+    let cl = fit_odp(&tri.view(), 1.0, MonotonicityPolicy::Strict).unwrap();
+    // Premium with a 65% expected loss ratio on the chain-ladder ultimates.
+    let premium: Vec<f64> = (0..n)
+        .map(|i| (tri.get(i, n - 1 - i) + cl.origin_reserves[i]) / 0.65)
+        .collect();
+    for model in [MeyersModel::Lcl, MeyersModel::Ccl] {
+        let opts = MeyersOptions {
+            model,
+            earned_premium: Some(premium.clone()),
+            priors: MeyersPriors::monograph_2015(),
+            n_samples: 512,
+            adaptation_rounds: 3,
+            ..MeyersOptions::default()
+        };
+        let fit = meyers_laplace_snis(&tri.view(), &opts).expect("premium fit");
+        assert!(!fit.laplace_fallback, "{model:?}");
+        assert!(fit.ess >= fit.min_ess, "{model:?}");
+        assert!(
+            (fit.log_elr_map - 0.65f64.ln()).abs() < 0.25,
+            "{model:?}: logelr={}",
+            fit.log_elr_map
+        );
+        let rel = (fit.total_mean_reserve - cl.total_reserve).abs() / cl.total_reserve;
+        assert!(
+            rel < 0.35,
+            "{model:?}: mean={} cl={}",
+            fit.total_mean_reserve,
+            cl.total_reserve
+        );
+        assert!(fit.total_sd_reserve > 0.0);
+        assert_eq!(fit.origin_mean_reserves[0], 0.0);
+    }
+
+    let bad_len = MeyersOptions {
+        earned_premium: Some(vec![1.0e6; n - 1]),
+        ..MeyersOptions::default()
+    };
+    assert_eq!(
+        meyers_laplace_snis(&tri.view(), &bad_len).unwrap_err(),
+        ReservingError::ShapeMismatch
+    );
+    let mut zero = premium.clone();
+    zero[4] = 0.0;
+    let bad_val = MeyersOptions {
+        earned_premium: Some(zero),
+        ..MeyersOptions::default()
+    };
+    assert!(matches!(
+        meyers_laplace_snis(&tri.view(), &bad_val),
+        Err(ReservingError::NonPositive(_))
+    ));
+}
+
+fn pearson_dispersion_at(tri: &reserving_kernels::types::Triangle, theta: &[f64]) -> f64 {
+    let n = tri.n_origins();
+    let p = 2 * n - 1;
+    let mut chi2 = 0.0;
+    let mut n_obs = 0usize;
+    for i in 0..n {
+        let mut prev = 0.0;
+        for j in 0..(n - i) {
+            let c = tri.get(i, j);
+            let y = c - prev;
+            prev = c;
+            let mu = (theta[i] + if j == 0 { 0.0 } else { theta[n + j - 1] }).exp();
+            chi2 += (y - mu).powi(2) / mu;
+            n_obs += 1;
+        }
+    }
+    chi2 / (n_obs - p) as f64
+}
+
+#[test]
+fn bayesian_odp_dispersion_is_consistent_with_the_reported_map() {
+    // An informative prior makes the phi = 1 MAP differ from the final MAP;
+    // the reported dispersion must be the Pearson estimate at theta_map.
+    let tri = genins();
+    let opts = BayesianOdpOptions {
+        prior_sd: 3.0,
+        ..BayesianOdpOptions::default()
+    };
+    let res = bayesian_odp_laplace(&tri.view(), &opts).unwrap();
+    assert!(res.converged);
+    let phi = pearson_dispersion_at(&tri, &res.theta_map);
+    assert!(
+        (res.dispersion - phi).abs() <= 1e-8 * phi,
+        "reported {} vs Pearson at MAP {phi}",
+        res.dispersion
+    );
+    assert!(
+        (res.process_variance - res.dispersion * res.total_reserve).abs()
+            <= 1e-6 * res.process_variance
+    );
+
+    let eb = bayesian_odp_laplace(
+        &tri.view(),
+        &BayesianOdpOptions {
+            empirical_bayes: true,
+            ..BayesianOdpOptions::default()
+        },
+    )
+    .unwrap();
+    let phi_eb = pearson_dispersion_at(&tri, &eb.theta_map);
+    assert!((eb.dispersion - phi_eb).abs() <= 1e-8 * phi_eb);
+}
+
+#[test]
+fn bayesian_odp_prior_mean_centres_the_shrinkage() {
+    let tri = genins();
+    let flat = bayesian_odp_laplace(
+        &tri.view(),
+        &BayesianOdpOptions {
+            prior_sd: 1.0e4,
+            ..BayesianOdpOptions::default()
+        },
+    )
+    .unwrap();
+    // A tight prior centred at the (flat-prior) MLE leaves the MAP in place...
+    let centred = bayesian_odp_laplace(
+        &tri.view(),
+        &BayesianOdpOptions {
+            prior_sd: 0.05,
+            prior_mean: Some(flat.theta_map.clone()),
+            ..BayesianOdpOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(centred.converged);
+    for (a, b) in centred.theta_map.iter().zip(&flat.theta_map) {
+        assert!((a - b).abs() < 1e-6, "{a} vs {b}");
+    }
+    assert!((centred.total_reserve - flat.total_reserve).abs() < 1e-5 * flat.total_reserve);
+    // ...and shrinks the parameter uncertainty.
+    assert!(centred.estimation_variance < 0.5 * flat.estimation_variance);
+
+    // The same tight prior around zero (default mean) drags the fit away.
+    let zero_centred = bayesian_odp_laplace(
+        &tri.view(),
+        &BayesianOdpOptions {
+            prior_sd: 0.05,
+            ..BayesianOdpOptions::default()
+        },
+    );
+    if let Ok(z) = zero_centred {
+        assert!((z.total_reserve - flat.total_reserve).abs() > 0.01 * flat.total_reserve);
+    }
+
+    let bad = BayesianOdpOptions {
+        prior_mean: Some(vec![0.0; 18]),
+        ..BayesianOdpOptions::default()
+    };
+    assert_eq!(
+        bayesian_odp_laplace(&tri.view(), &bad).unwrap_err(),
+        ReservingError::ShapeMismatch
+    );
+    let nan = BayesianOdpOptions {
+        prior_mean: Some(vec![f64::NAN; 19]),
+        ..BayesianOdpOptions::default()
+    };
+    assert_eq!(
+        bayesian_odp_laplace(&tri.view(), &nan).unwrap_err(),
+        ReservingError::NotFinite
+    );
 }

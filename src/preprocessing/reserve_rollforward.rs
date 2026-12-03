@@ -41,6 +41,13 @@ pub struct ReserveRollForward {
 impl ReserveRollForward {
     /// Decompose reserve movement between a `prior` and `current` valuation
     /// using their respective [`Triangle`] latest diagonals and [`ReserveResult`] ultimates.
+    ///
+    /// The current valuation may contain new origin periods appended after the
+    /// prior's last origin (the usual year-over-year roll); they enter with a
+    /// zero opening ultimate and latest amount, so the identity
+    /// `old_reserve + change_in_ultimate − activity = new_reserve` still holds
+    /// per origin and in total. Fewer current origins than prior origins is a
+    /// `ShapeMismatch`.
     pub fn between(
         prior_triangle: &Triangle,
         prior: &impl ReserveResult,
@@ -69,12 +76,19 @@ impl ReserveRollForward {
             &mut new_dev,
         )?;
 
-        let by_origin = rollforward_by_origin(
-            prior.ultimates(),
-            current.ultimates(),
-            &old_latest,
-            &new_latest,
-        )?;
+        // A later valuation normally adds new origin periods at the end. Their
+        // opening position is zero (no prior ultimate, nothing reported), so
+        // pad the prior vectors; fewer current origins than prior is an error.
+        let n_new = current_triangle.n_origins();
+        if n_new < prior_triangle.n_origins() || prior.ultimates().len() != old_latest.len() {
+            return Err(ReservingError::ShapeMismatch);
+        }
+        let mut old_ultimate = prior.ultimates().to_vec();
+        old_ultimate.resize(n_new, 0.0);
+        old_latest.resize(n_new, 0.0);
+
+        let by_origin =
+            rollforward_by_origin(&old_ultimate, current.ultimates(), &old_latest, &new_latest)?;
         let total = aggregate_rollforward(&by_origin)?;
         Ok(RollForwardReport { by_origin, total })
     }

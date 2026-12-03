@@ -21,7 +21,12 @@
 //! ## Supported Design Specifications
 //!
 //! * [`GlmDesign::CrossClassified`] — `eta_{i,j} = mu + alpha_i + beta_j`
-//!   (for ODP, reproduces volume-weighted chain ladder and `fit_odp` identically).
+//!   (for ODP, reproduces volume-weighted chain ladder and
+//!   [`crate::stochastic::bootstrap_odp::fit_odp`] — reserves, dispersion,
+//!   rank and analytic prediction errors — including degenerate triangles
+//!   with a zero final-development increment or a newest origin with zero
+//!   paid, where non-estimable columns are dropped as structural zeros; see
+//!   [`fit_glm`]).
 //! * [`GlmDesign::Hoerl`] — Taylor & McGuire Ch. 4 Hoerl development curve
 //!   `eta_{i,j} = mu + alpha_i + beta_1 ln(j + 1) + beta_2 (j + 1)`.
 //! * [`GlmDesign::HoerlWithCalendarSplines`] — Hoerl development curve augmented
@@ -41,7 +46,7 @@
 //!     IRLS (with single-factorization constant-weight reuse for Gamma) and
 //!     `O(n^2)` Green's-function covariance, leverages, and MSEP.
 //!   - **Log-normal:** exact `O(n^2)` unit-weight tridiagonal OLS, covariance,
-//!     and leverages with `O(1)`-per-pair covariance lookup for exact MSEP.
+//!     and leverages with `O(1)`-per-pair covariance lookup for the plug-in log-normal MSEP.
 //! * For parametric [`GlmDesign::Hoerl`] / [`GlmDesign::HoerlWithCalendarSplines`]
 //!   designs (and degenerate cross-classified fallbacks), each IRLS step solves
 //!   the weighted normal system via column-major Householder QR with
@@ -89,7 +94,8 @@ impl GlmFamily {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum GlmDesign {
     /// Saturated cross-classified model `eta_{i,j} = mu + alpha_i + beta_j`
-    /// (`2n - 1` parameters; ODP recovers chain ladder identically).
+    /// (`2n - 1` parameters, fewer when structural-zero columns are dropped;
+    /// ODP recovers chain ladder and `fit_odp` identically).
     CrossClassified,
     /// Hoerl curve development `eta_{i,j} = mu + alpha_i + b1 * ln(j + 1) + b2 * (j + 1)`
     /// (`n + 2` parameters when `per_origin_intercepts = true`, else `3` parameters).
@@ -102,7 +108,8 @@ pub enum GlmDesign {
     /// * When `per_origin_intercepts = false`: includes a baseline calendar
     ///   inflation slope `c0 * (i + j)` plus hinge terms `max(0, i + j - knot_m)`.
     /// * When `per_origin_intercepts = true`: includes hinge change-points
-    ///   `max(0, i + j - knot_m)` (`knot_m >= 1`) so the design remains full-rank.
+    ///   `max(0, i + j - knot_m)` (`knot_m >= 1`, enforced) so the design
+    ///   remains full-rank.
     HoerlWithCalendarSplines {
         /// Include separate accident-year factors `alpha_1..alpha_{n-1}`.
         per_origin_intercepts: bool,
@@ -127,15 +134,21 @@ pub struct GlmOptions {
     /// Cumulative monotonicity validation policy.
     pub monotonicity_policy: MonotonicityPolicy,
     /// Symmetric clamp `|η| <= eta_clamp` applied before `exp` in the IRLS
-    /// paths (default `50.0`, i.e. `μ ∈ [e^-50, e^50]`). Cells where it binds
-    /// are counted in [`GlmReservingResult::eta_clamp_hits`]; the closed-form
-    /// ODP fast path falls back to IRLS within one unit of the clamp.
+    /// paths (default `50.0`, i.e. `μ ∈ [e^-50, e^50]` relative to the
+    /// internal scale). [`fit_glm`] first rescales the increments by a power
+    /// of two near their mean positive value, so the clamp acts on a unit-free
+    /// scale and results do not depend on the currency unit. Cells where it
+    /// binds are counted in [`GlmReservingResult::eta_clamp_hits`]; the
+    /// closed-form ODP fast path falls back to IRLS within one unit of the clamp.
     pub eta_clamp: f64,
     /// Working-response floor for zero / negative increments in the Tweedie
     /// IRLS start, relative to the mean positive increment (default `1e-4`,
-    /// absolute minimum `1e-8`).
+    /// absolute minimum `1e-8` on the internal rescaled basis).
     pub y_floor_relative: f64,
     /// Maximum step halvings in the IRLS deviance line search (default `25`).
+    /// If the deviance still does not decrease after this many halvings the
+    /// previous iterate is kept, IRLS stops and
+    /// [`GlmReservingResult::converged`] is `false` (as R's `glm.fit`).
     pub max_step_halvings: usize,
 }
 
@@ -230,8 +243,16 @@ pub struct GlmReservingResult {
     pub iterations: usize,
     /// `true` if IRLS converged within `tolerance`.
     pub converged: bool,
-    /// Number of observed cells entering the fit (`N`).
+    /// Number of observed cells entering the fit (`N`). Excludes
+    /// [`Self::structural_zero_cells`].
     pub n_observed: usize,
+    /// Observed cells (all with exact zero increments) that were excluded
+    /// because their design column has no finite log-link estimate (fitted
+    /// and projected means fixed at `0`, column dropped from the design); see
+    /// [`fit_glm`]. `n_observed + structural_zero_cells` is the number of
+    /// observed upper-triangle cells.
+    #[serde(default)]
+    pub structural_zero_cells: usize,
     /// Number of parameters (`q`).
     pub n_params: usize,
     /// Residual degrees of freedom (`N - q`).
@@ -249,7 +270,10 @@ pub struct GlmReservingResult {
     /// [`GlmOptions::eta_clamp`] in the final fit (`0` means the clamp never bound).
     pub eta_clamp_hits: usize,
     /// Diagonal hat-matrix leverages `h_k` for each observed cell in row-major
-    /// `(origin, dev)` order (`sum(h_k) == q`).
+    /// `(origin, dev)` order. Mathematically `sum(h_k) == q`; the closed-form
+    /// cross-classified fast paths clamp each `h_k` to `[0, 1]` against
+    /// round-off, so the sum matches `q` only to rounding. Structural-zero
+    /// cells (see [`Self::structural_zero_cells`]) have leverage `0`.
     pub leverages: Vec<f64>,
     /// Full `n × n` fitted/projected incremental expectations (row-major).
     pub fitted_incremental: Vec<f64>,
@@ -276,6 +300,25 @@ pub struct GlmReservingResult {
 }
 
 /// Fit a GLM reserving model to a cumulative loss triangle.
+///
+/// The observed increments are internally rescaled by a power of two
+/// `s = 2^k` close to their mean positive value before fitting (so the IRLS
+/// tolerances and [`GlmOptions::eta_clamp`] act on a unit-free scale), and
+/// every output is transformed back exactly: `ln s` is added to the
+/// intercept, means / reserves / standard errors are multiplied by `s`,
+/// deviance, Pearson chi-square and both dispersions by `s^(2 - p)` (`p = 1`
+/// for ODP, `2` for Gamma, unscaled for log-normal), and coefficient
+/// covariances, leverages and coefficients of variation are scale-free.
+/// Results are therefore equivariant in the currency unit.
+///
+/// Design columns whose observed support consists only of exact zero
+/// increments (for example a final development period with zero increment,
+/// i.e. a last link ratio of `1.0`, or a newest origin with zero paid) have no
+/// finite log-link estimate: as in [`crate::stochastic::bootstrap_odp::fit_odp`]
+/// those columns are dropped (their fitted and projected means are exactly
+/// `0`), their cells are excluded from `N` and counted in
+/// [`GlmReservingResult::structural_zero_cells`], and `q` / degrees of freedom
+/// are reduced accordingly.
 pub fn fit_glm(
     triangle: &TriangleView<'_>,
     options: &GlmOptions,
@@ -288,6 +331,7 @@ pub fn fit_glm(
         _ => false,
     };
 
+    // Shape checks precede any `n`-sized allocation.
     if triangle.n_origins.checked_mul(triangle.n_devs) != Some(triangle.data.len()) {
         return Err(ReservingError::ShapeMismatch);
     }
@@ -340,95 +384,187 @@ pub fn fit_glm(
         ));
     }
 
+    let scale_exp = glm_scale_exponent(triangle);
+    if scale_exp == 0 {
+        return fit_glm_dispatch(
+            triangle,
+            options,
+            latest_buf.as_slice(),
+            col_sum_buf.as_slice(),
+        );
+    }
+
+    // Exact power-of-two rescaling (no rounding barring over/underflow).
+    let inv_s = pow2(-scale_exp);
+    let scaled: Vec<f64> = triangle.data.iter().map(|&v| v * inv_s).collect();
+    let scaled_view = TriangleView {
+        n_origins: n,
+        n_devs: n,
+        data: &scaled,
+    };
+    for v in latest_buf.as_mut_slice() {
+        *v *= inv_s;
+    }
+    for v in col_sum_buf.as_mut_slice() {
+        *v *= inv_s;
+    }
+    let mut res = fit_glm_dispatch(
+        &scaled_view,
+        options,
+        latest_buf.as_slice(),
+        col_sum_buf.as_slice(),
+    )?;
+    res.rescale(scale_exp);
+    Ok(res)
+}
+
+/// Largest |exponent| used by the internal power-of-two scale normalisation.
+const MAX_GLM_SCALE_EXP: i32 = 1000;
+
+/// Exact `2^k` for `|k| <= MAX_GLM_SCALE_EXP`.
+#[inline]
+fn pow2(k: i32) -> f64 {
+    2.0_f64.powi(k)
+}
+
+/// Power-of-two exponent `k` with `2^k` closest (in log2) to the mean positive
+/// observed increment of a validated triangle (`0` when there is none).
+fn glm_scale_exponent(t: &TriangleView<'_>) -> i32 {
+    let n = t.n_origins;
+    let mut mean = 0.0_f64;
+    let mut count = 0usize;
+    for i in 0..n {
+        let Some(row) = t.data.get(i * n..i * n + (n - i)) else {
+            return 0;
+        };
+        let mut prev = 0.0;
+        for &c in row {
+            let y = c - prev;
+            prev = c;
+            if y.is_finite() && y > 0.0 {
+                count += 1;
+                mean += (y - mean) / count as f64;
+            }
+        }
+    }
+    if count == 0 || !(mean > 0.0) || !mean.is_finite() {
+        return 0;
+    }
+    let k = mean.log2().round();
+    if !k.is_finite() {
+        return 0;
+    }
+    (k as i32).clamp(-MAX_GLM_SCALE_EXP, MAX_GLM_SCALE_EXP)
+}
+
+impl GlmReservingResult {
+    /// Back-transform a fit on `y / 2^k` to the original scale `y`.
+    fn rescale(&mut self, k: i32) {
+        let s = pow2(k);
+        let ln_s = f64::from(k) * std::f64::consts::LN_2;
+        if let Some(intercept) = self.coefficients.first_mut() {
+            *intercept += ln_s;
+        }
+        // Var(Y) = phi mu^p, so phi (and unit deviances) scale by s^(2 - p);
+        // the log-normal model is Gaussian on ln Y (scale-free sigma^2, RSS).
+        let disp_scale = match self.family {
+            GlmFamily::LogNormal | GlmFamily::Gamma => 1.0,
+            GlmFamily::Odp => s,
+            GlmFamily::Tweedie { power } => s.powf(2.0 - power),
+        };
+        self.deviance *= disp_scale;
+        self.pearson_chi_sq *= disp_scale;
+        self.pearson_dispersion *= disp_scale;
+        self.deviance_dispersion *= disp_scale;
+        for v in self
+            .fitted_incremental
+            .iter_mut()
+            .chain(self.reserves.iter_mut())
+            .chain(self.ultimates.iter_mut())
+            .chain(self.process_se.iter_mut())
+            .chain(self.parameter_se.iter_mut())
+            .chain(self.prediction_error.iter_mut())
+        {
+            *v *= s;
+        }
+        self.total_reserve *= s;
+        self.total_process_se *= s;
+        self.total_parameter_se *= s;
+        self.total_prediction_error *= s;
+    }
+}
+
+/// Dispatch a validated (and possibly rescaled) triangle to the fast paths or
+/// the general QR IRLS solver.
+fn fit_glm_dispatch(
+    triangle: &TriangleView<'_>,
+    options: &GlmOptions,
+    latest: &[f64],
+    col_sum: &[f64],
+) -> Result<GlmReservingResult, ReservingError> {
+    let is_cross = matches!(options.design, GlmDesign::CrossClassified);
+    let is_odp_family = match options.family {
+        GlmFamily::Odp => true,
+        GlmFamily::Tweedie { power } => (power - 1.0).abs() < 1e-12,
+        _ => false,
+    };
     if is_cross {
         if is_odp_family {
-            if let Some(res) = try_fit_cross_classified_odp(
-                triangle,
-                options,
-                latest_buf.as_slice(),
-                col_sum_buf.as_slice(),
-            ) {
+            if let Some(res) = try_fit_cross_classified_odp(triangle, options, latest, col_sum) {
                 return Ok(res);
             }
         } else if options.family == GlmFamily::LogNormal {
-            if let Some(res) =
-                try_fit_cross_classified_log_normal(triangle, options, latest_buf.as_slice())?
-            {
+            if let Some(res) = try_fit_cross_classified_log_normal(triangle, options, latest)? {
                 return Ok(res);
             }
-        } else if let Some(res) =
-            try_fit_cross_classified_tweedie(triangle, options, latest_buf.as_slice())?
-        {
+        } else if let Some(res) = try_fit_cross_classified_tweedie(triangle, options, latest)? {
             return Ok(res);
         }
     }
 
-    fit_glm_general_qr(triangle, options, latest_buf.as_slice())
+    fit_glm_general_qr(triangle, options, latest)
 }
 
 /// Single-pass triangle validation preserving exact error precedence
-/// (`ShapeMismatch` → `NotSquare` → `NotFinite`/`Negative` → `NonMonotoneCumulative`),
-/// writing `latest` and optional `col_sum` in-place (zero return-value copies).
+/// (`NotFinite`/`Negative` → `NonMonotoneCumulative`), writing `latest` and
+/// optional `col_sum` in-place. The caller has already checked
+/// `ShapeMismatch` → `NotSquare`.
 fn validate_triangle_single_pass_into(
     t: &TriangleView<'_>,
     strict: bool,
     latest_out: &mut [f64],
     mut col_sum_out: Option<&mut [f64]>,
 ) -> Result<(), ReservingError> {
-    if t.n_origins.checked_mul(t.n_devs) != Some(t.data.len()) {
-        return Err(ReservingError::ShapeMismatch);
-    }
-    if t.n_origins != t.n_devs {
-        return Err(ReservingError::NotSquare);
-    }
     let n = t.n_origins;
     let mut first_non_monotone: Option<ReservingError> = None;
 
-    for i in 0..n {
-        let row_len = n - i;
-        let row = &t.data[i * n..i * n + row_len];
+    for (i, latest) in latest_out.iter_mut().enumerate().take(n) {
+        let row = t
+            .data
+            .get(i * n..i * n + (n - i))
+            .ok_or(ReservingError::ShapeMismatch)?;
         let mut prev = 0.0_f64;
-        if let Some(cs) = col_sum_out.as_deref_mut() {
-            for j in 0..row_len {
-                let v = row[j];
-                if !v.is_finite() {
-                    return Err(ReservingError::NotFinite);
-                }
-                if v < 0.0 {
-                    return Err(ReservingError::Negative);
-                }
-                if strict && j > 0 && v < prev && first_non_monotone.is_none() {
-                    first_non_monotone = Some(ReservingError::NonMonotoneCumulative {
-                        origin: i,
-                        dev: j,
-                        previous: prev,
-                        value: v,
-                    });
-                }
-                cs[j] += v;
-                prev = v;
+        for (j, &v) in row.iter().enumerate() {
+            if !v.is_finite() {
+                return Err(ReservingError::NotFinite);
             }
-        } else {
-            for j in 0..row_len {
-                let v = row[j];
-                if !v.is_finite() {
-                    return Err(ReservingError::NotFinite);
-                }
-                if v < 0.0 {
-                    return Err(ReservingError::Negative);
-                }
-                if strict && j > 0 && v < prev && first_non_monotone.is_none() {
-                    first_non_monotone = Some(ReservingError::NonMonotoneCumulative {
-                        origin: i,
-                        dev: j,
-                        previous: prev,
-                        value: v,
-                    });
-                }
-                prev = v;
+            if v < 0.0 {
+                return Err(ReservingError::Negative);
             }
+            if strict && j > 0 && v < prev && first_non_monotone.is_none() {
+                first_non_monotone = Some(ReservingError::NonMonotoneCumulative {
+                    origin: i,
+                    dev: j,
+                    previous: prev,
+                    value: v,
+                });
+            }
+            if let Some(slot) = col_sum_out.as_deref_mut().and_then(|cs| cs.get_mut(j)) {
+                *slot += v;
+            }
+            prev = v;
         }
-        latest_out[i] = prev;
+        *latest = prev;
     }
 
     if let Some(err) = first_non_monotone {
@@ -809,6 +945,7 @@ fn try_fit_cross_classified_odp(
         iterations: 1,
         converged: true,
         n_observed: n_obs,
+        structural_zero_cells: 0,
         n_params: q,
         degrees_of_freedom: dof,
         deviance,
@@ -877,6 +1014,28 @@ fn try_fit_cross_classified_tweedie(
                 ln_y[obs_idx] = y.ln();
             }
             obs_idx += 1;
+        }
+    }
+
+    // A row (origin i >= 1) or column (dev j >= 1) with zero total increment
+    // has a boundary MLE (mu = 0); defer to the general solver, which drops it.
+    {
+        let mut col_tot = SmallBuf::<16>::zeroed(n);
+        let col_tot = col_tot.as_mut_slice();
+        let mut k = 0usize;
+        for i in 0..n {
+            let mut row_tot = 0.0;
+            for j in 0..(n - i) {
+                row_tot += y_obs[k];
+                col_tot[j] += y_obs[k];
+                k += 1;
+            }
+            if !(row_tot > 0.0) {
+                return Ok(None);
+            }
+        }
+        if col_tot.iter().any(|&c| !(c > 0.0)) {
+            return Ok(None);
         }
     }
 
@@ -1156,6 +1315,12 @@ fn try_fit_cross_classified_tweedie(
                 None => return Ok(None),
             };
         }
+        if !next_obj.is_finite() || next_obj > cur_obj + 1e-9 * (1.0 + cur_obj.abs()) {
+            // Step halving exhausted without a deviance decrease: keep the
+            // previous iterate (u, v, au, bv) and stop unconverged. The shared
+            // `inv_bv` / `b1` / `b2` scratch is recomputed from `bv` below.
+            break;
+        }
 
         // Relative change measured in corner-coded `beta = (u_0, u_i - u_0, v_j)`.
         let mut max_rel_change = (next_u[0] - u[0]).abs() / (1.0 + u[0].abs());
@@ -1346,6 +1511,7 @@ fn try_fit_cross_classified_tweedie(
         iterations,
         converged,
         n_observed: n_obs,
+        structural_zero_cells: 0,
         n_params: q,
         degrees_of_freedom: dof,
         deviance: cur_obj,
@@ -1662,6 +1828,7 @@ fn try_fit_cross_classified_log_normal(
         iterations: 1,
         converged: true,
         n_observed: n_obs,
+        structural_zero_cells: 0,
         n_params: q,
         degrees_of_freedom: dof,
         deviance: rss,
@@ -1688,33 +1855,101 @@ fn try_fit_cross_classified_log_normal(
 // General Householder QR IRLS Solver (Hoerl, Calendar Splines, & Fallbacks)
 // ===========================================================================
 
-/// Reject a log-link Tweedie design whose MLE lies at `beta_c = -infinity`.
+/// Structural-zero design reduction for log-link Tweedie fits.
 ///
 /// For a design column `c` with `x_ic >= 0`, the score equation
 /// `sum_i x_ic (y_i - mu_i) mu_i^{1-p} = 0` needs `sum_i x_ic y_i > 0`: with
 /// `sum_i x_ic y_i <= 0` no finite `mu > 0` solves it and IRLS drifts `beta_c`
 /// to `-infinity` (e.g. a development period with zero total observed increment
-/// under ODP). Exact for ODP, the only family that admits negative increments,
-/// and for every other power because their increments are non-negative.
-fn ensure_log_link_mle_exists(
-    x_cm: &[f64],
-    y_obs: &[f64],
-    n_obs: usize,
-    q: usize,
-) -> Result<(), ReservingError> {
-    for c in 0..q {
-        let col = &x_cm[c * n_obs..(c + 1) * n_obs];
-        if col.iter().any(|&x| x < 0.0) || col.iter().all(|&x| x == 0.0) {
-            continue;
+/// under ODP).
+///
+/// * If every observed increment in the column's support is exactly zero, the
+///   MLE is the boundary `mu = 0` on that support: the column is dropped and
+///   its cells are fixed at `mu = 0` (structural zeros, as in `fit_odp`).
+/// * Otherwise (non-positive score mass with some non-zero increment, only
+///   possible for ODP with negative increments) the coefficient is not
+///   estimable and an error is returned. The intercept is never dropped.
+struct StructuralZeroReduction {
+    keep_col: Vec<bool>,
+    keep_cell: Vec<bool>,
+    n_kept_cells: usize,
+    n_kept_cols: usize,
+}
+
+impl StructuralZeroReduction {
+    fn detect(
+        x_cm: &[f64],
+        y_obs: &[f64],
+        n_obs: usize,
+        q: usize,
+    ) -> Result<Option<Self>, ReservingError> {
+        let mut keep_col = vec![true; q];
+        let mut keep_cell = vec![true; n_obs];
+        let mut any_dropped = false;
+        for c in 0..q {
+            let col = &x_cm[c * n_obs..(c + 1) * n_obs];
+            if col.iter().any(|&x| x < 0.0) || col.iter().all(|&x| x == 0.0) {
+                continue;
+            }
+            let score_mass: f64 = col.iter().zip(y_obs).map(|(&x, &y)| x * y).sum();
+            if score_mass > 0.0 {
+                continue;
+            }
+            let all_zero = col.iter().zip(y_obs).all(|(&x, &y)| x == 0.0 || y == 0.0);
+            if c == 0 || !all_zero {
+                return Err(ReservingError::InvalidParameter(
+                    "GLM coefficient is not estimable: a design column has no positive observed increment",
+                ));
+            }
+            keep_col[c] = false;
+            any_dropped = true;
+            for (keep, &x) in keep_cell.iter_mut().zip(col) {
+                if x != 0.0 {
+                    *keep = false;
+                }
+            }
         }
-        let score_mass: f64 = col.iter().zip(y_obs).map(|(&x, &y)| x * y).sum();
-        if !(score_mass > 0.0) {
-            return Err(ReservingError::InvalidParameter(
-                "GLM coefficient is not estimable: a design column has no positive observed increment",
-            ));
+        if !any_dropped {
+            return Ok(None);
+        }
+        let n_kept_cells = keep_cell.iter().filter(|&&k| k).count();
+        let n_kept_cols = keep_col.iter().filter(|&&k| k).count();
+        // Every remaining column must still be informed by a remaining cell.
+        for c in (0..q).filter(|&c| keep_col[c]) {
+            let col = &x_cm[c * n_obs..(c + 1) * n_obs];
+            if !col.iter().zip(&keep_cell).any(|(&x, &k)| k && x != 0.0) {
+                return Err(ReservingError::InvalidParameter(
+                    "GLM coefficient is not estimable after removing structural-zero cells",
+                ));
+            }
+        }
+        Ok(Some(Self {
+            keep_col,
+            keep_cell,
+            n_kept_cells,
+            n_kept_cols,
+        }))
+    }
+
+    /// `true` when a design row loads on a dropped column (its mean is `0`).
+    fn touches_dropped(&self, x_full: &[f64]) -> bool {
+        x_full
+            .iter()
+            .zip(&self.keep_col)
+            .any(|(&x, &keep)| !keep && x != 0.0)
+    }
+
+    /// Gather the kept columns of `x_full` into `out` (length `n_kept_cols`).
+    fn gather(&self, x_full: &[f64], out: &mut [f64]) {
+        let kept = x_full
+            .iter()
+            .zip(&self.keep_col)
+            .filter(|&(_, &keep)| keep)
+            .map(|(&x, _)| x);
+        for (dst, x) in out.iter_mut().zip(kept) {
+            *dst = x;
         }
     }
-    Ok(())
 }
 
 fn fit_glm_general_qr(
@@ -1724,21 +1959,20 @@ fn fit_glm_general_qr(
 ) -> Result<GlmReservingResult, ReservingError> {
     let n = triangle.n_origins;
     let schema = GlmDesignSchema::build(n, &options.design)?;
-    let q = schema.param_names.len();
-    let n_obs = n * (n + 1) / 2;
-    if n_obs <= q {
+    let q_full = schema.param_names.len();
+    let n_obs_full = n * (n + 1) / 2;
+    if n_obs_full <= q_full {
         return Err(ReservingError::InvalidParameter(
             "GLM model has non-positive residual degrees of freedom",
         ));
     }
-    let dof = n_obs - q;
 
     // Build exact-capacity row-major `x_obs`, column-major `x_cm`, `y_obs`, and `offsets_obs`
     // directly from `triangle.data` in one pass (no `cumulative_to_incremental` or `obs_cells`).
-    let mut x_obs = vec![0.0; n_obs * q];
-    let mut x_cm = vec![0.0; n_obs * q];
-    let mut y_obs = Vec::with_capacity(n_obs);
-    let mut offsets_obs = Vec::with_capacity(n_obs);
+    let mut x_obs = vec![0.0; n_obs_full * q_full];
+    let mut x_cm = vec![0.0; n_obs_full * q_full];
+    let mut y_obs = Vec::with_capacity(n_obs_full);
+    let mut offsets_obs = Vec::with_capacity(n_obs_full);
     let mut has_negative_y = false;
 
     let mut obs_idx = 0usize;
@@ -1756,10 +1990,10 @@ fn fit_glm_general_qr(
             if y < 0.0 {
                 has_negative_y = true;
             }
-            let row_slice = &mut x_obs[obs_idx * q..(obs_idx + 1) * q];
+            let row_slice = &mut x_obs[obs_idx * q_full..(obs_idx + 1) * q_full];
             schema.fill_row(i, j, row_slice);
-            for col in 0..q {
-                x_cm[col * n_obs + obs_idx] = row_slice[col];
+            for col in 0..q_full {
+                x_cm[col * n_obs_full + obs_idx] = row_slice[col];
             }
             y_obs.push(y);
             offsets_obs.push(log_exp);
@@ -1777,11 +2011,44 @@ fn fit_glm_general_qr(
             &offsets_obs,
             latest,
             options.exposure.as_deref(),
-            n_obs,
-            q,
-            dof,
+            n_obs_full,
+            q_full,
+            n_obs_full - q_full,
         );
     }
+
+    let reduction = StructuralZeroReduction::detect(&x_cm, &y_obs, n_obs_full, q_full)?;
+    let (x_obs, x_cm, y_obs, offsets_obs, n_obs, q) = match &reduction {
+        None => (x_obs, x_cm, y_obs, offsets_obs, n_obs_full, q_full),
+        Some(red) => {
+            let n_k = red.n_kept_cells;
+            let q_k = red.n_kept_cols;
+            let mut xr = Vec::with_capacity(n_k * q_k);
+            let mut yr = Vec::with_capacity(n_k);
+            let mut or = Vec::with_capacity(n_k);
+            let mut row = vec![0.0; q_k];
+            for k in (0..n_obs_full).filter(|&k| red.keep_cell[k]) {
+                red.gather(&x_obs[k * q_full..(k + 1) * q_full], &mut row);
+                xr.extend_from_slice(&row);
+                yr.push(y_obs[k]);
+                or.push(offsets_obs[k]);
+            }
+            let mut xc = vec![0.0; n_k * q_k];
+            for k in 0..n_k {
+                for c in 0..q_k {
+                    xc[c * n_k + k] = xr[k * q_k + c];
+                }
+            }
+            (xr, xc, yr, or, n_k, q_k)
+        }
+    };
+    if n_obs <= q {
+        return Err(ReservingError::InvalidParameter(
+            "GLM model has non-positive residual degrees of freedom",
+        ));
+    }
+    let dof = n_obs - q;
+    let has_negative_y = has_negative_y && y_obs.iter().any(|&y| y < 0.0);
 
     let power = options
         .family
@@ -1791,8 +2058,6 @@ fn fit_glm_general_qr(
         ))?;
     let is_odp = (power - 1.0).abs() < 1e-12;
     let is_gamma = (power - 2.0).abs() < 1e-12;
-
-    ensure_log_link_mle_exists(&x_cm, &y_obs, n_obs, q)?;
 
     // Single-pass positive mean + precomputed ln(y) for ln-free IRLS objective checks.
     let mut pos_sum = 0.0;
@@ -1956,6 +2221,11 @@ fn fit_glm_general_qr(
                 options.eta_clamp,
             );
         }
+        if !next_obj.is_finite() || next_obj > cur_obj + 1e-9 * (1.0 + cur_obj.abs()) {
+            // Step halving exhausted without a deviance decrease: keep the
+            // previous iterate and stop unconverged (R `glm.fit` semantics).
+            break;
+        }
 
         let max_rel_change = next_beta
             .iter()
@@ -2031,7 +2301,9 @@ fn fit_glm_general_qr(
     let mut total_proc_var = 0.0;
 
     let mut x_cell = vec![0.0; q];
-    let mut obs_cursor = 0usize;
+    let mut x_full = vec![0.0; q_full];
+    let mut full_cursor = 0usize;
+    let mut kept_cursor = 0usize;
     for i in 0..n {
         let log_exp = options.exposure.as_ref().map_or(0.0, |e| e[i].ln());
         grad_origin.fill(0.0);
@@ -2039,12 +2311,32 @@ fn fit_glm_general_qr(
         let mut r_i = 0.0;
 
         let obs_len = n - i;
-        fitted_incremental[i * n..i * n + obs_len]
-            .copy_from_slice(&mu[obs_cursor..obs_cursor + obs_len]);
-        obs_cursor += obs_len;
+        for slot in &mut fitted_incremental[i * n..i * n + obs_len] {
+            let kept = reduction
+                .as_ref()
+                .is_none_or(|red| red.keep_cell[full_cursor]);
+            *slot = if kept {
+                kept_cursor += 1;
+                mu[kept_cursor - 1]
+            } else {
+                0.0
+            };
+            full_cursor += 1;
+        }
 
         for j in obs_len..n {
-            schema.fill_row(i, j, &mut x_cell);
+            schema.fill_row(i, j, &mut x_full);
+            match &reduction {
+                None => x_cell.copy_from_slice(&x_full),
+                Some(red) => {
+                    if red.touches_dropped(&x_full) {
+                        // Structural zero: beta_c = -infinity on a dropped column.
+                        fitted_incremental[i * n + j] = 0.0;
+                        continue;
+                    }
+                    red.gather(&x_full, &mut x_cell);
+                }
+            }
             let mut e_ij = log_exp;
             for (&xc, &bc) in x_cell.iter().zip(beta.iter()) {
                 e_ij += xc * bc;
@@ -2101,15 +2393,42 @@ fn fit_glm_general_qr(
         0.0
     };
 
+    let (param_names, leverages, structural_zero_cells) = match &reduction {
+        None => (schema.param_names, final_leverages, 0),
+        Some(red) => {
+            let names = schema
+                .param_names
+                .into_iter()
+                .zip(&red.keep_col)
+                .filter(|&(_, &keep)| keep)
+                .map(|(name, _)| name)
+                .collect();
+            let mut kept = final_leverages.into_iter();
+            let lev = red
+                .keep_cell
+                .iter()
+                .map(|&keep| {
+                    if keep {
+                        kept.next().unwrap_or(0.0)
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            (names, lev, n_obs_full - red.n_kept_cells)
+        }
+    };
+
     Ok(GlmReservingResult {
         family: options.family,
-        param_names: schema.param_names,
+        param_names,
         coefficients: beta,
         coefficient_se,
         coefficient_covariance: cov,
         iterations,
         converged,
         n_observed: n_obs,
+        structural_zero_cells,
         n_params: q,
         degrees_of_freedom: dof,
         deviance: cur_dev,
@@ -2117,7 +2436,7 @@ fn fit_glm_general_qr(
         pearson_dispersion,
         deviance_dispersion,
         eta_clamp_hits,
-        leverages: final_leverages,
+        leverages,
         fitted_incremental,
         reserves,
         ultimates,
@@ -2165,9 +2484,11 @@ pub struct TweediePowerSelection {
 /// Select the Tweedie variance power $p \in [1, 2]$ by minimizing the Nelder &
 /// Pregibon (1987) extended quasi-likelihood profile criterion over `p_grid`.
 ///
-/// Powers whose fit errors (e.g. `p = 2` with zero increments) or whose IRLS
-/// does not converge are skipped; zero increments enter the EQL variance term
-/// via `ln(y + 1/6)`.
+/// Powers whose fit errors (e.g. `p = 2` with zero increments), whose IRLS
+/// does not converge, or whose EQL score is not finite are skipped (and not
+/// listed in [`TweediePowerSelection::candidates`]); zero increments enter
+/// the EQL variance term via `ln(y + 1/6)`. A triangle without any positive
+/// observed increment returns [`ReservingError::InvalidParameter`].
 #[allow(clippy::needless_pass_by_value)]
 pub fn select_tweedie_power(
     triangle: &TriangleView<'_>,
@@ -2200,7 +2521,9 @@ pub fn select_tweedie_power(
         }
     }
     if n_pos == 0 {
-        return Err(ReservingError::ShapeMismatch);
+        return Err(ReservingError::InvalidParameter(
+            "Tweedie power selection requires at least one positive observed increment",
+        ));
     }
 
     let mut candidates = Vec::with_capacity(p_grid.len());
@@ -2232,6 +2555,13 @@ pub fn select_tweedie_power(
                     * (n_obs * (2.0 * std::f64::consts::PI * phi).ln()
                         + p * sum_log_y
                         + fit.deviance / phi);
+                if !eql_score.is_finite() {
+                    // Not comparable on the EQL scale: skip like a failed fit.
+                    if first_err.is_none() {
+                        first_err = Some(ReservingError::NotFinite);
+                    }
+                    continue;
+                }
                 candidates.push(TweediePowerCandidate {
                     power: p,
                     eql_score,
@@ -2239,7 +2569,7 @@ pub fn select_tweedie_power(
                     total_reserve: fit.total_reserve,
                     total_prediction_error: fit.total_prediction_error,
                 });
-                if eql_score.is_finite() && eql_score < best_score {
+                if eql_score < best_score {
                     best_score = eql_score;
                     best_power = p;
                     best_fit = Some(fit);
@@ -2409,6 +2739,7 @@ fn fit_log_normal_glm(
         iterations: 1,
         converged: true,
         n_observed: n_obs,
+        structural_zero_cells: 0,
         n_params: q,
         degrees_of_freedom: dof,
         deviance: rss,
@@ -2623,6 +2954,11 @@ impl GlmDesignSchema {
                         ));
                     }
                     prev = k;
+                }
+                if *per_origin_intercepts && calendar_knots.first().is_some_and(|&k| k < 1.0) {
+                    return Err(ReservingError::InvalidParameter(
+                        "calendar spline knots must be >= 1 when per_origin_intercepts = true",
+                    ));
                 }
                 if *per_origin_intercepts {
                     for i in 1..n {
@@ -2923,8 +3259,8 @@ mod tests {
     #[test]
     fn cross_classified_odp_falls_back_cleanly_to_qr_on_degenerate_or_clamped_inputs() {
         // 1. Constant cumulative last column -> LDF[3] == 1.0 -> zero column sum -> fast path
-        //    returns None and the QR fallback rejects the non-estimable dev_4 coefficient
-        //    (its MLE is at -infinity) with the same error.
+        //    returns None and the QR fallback drops the non-estimable dev_4 column (its MLE
+        //    is at -infinity, mu = 0), matching `fit_odp`'s structural-zero handling.
         #[rustfmt::skip]
         let flat_data = vec![
             100.0, 220.0, 310.0, 360.0, 360.0,
@@ -2935,14 +3271,17 @@ mod tests {
         ];
         let flat_tri = Triangle::new(5, 5, flat_data);
         let flat_latest = test_latest(&flat_tri.view(), true);
-        let fast_err = fit_glm(&flat_tri.view(), &GlmOptions::odp()).unwrap_err();
-        let qr_err =
-            fit_glm_general_qr(&flat_tri.view(), &GlmOptions::odp(), &flat_latest).unwrap_err();
-        assert_eq!(fast_err, qr_err);
-        assert!(
-            matches!(qr_err, ReservingError::InvalidParameter(m) if m.contains("not estimable")),
-            "{qr_err:?}"
-        );
+        let fast = fit_glm(&flat_tri.view(), &GlmOptions::odp()).expect("dropped column");
+        let qr = fit_glm_general_qr(&flat_tri.view(), &GlmOptions::odp(), &flat_latest)
+            .expect("qr dropped column");
+        assert_eq!(fast.n_params, 8);
+        assert_eq!(fast.structural_zero_cells, 1);
+        assert!(!fast.param_names.iter().any(|p| p == "dev_4"));
+        assert!((fast.total_reserve - qr.total_reserve).abs() <= 1e-8 * qr.total_reserve);
+        let odp = fit_odp(&flat_tri.view(), 1.0, MonotonicityPolicy::Strict).expect("fit_odp");
+        assert_eq!(fast.n_observed, odp.n_observed);
+        assert_eq!(fast.n_params, odp.rank);
+        assert!((fast.total_reserve - odp.total_reserve).abs() <= 1e-8 * odp.total_reserve);
 
         // 2. Tiny triangle near the `eta = -50` clamp triggers the fast-path clamp guard
         //    and falls back to QR IRLS cleanly.

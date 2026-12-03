@@ -46,7 +46,7 @@ fn mean(values: &[f64]) -> f64 {
 
 /// Diagnose calendar / diagonal effects from standardized residuals.
 pub fn diagnose(t: &TriangleView<'_>, ldfs: &[f64]) -> CalendarEffectDiagnostics {
-    if t.n_origins == 0 || t.n_devs < 2 {
+    if t.n_origins == 0 || t.n_devs < 2 || !t.is_well_formed() {
         return CalendarEffectDiagnostics {
             calendar_scores: Vec::new(),
             strongest_calendar: None,
@@ -66,9 +66,14 @@ pub fn diagnose(t: &TriangleView<'_>, ldfs: &[f64]) -> CalendarEffectDiagnostics
             if !t.is_scheduled_observed(origin, dev) {
                 continue;
             }
-            let value = standardized[origin * t.n_devs + dev];
-            if value.is_finite() {
-                buckets[origin + dev].push(value);
+            let value = standardized
+                .get(origin * t.n_devs + dev)
+                .copied()
+                .unwrap_or(f64::NAN);
+            if value.is_finite()
+                && let Some(bucket) = buckets.get_mut(origin + dev)
+            {
+                bucket.push(value);
             }
         }
     }

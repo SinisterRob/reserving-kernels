@@ -37,3 +37,65 @@ fn synthetic_event_log_parameter_recovery_and_reserve_unbiasedness() {
         assert!(w[0] <= w[1]);
     }
 }
+
+fn base_model() -> MicroReservingModel {
+    MicroReservingModel {
+        occurrence_intensities: vec![50.0, 50.0],
+        reporting_delay_rate: 2.0,
+        interim_payment_hazard: 0.8,
+        settlement_hazard: 1.2,
+        interim_severity_mu: 7.0,
+        interim_severity_sigma: 0.4,
+        settlement_payment_prob: 0.9,
+        settlement_severity_mu: 8.0,
+        settlement_severity_sigma: 0.5,
+    }
+}
+
+#[test]
+fn reporting_delay_mle_without_interior_maximum_is_an_error() {
+    // Every claim reported just before its truncation point: the right-truncated
+    // exponential likelihood increases as rho -> 0 (no interior MLE). The fit
+    // used to stop silently at the floor rho = 1e-6.
+    let claims: Vec<ClaimRecord> = (0..6)
+        .map(|k| ClaimRecord {
+            claim_id: k,
+            occurrence_time: 0.1 * k as f64,
+            report_time: 3.9,
+            settlement_time: Some(3.95),
+            payments: vec![ClaimPayment {
+                time: 3.95,
+                amount: 100.0,
+            }],
+        })
+        .collect();
+    assert!(matches!(
+        fit_from_claims(&claims, 4.0, 4),
+        Err(ReservingError::InvalidParameter(_))
+    ));
+}
+
+#[test]
+fn extreme_interim_to_settlement_ratio_is_rejected_by_simulators() {
+    let mut model = base_model();
+    model.interim_payment_hazard = 1.0e7;
+    model.settlement_hazard = 1.0;
+    let claims = vec![ClaimRecord {
+        claim_id: 1,
+        occurrence_time: 0.5,
+        report_time: 0.6,
+        settlement_time: None,
+        payments: Vec::new(),
+    }];
+    assert!(matches!(
+        simulate_reserves(&claims, &model, 2.0, 10, 1),
+        Err(ReservingError::InvalidParameter(_))
+    ));
+    assert!(matches!(
+        simulate_synthetic_portfolio(&model, 2.0, 1),
+        Err(ReservingError::InvalidParameter(_))
+    ));
+    // A moderate ratio still simulates.
+    model.interim_payment_hazard = 2.0;
+    assert!(simulate_reserves(&claims, &model, 2.0, 10, 1).is_ok());
+}

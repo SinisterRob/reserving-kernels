@@ -15,7 +15,7 @@ use crate::error::ReservingError;
 use crate::preprocessing::triangle::cumulative_to_incremental;
 use crate::stochastic::mack::{self, Mack};
 use crate::types::TriangleView;
-use crate::validate::{validate_monotone_cumulative, validate_triangle};
+use crate::validate::{MonotonicityPolicy, validate_monotone_cumulative, validate_triangle};
 
 /// Full exhibit payload for a visualization workbench.
 #[derive(Debug, Clone, Serialize)]
@@ -41,9 +41,10 @@ pub struct ExhibitBundle {
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct ValidationExhibit {
-    /// Whether the exhibit builder accepted the inputs.
+    /// `true` when every attempted exhibit section succeeded (`errors` is empty).
     pub ok: bool,
-    /// Validation errors suitable for display.
+    /// Sections that could not be computed (e.g. Mack or Brosius), with the
+    /// reason, suitable for display.
     pub errors: Vec<String>,
     /// Non-blocking governance warnings.
     pub warnings: Vec<String>,
@@ -285,34 +286,70 @@ pub struct BrosiusScatterPoint {
     pub fitted_y: f64,
 }
 
-/// Build a full exhibit bundle from a triangle and optional method inputs.
+/// Build a full exhibit bundle from a triangle and optional method inputs,
+/// under the strict (non-decreasing cumulative) monotonicity policy.
 ///
-/// `premium` enables Cape Cod. `expected_ultimate` enables BF. Chain ladder,
-/// Mack, and Brosius are always attempted after shared validation succeeds.
+/// See [`build_exhibit_bundle_with_policy`].
 pub fn build_exhibit_bundle(
     triangle: &TriangleView<'_>,
     premium: Option<&[f64]>,
     expected_ultimate: Option<&[f64]>,
     tail: f64,
 ) -> Result<ExhibitBundle, ReservingError> {
-    validate_triangle(triangle)?;
-    validate_monotone_cumulative(triangle)?;
+    build_exhibit_bundle_with_policy(
+        triangle,
+        premium,
+        expected_ultimate,
+        tail,
+        MonotonicityPolicy::Strict,
+    )
+}
 
-    let factors = DevelopmentFactorEngine::volume_weighted(triangle, tail)?;
-    let factor_diagnostics = DevelopmentFactorEngine::volume_weighted_diagnostics(triangle, tail)?;
-    let chain_ladder = ChainLadderEngine::project(triangle, &factors)?;
+/// Build a full exhibit bundle under an explicit [`MonotonicityPolicy`].
+///
+/// `premium` enables Cape Cod. `expected_ultimate` enables BF. Validation,
+/// factors, chain ladder, and any requested BF / Cape Cod projection must
+/// succeed (their errors are returned). Mack and Brosius are then attempted:
+/// if either fails, its exhibit is `None`, its projection columns are `None`,
+/// the failure is listed in `validation.errors`, and `validation.ok` is
+/// `false`; the rest of the bundle is still returned.
+pub fn build_exhibit_bundle_with_policy(
+    triangle: &TriangleView<'_>,
+    premium: Option<&[f64]>,
+    expected_ultimate: Option<&[f64]>,
+    tail: f64,
+    policy: MonotonicityPolicy,
+) -> Result<ExhibitBundle, ReservingError> {
+    validate_triangle(triangle)?;
+    if policy == MonotonicityPolicy::Strict {
+        validate_monotone_cumulative(triangle)?;
+    }
+
+    let factors = DevelopmentFactorEngine::volume_weighted_with_policy(triangle, tail, policy)?;
+    let factor_diagnostics =
+        DevelopmentFactorEngine::volume_weighted_diagnostics_with_policy(triangle, tail, policy)?;
+    let chain_ladder = ChainLadderEngine::project_with_policy(triangle, &factors, policy)?;
     let bf = match expected_ultimate {
-        Some(expected) => Some(BornhuetterFergusonEngine::project_from_expected_ultimate(
-            triangle, &factors, expected,
-        )?),
+        Some(expected) => Some(
+            BornhuetterFergusonEngine::project_from_expected_ultimate_with_policy(
+                triangle, &factors, expected, policy,
+            )?,
+        ),
         None => None,
     };
     let cape_cod = match premium {
-        Some(premium) => Some(CapeCodEngine::project(triangle, &factors, premium)?),
+        Some(premium) => Some(CapeCodEngine::project_with_policy(
+            triangle, &factors, premium, policy,
+        )?),
         None => None,
     };
-    let mack = mack::analyze(triangle, tail)?;
-    let brosius = brosius::project(triangle, tail)?;
+    let mut errors = Vec::new();
+    let mack = mack::analyze_with_policy(triangle, tail, policy)
+        .map_err(|e| errors.push(format!("Mack exhibit omitted: {e}")))
+        .ok();
+    let brosius = brosius::project_with_policy(triangle, tail, policy)
+        .map_err(|e| errors.push(format!("Brosius exhibit omitted: {e}")))
+        .ok();
 
     let triangle_exhibit = triangle_exhibit(triangle);
     let incremental_triangle = incremental_triangle_exhibit(triangle);
@@ -322,11 +359,13 @@ pub fn build_exhibit_bundle(
         &chain_ladder,
         bf.as_ref(),
         cape_cod.as_ref(),
-        &mack,
-        &brosius,
+        mack.as_ref(),
+        brosius.as_ref(),
     );
-    let mack_exhibit = mack_exhibit(&mack, tail);
-    let brosius_exhibit = brosius_exhibit(triangle, &factors, &brosius);
+    let mack_exhibit = mack.as_ref().map(|m| mack_exhibit(m, tail));
+    let brosius_exhibit = brosius
+        .as_ref()
+        .map(|b| brosius_exhibit(triangle, &factors, b));
 
     let mut warnings = Vec::new();
     if tail > 1.0 {
@@ -348,12 +387,12 @@ pub fn build_exhibit_bundle(
         factors: factor_exhibit,
         projections,
         validation: ValidationExhibit {
-            ok: true,
-            errors: Vec::new(),
+            ok: errors.is_empty(),
+            errors,
             warnings,
         },
-        mack: Some(mack_exhibit),
-        brosius: Some(brosius_exhibit),
+        mack: mack_exhibit,
+        brosius: brosius_exhibit,
     })
 }
 
@@ -425,8 +464,8 @@ fn projection_comparison_exhibit(
     chain_ladder: &crate::deterministic::chain_ladder::ChainLadderProjection,
     bf: Option<&BornhuetterFergusonProjection>,
     cape_cod: Option<&CapeCodProjection>,
-    mack: &Mack,
-    brosius: &Brosius,
+    mack: Option<&Mack>,
+    brosius: Option<&Brosius>,
 ) -> ProjectionComparisonExhibit {
     let factor_maturity = factors.maturity_percentages();
     let rows = chain_ladder
@@ -453,12 +492,12 @@ fn projection_comparison_exhibit(
                     .map(|projection| projection.bf_projection.ultimates[origin]),
                 cape_cod_reserve: cape_cod
                     .map(|projection| projection.bf_projection.reserves[origin]),
-                mack_ultimate: Some(mack.ultimate[origin]),
-                mack_reserve: Some(mack.reserve[origin]),
-                mack_se: Some(mack.standard_error[origin]),
-                mack_cv: Some(mack.cv[origin]),
-                brosius_ultimate: Some(brosius.ultimate[origin]),
-                brosius_reserve: Some(brosius.reserve[origin]),
+                mack_ultimate: mack.and_then(|m| m.ultimate.get(origin).copied()),
+                mack_reserve: mack.and_then(|m| m.reserve.get(origin).copied()),
+                mack_se: mack.and_then(|m| m.standard_error.get(origin).copied()),
+                mack_cv: mack.and_then(|m| m.cv.get(origin).copied()),
+                brosius_ultimate: brosius.and_then(|b| b.ultimate.get(origin).copied()),
+                brosius_reserve: brosius.and_then(|b| b.reserve.get(origin).copied()),
             }
         })
         .collect();
@@ -470,8 +509,8 @@ fn projection_comparison_exhibit(
             chain_ladder_reserve: Some(chain_ladder.total_reserve),
             bf_reserve: bf.map(|projection| projection.total_reserve),
             cape_cod_reserve: cape_cod.map(|projection| projection.bf_projection.total_reserve),
-            mack_reserve: Some(mack.total_reserve),
-            brosius_reserve: Some(brosius.reserve.iter().sum()),
+            mack_reserve: mack.map(|m| m.total_reserve),
+            brosius_reserve: brosius.map(|b| b.reserve.iter().sum()),
         },
     }
 }

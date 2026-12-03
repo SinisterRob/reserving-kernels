@@ -55,114 +55,10 @@ pub enum CorrelationType {
 // Pearson / Spearman Helpers
 // ===========================================================================
 
-/// Compute tie-adjusted average ranks (1-based midranks) for a slice.
-pub(crate) fn average_ranks(values: &[f64]) -> Vec<f64> {
-    let n = values.len();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_unstable_by(|&a, &b| values[a].total_cmp(&values[b]).then(a.cmp(&b)));
-
-    let mut ranks = vec![0.0; n];
-    let mut i = 0;
-    while i < n {
-        let mut j = i + 1;
-        while j < n && values[order[j]] == values[order[i]] {
-            j += 1;
-        }
-        // 1-based midrank for indices i..j is (i + 1 + j) / 2.
-        let avg_rank = f64::midpoint((i + 1) as f64, j as f64);
-        for &idx in &order[i..j] {
-            ranks[idx] = avg_rank;
-        }
-        i = j;
-    }
-    ranks
-}
-
-/// Sample Pearson correlation between two equal-length slices.
-pub fn pearson_correlation(x: &[f64], y: &[f64]) -> f64 {
-    let n = x.len();
-    if n < 2 || n != y.len() {
-        return f64::NAN;
-    }
-    let nf = n as f64;
-    let mx = x.iter().sum::<f64>() / nf;
-    let my = y.iter().sum::<f64>() / nf;
-    let mut sxx = 0.0;
-    let mut syy = 0.0;
-    let mut sxy = 0.0;
-    for (&a, &b) in x.iter().zip(y.iter()) {
-        let dx = a - mx;
-        let dy = b - my;
-        sxx += dx * dx;
-        syy += dy * dy;
-        sxy += dx * dy;
-    }
-    let denom = (sxx * syy).sqrt();
-    if sxx.is_normal()
-        && syy.is_normal()
-        && denom.is_normal()
-        && sxy.is_finite()
-        && x.iter().any(|&value| value != x[0])
-        && y.iter().any(|&value| value != y[0])
-    {
-        (sxy / denom).clamp(-1.0, 1.0)
-    } else {
-        scaled_pearson(x, y)
-    }
-}
-
-/// Compute Pearson after rescaling each column to avoid overflow or underflow.
-fn scaled_pearson(x: &[f64], y: &[f64]) -> f64 {
-    let max_abs = |values: &[f64]| {
-        values.iter().try_fold(0.0_f64, |scale, &value| {
-            value.is_finite().then(|| scale.max(value.abs()))
-        })
-    };
-    let (Some(scale_x), Some(scale_y)) = (max_abs(x), max_abs(y)) else {
-        return f64::NAN;
-    };
-    if scale_x == 0.0 || scale_y == 0.0 {
-        return f64::NAN;
-    }
-
-    // Centering near the first observation keeps small differences between
-    // large, nearly equal values when shifting by that observation is finite.
-    let shifted = |value: f64, anchor: f64, scale: f64| {
-        let delta = value - anchor;
-        if delta.is_finite() {
-            delta / scale
-        } else {
-            value / scale - anchor / scale
-        }
-    };
-    let scaled_x = |value| shifted(value, x[0], scale_x);
-    let scaled_y = |value| shifted(value, y[0], scale_y);
-    let n = x.len() as f64;
-    let mx = x.iter().copied().map(scaled_x).sum::<f64>() / n;
-    let my = y.iter().copied().map(scaled_y).sum::<f64>() / n;
-    let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
-    for (&a, &b) in x.iter().zip(y) {
-        let dx = scaled_x(a) - mx;
-        let dy = scaled_y(b) - my;
-        sxx += dx * dx;
-        syy += dy * dy;
-        sxy += dx * dy;
-    }
-    (sxy / (sxx.sqrt() * syy.sqrt())).clamp(-1.0, 1.0)
-}
-
-/// Tie-adjusted Spearman rank correlation between two equal-length slices.
-pub fn spearman_correlation(x: &[f64], y: &[f64]) -> f64 {
-    if x.len() < 2 || x.len() != y.len() {
-        return f64::NAN;
-    }
-    if x.iter().any(|v| v.is_nan()) || y.iter().any(|v| v.is_nan()) {
-        return f64::NAN;
-    }
-    let rx = average_ranks(x);
-    let ry = average_ranks(y);
-    pearson_correlation(&rx, &ry)
-}
+// The single implementation lives in `crate::special` (shared with the Mack
+// diagnostics); re-exported here to keep the public `capital` paths.
+pub(crate) use crate::special::{average_ranks, scaled_pearson};
+pub use crate::special::{pearson_correlation, spearman_correlation};
 
 /// Row-major `K × K` Pearson (or Spearman when `spearman`) correlation matrix of `columns`.
 pub(crate) fn correlation_matrix(columns: &[Vec<f64>], spearman: bool) -> Vec<f64> {
@@ -349,7 +245,9 @@ pub struct HighamOptions {
     /// Eigenvalue floor `δ >= 0` of the PSD projection `{X : λ_min(X) >= δ}`
     /// (default `1e-8`). `δ > 0` keeps the repaired matrix strictly positive
     /// definite so it admits a Cholesky factor; `δ = 0` is Higham's original
-    /// positive-semidefinite projection.
+    /// positive-semidefinite projection. Repairs that feed a sampler (copulas,
+    /// Iman–Conover) use `max(δ, SAMPLING_MIN_EIGENVALUE)` because a singular
+    /// matrix has no Cholesky factor.
     pub min_eigenvalue: f64,
 }
 
@@ -517,6 +415,11 @@ pub fn repair_correlation_matrix(corr: &[f64], dim: usize) -> Result<Vec<f64>, R
     nearest_correlation_matrix(corr, dim, &HighamOptions::default()).map(|r| r.matrix)
 }
 
+/// Eigenvalue floor applied to [`HighamOptions::min_eigenvalue`] when a repair
+/// feeds a sampler. A `δ = 0` repair is singular and cannot be
+/// Cholesky-factored, so sampling paths raise it to this value.
+pub const SAMPLING_MIN_EIGENVALUE: f64 = 1e-8;
+
 /// Latent correlation prepared for sampling: `(sigma, cholesky_lower, repair_distance)`.
 pub(crate) type PreparedCorrelation = (Vec<f64>, Vec<f64>, Option<f64>);
 
@@ -532,7 +435,10 @@ pub(crate) fn prepare_latent_correlation(
         Ok(chol) => Ok((latent, chol, None)),
         Err(err) => match repair {
             CorrelationRepair::Reject => Err(err),
-            CorrelationRepair::Higham(opts) => {
+            CorrelationRepair::Higham(mut opts) => {
+                // Sampling needs a Cholesky factor, which a merely
+                // positive-semidefinite (δ = 0) projection does not admit.
+                opts.min_eigenvalue = opts.min_eigenvalue.max(SAMPLING_MIN_EIGENVALUE);
                 let repaired = nearest_correlation_matrix(&latent, dim, &opts)?;
                 let chol = cholesky_lower(&repaired.matrix, dim)?;
                 Ok((repaired.matrix, chol, Some(repaired.frobenius_distance)))

@@ -423,4 +423,55 @@ fn wasm_status_codes_distinguish_errors_and_reject_oversized_n() {
     assert!(rk_cape_cod(n_max + 1, 1.0).is_nan());
     assert!(rk_mack(n_max + 1, 1.0).is_nan());
     assert!(rk_mack(4, 1.0).is_finite());
+
+    // Invalid buffer *contents* are rejected with the error status (and stale
+    // outputs cleared), not reported as success with NaN or wrong numbers.
+    let cell_11 = stride + 1;
+    for bad in [-10.0, f64::NAN, f64::INFINITY] {
+        // SAFETY: Writing one cell inside the static N_MAX x N_MAX triangle buffer.
+        unsafe { *tri_ptr.add(cell_11) = bad };
+        for (name, f) in ldf_exports {
+            assert_eq!(f(4), RK_STATUS_ERR, "{name}: observed cell {bad}");
+        }
+        assert_eq!(
+            rk_chain_ladder(4, 1.0),
+            0,
+            "chain ladder: observed cell {bad}"
+        );
+        assert_eq!(rk_brosius(4, 1.0), 0, "brosius: observed cell {bad}");
+        assert!(rk_mack(4, 1.0).is_nan(), "mack: observed cell {bad}");
+        assert!(
+            rk_cape_cod_elr(4, 1.0).is_nan(),
+            "cape cod elr: observed cell {bad}"
+        );
+        assert!(
+            rk_cape_cod(4, 1.0).is_nan(),
+            "cape cod: observed cell {bad}"
+        );
+        assert_eq!(rk_bf(4, 1.0), 0, "bf: observed cell {bad}");
+        // SAFETY: Reading the cleared static ULT buffer.
+        assert!(unsafe { *rk_ult_ptr() }.is_nan());
+    }
+    // SAFETY: Restoring the original observed cell.
+    unsafe { *tri_ptr.add(cell_11) = 190.0 };
+    assert_eq!(rk_ldf_volume_weighted(4), 3);
+    assert_eq!(rk_chain_ladder(4, 1.0), 4);
+
+    // A corrupted LDF buffer is rejected by the exports that read it.
+    // SAFETY: Writing the first element of the static LDF buffer.
+    unsafe { *rk_ldf_ptr() = f64::NAN };
+    assert_eq!(rk_cdf_compute(4, 1.0), 0);
+    assert_eq!(rk_chain_ladder(4, 1.0), 0);
+    assert_eq!(rk_bf(4, 1.0), 0);
+    assert!(rk_cape_cod(4, 1.0).is_nan());
+    assert_eq!(rk_ldf_volume_weighted(4), 3);
+
+    // Negative premium is rejected.
+    // SAFETY: Writing the first element of the static premium buffer.
+    unsafe { *rk_prem_ptr() = -1.0 };
+    assert_eq!(rk_bf_expected_from_premium(4, 0.7), 0);
+    assert!(rk_cape_cod_elr(4, 1.0).is_nan());
+    // SAFETY: Restoring the premium.
+    unsafe { *rk_prem_ptr() = 300.0 };
+    assert!(rk_cape_cod_elr(4, 1.0).is_finite());
 }

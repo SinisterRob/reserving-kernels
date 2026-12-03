@@ -189,6 +189,14 @@ pub fn project_unchecked(
 
 /// Section 4 Bornhuetter-Ferguson service.
 ///
+/// The convenience entry points (`project_from_apriori`,
+/// `project_from_scalar_elr`, `project_from_elr`) validate under the strict
+/// (non-decreasing cumulative) policy. For incurred or net triangles with
+/// negative development, form the expected ultimate (`premium × ELR`) and call
+/// [`Self::project_from_expected_ultimate_with_policy`] with
+/// [`MonotonicityPolicy::AllowNegativeIncrements`], or use the `Triangle`
+/// methods, which apply the triangle's own policy.
+///
 /// # Example
 /// ```rust
 /// use reserving_kernels::prelude::*;

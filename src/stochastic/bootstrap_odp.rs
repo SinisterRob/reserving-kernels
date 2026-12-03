@@ -25,12 +25,38 @@
 //! * [`ResidualAdjustment::HatMatrixLeverage`] — Shapland (2016, CAS Monograph
 //!   4, §3.4) leverage scaling `r_H = r / sqrt(1 - h_{ii})` computed from the
 //!   exact GLM hat matrix `H = W^{1/2} X (X^T W X)^{-1} X^T W^{1/2}`, excluding
-//!   structurally saturated corner cells (`1 - h_{ii} ≈ 0`).
+//!   structurally saturated corner cells
+//!   (`1 - h_{ii} <= OdpNumerics::leverage_saturation_tol`).
 //!
 //! Process variance in future cells is sampled using either a moment-matched
 //! Gamma distribution (`shape = μ* / φ`, `scale = φ`) or a scaled
 //! Over-Dispersed Poisson (`φ · Poisson(μ* / φ)`), driven by a deterministic
 //! SplitMix64-seeded Xoshiro256** PRNG with a 256-strip Ziggurat normal sampler.
+//! The 4-lane Gamma fast path of [`bootstrap_odp`] (all observed cells active,
+//! residual pool of at most 1024 entries, Gamma process distribution, at
+//! least 4 iterations) instead draws from four Xoshiro256++ streams seeded from
+//! the scalar Xoshiro256** generator, so its draw stream differs from the
+//! scalar path for the same seed (both are deterministic per seed).
+//!
+//! ## Observed cells and fitted zeros
+//!
+//! The ODP likelihood is only defined on cells with a positive fitted mean.
+//! Observed cells whose fitted mean is exactly zero *and* whose observed
+//! increment is exactly zero (e.g. an all-zero origin row, or a column after a
+//! development link of exactly `1.0`) are structurally fitted without error and
+//! carry no information: they are excluded from the residuals, `N`, `p` and
+//! `φ`, and counted in [`OdpFit::structural_zero_cells`]. An observed non-zero
+//! increment in a cell whose fitted mean is zero (for example an origin whose
+//! latest cumulative is `0` after earlier non-zero payments) cannot be
+//! represented by the model and is rejected with
+//! [`ReservingError::InvalidParameter`] instead of being silently dropped.
+//!
+//! ## Iteration limit
+//!
+//! Every bootstrap entry point in this module rejects `iterations == 0` and
+//! `iterations > MAX_BOOTSTRAP_ITERATIONS` with
+//! [`ReservingError::InvalidIterations`] before allocating any per-iteration
+//! storage, and the per-iteration output buffers are reserved fallibly.
 //! Because both Gamma and scaled Poisson are exact additive families under
 //! common dispersion `φ`, per-origin future reserves are sampled directly in
 //! `O(n)` per iteration while preserving exact distributional equivalence
@@ -71,7 +97,8 @@ pub enum ResidualAdjustment {
     DegreesOfFreedom,
     /// Shapland (2016, CAS Monograph 4, §3.4): divide non-saturated Pearson
     /// residuals by `sqrt(1 - h_{ii})` and exclude structurally saturated
-    /// corner cells (`1 - h_{ii} <= 1e-10`) from the resampling pool.
+    /// corner cells (`1 - h_{ii} <= OdpNumerics::leverage_saturation_tol`,
+    /// default `1e-10`) from the resampling pool.
     HatMatrixLeverage,
 }
 
@@ -277,6 +304,52 @@ impl OdpBootstrapOptions {
     }
 }
 
+/// Upper bound on the number of bootstrap iterations accepted by the ODP
+/// bootstrap entry points ([`bootstrap_odp`], [`bootstrap_odp_with_numerics`],
+/// [`bootstrap`], [`bootstrap_summary`], [`bootstrap_odp_cdr`],
+/// [`bootstrap_odp_cdr_with_numerics`]).
+///
+/// Each iteration stores `n_origins + 1` (`n_origins + 3` for the CDR
+/// bootstrap) `f64` values, so `100_000_000` iterations of a `10 × 10`
+/// triangle already need roughly 9 GB. Larger requests return
+/// [`ReservingError::InvalidIterations`] instead of aborting on a capacity
+/// overflow or out-of-memory condition.
+pub const MAX_BOOTSTRAP_ITERATIONS: usize = 100_000_000;
+
+/// Validate a bootstrap iteration count against `1..=MAX_BOOTSTRAP_ITERATIONS`.
+#[inline]
+pub(crate) fn validate_bootstrap_iterations(iterations: usize) -> Result<(), ReservingError> {
+    if iterations == 0 || iterations > MAX_BOOTSTRAP_ITERATIONS {
+        return Err(ReservingError::InvalidIterations);
+    }
+    Ok(())
+}
+
+/// Fallibly reserve an empty per-iteration sample buffer; allocation failure
+/// maps to [`ReservingError::InvalidIterations`] instead of aborting.
+#[inline]
+pub(crate) fn try_sample_buffer(iterations: usize) -> Result<Vec<f64>, ReservingError> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(iterations)
+        .map_err(|_| ReservingError::InvalidIterations)?;
+    Ok(v)
+}
+
+/// Fallibly reserve `count` per-iteration sample buffers (see [`try_sample_buffer`]).
+#[inline]
+pub(crate) fn try_sample_buffers(
+    count: usize,
+    iterations: usize,
+) -> Result<Vec<Vec<f64>>, ReservingError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(count)
+        .map_err(|_| ReservingError::InvalidIterations)?;
+    for _ in 0..count {
+        out.push(try_sample_buffer(iterations)?);
+    }
+    Ok(out)
+}
+
 /// Bootstrap reserve summary shared with the generic reserve-distribution layer.
 pub type BootstrapSummary = ReserveDistributionSummary;
 
@@ -308,7 +381,8 @@ pub struct OdpCellResidual {
     pub raw_pearson_residual: f64,
     /// Diagonal entry `h_{ii}` of the GLM hat matrix `H`.
     pub leverage: f64,
-    /// `true` when `1 - h_{ii} <= 1e-10` (structurally saturated corner cell).
+    /// `true` when `1 - h_{ii} <= OdpNumerics::leverage_saturation_tol`
+    /// (default `1e-10`; structurally saturated corner cell).
     pub saturated: bool,
 }
 
@@ -334,8 +408,17 @@ pub struct OdpFit {
     pub observed_incremental: Vec<f64>,
     /// Residual and leverage diagnostics for every active observed cell.
     pub residuals: Vec<OdpCellResidual>,
-    /// Count of active observed cells entering the ODP fit (`N`).
+    /// Count of active observed cells entering the ODP fit (`N`): observed
+    /// cells with a positive fitted mean. Excludes
+    /// [`Self::structural_zero_cells`].
     pub n_observed: usize,
+    /// Observed cells with fitted mean `0` and observed increment exactly `0`
+    /// (structurally fitted, no information). They are excluded from the
+    /// residuals, `N`, `p` and `φ`; `n_observed + structural_zero_cells`
+    /// equals the number of observed upper-triangle cells. An observed
+    /// non-zero increment with fitted mean `0` is an error, never counted here.
+    #[serde(default)]
+    pub structural_zero_cells: usize,
     /// Effective parameter rank of the ODP design matrix (`p = 2n - 1` for full triangles).
     pub rank: usize,
     /// Residual degrees of freedom (`N - p`).
@@ -1069,7 +1152,7 @@ impl DeterministicRng4 {
 /// Branch-light batched unbiased index sampler with loop-invariant precomputed
 /// Lemire rejection threshold.
 ///
-/// For `bound <= 1024` (triangles up to `45 × 45`), `fill_weighted_deltas`
+/// For `bound <= 1024` (full triangles up to `44 × 44`, `N = 990`), `fill_weighted_deltas`
 /// extracts 4 independent exact 16-bit Lemire indices per `next_u64()` with
 /// zero per-element refill branches and fuses the `pool[idx] * sqrt_mu[k]`
 /// product into a single pass. For larger pools (`bound <= u32::MAX`), it
@@ -1283,6 +1366,7 @@ impl FastIndexSampler {
 struct OdpSolvedDiagnostics {
     residuals: Vec<OdpCellResidual>,
     n_observed: usize,
+    structural_zero_cells: usize,
     rank: usize,
     degrees_of_freedom: usize,
     dispersion: f64,
@@ -1459,6 +1543,7 @@ fn try_solve_odp_tridiagonal(
     Some(OdpSolvedDiagnostics {
         residuals,
         n_observed,
+        structural_zero_cells: 0,
         rank,
         degrees_of_freedom,
         dispersion,
@@ -1477,6 +1562,11 @@ fn try_solve_odp_tridiagonal(
 /// LDF equal to `1.0` or a zero origin row). Uses `invert_spd` once in `O(p^3)`
 /// and computes each hat-matrix leverage in `O(1)` via 3-sparse lookups (`O(N)`
 /// total rather than `O(N p^2)`).
+///
+/// Cells with fitted mean `<= 0` are excluded from the likelihood. They are
+/// counted in `structural_zero_cells` when their observed increment is exactly
+/// zero; a non-zero observed increment in such a cell is an error (it would
+/// otherwise be silently dropped from the residuals, `N` and `φ`).
 fn solve_odp_general(
     n: usize,
     tail: f64,
@@ -1488,13 +1578,23 @@ fn solve_odp_general(
     let mut active_origins = vec![false; n];
     let mut active_devs = vec![false; n];
     let mut active_cells: Vec<(usize, usize)> = Vec::with_capacity(n * (n + 1) / 2);
+    let mut structural_zero_cells = 0usize;
     for origin in 0..n {
         for dev in 0..(n - origin) {
             let mu = fitted_incremental[origin * n + dev];
-            if mu.is_finite() && mu > 0.0 {
+            if !mu.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
+            if mu > 0.0 {
                 active_origins[origin] = true;
                 active_devs[dev] = true;
                 active_cells.push((origin, dev));
+            } else if observed_incremental[origin * n + dev] == 0.0 {
+                structural_zero_cells += 1;
+            } else {
+                return Err(ReservingError::InvalidParameter(
+                    "observed non-zero increment in a cell with zero fitted mean",
+                ));
             }
         }
     }
@@ -1664,6 +1764,7 @@ fn solve_odp_general(
     Ok(OdpSolvedDiagnostics {
         residuals,
         n_observed,
+        structural_zero_cells,
         rank: param_count,
         degrees_of_freedom,
         dispersion,
@@ -1684,6 +1785,17 @@ fn solve_odp_general(
 /// Produces fitted expectations, unscaled Pearson residuals, exact GLM hat-
 /// matrix diagonal leverages `h_{ii}`, Pearson dispersion `φ`, and England &
 /// Verrall (1999, 2002) analytic prediction errors.
+///
+/// # Errors
+///
+/// * [`ReservingError::DivideByZero`] when a development link has an all-zero
+///   cumulative denominator column.
+/// * [`ReservingError::InvalidParameter`] when an observed non-zero increment
+///   falls in a cell whose fitted mean is zero (e.g. an origin whose latest
+///   cumulative is `0` after non-zero earlier payments under
+///   [`MonotonicityPolicy::AllowNegativeIncrements`]); such cells cannot be
+///   represented by the ODP likelihood. Observed zero increments with a zero
+///   fitted mean are skipped and counted in [`OdpFit::structural_zero_cells`].
 pub fn fit_odp(
     triangle: &TriangleView<'_>,
     tail: f64,
@@ -1716,8 +1828,13 @@ pub fn fit_odp_with_numerics(
     // Single-pass volume-weighted LDFs without duplicating triangle validation.
     let mut ldfs = vec![0.0; n - 1];
     volume_weighted_ldfs(triangle.data, n, n, &mut ldfs);
-    for &f in &ldfs {
+    for (k, &f) in ldfs.iter().enumerate() {
         if !f.is_finite() {
+            // `volume_weighted_ldfs` writes NaN for a zero-denominator link.
+            let den: f64 = (0..n - 1 - k).map(|i| triangle.get(i, k)).sum();
+            if den == 0.0 {
+                return Err(ReservingError::DivideByZero("development denominator"));
+            }
             return Err(ReservingError::NotFinite);
         }
         if f <= 0.0 {
@@ -1793,6 +1910,7 @@ pub fn fit_odp_with_numerics(
         observed_incremental,
         residuals: solved.residuals,
         n_observed: solved.n_observed,
+        structural_zero_cells: solved.structural_zero_cells,
         rank: solved.rank,
         degrees_of_freedom: solved.degrees_of_freedom,
         dispersion: solved.dispersion,
@@ -1858,6 +1976,8 @@ pub(crate) fn build_adjusted_residual_pool_with(
 pub(crate) struct OdpBootstrapScratch {
     n: usize,
     all_observed_positive: bool,
+    /// Number of packed cells with positive fitted mean (residual slots per iteration).
+    active_cells: usize,
     pub(crate) inv_phi: f64,
     packed_sqrt_mu: Vec<f64>,
     cell_deltas: Vec<f64>,
@@ -1897,9 +2017,11 @@ impl OdpBootstrapScratch {
             0.0
         };
 
+        let active_cells = packed_sqrt_mu.iter().filter(|&&v| v > 0.0).count();
         Self {
             n,
-            all_observed_positive: fit.n_observed == upper_len,
+            all_observed_positive: active_cells == upper_len,
+            active_cells,
             inv_phi,
             packed_sqrt_mu,
             cell_deltas: vec![0.0; upper_len],
@@ -1910,6 +2032,17 @@ impl OdpBootstrapScratch {
             pseudo_ldfs: vec![0.0; m],
             origin_reserves: vec![0.0; n],
         }
+    }
+}
+
+const RESIDUAL_SLICE_TOO_SHORT: &str =
+    "sampled residual slice is shorter than the number of active observed cells";
+
+impl OdpBootstrapScratch {
+    /// Number of residual slots one iteration consumes (active observed cells).
+    #[inline]
+    pub(crate) fn active_cell_count(&self) -> usize {
+        self.active_cells
     }
 }
 
@@ -2078,11 +2211,22 @@ pub(crate) fn refit_pseudo_ldfs_from_pool(
 
 /// Fused single-pass pseudo-triangle delta accumulation + LDF refit from an
 /// externally supplied residual slice (used by synchronized multi-line bootstrap).
+///
+/// `sampled_residuals` must hold at least [`OdpBootstrapScratch::active_cell_count`]
+/// entries (one per active observed cell, row-major); a shorter slice yields an
+/// invalid outcome instead of indexing out of bounds or reusing stale deltas.
 #[inline]
 fn refit_pseudo_ldfs_from_slice(
     sampled_residuals: &[f64],
     scratch: &mut OdpBootstrapScratch,
 ) -> RefitOutcome {
+    if sampled_residuals.len() < scratch.active_cell_count() {
+        return RefitOutcome {
+            valid: false,
+            failure_reason: Some(RESIDUAL_SLICE_TOO_SHORT),
+            all_ldfs_ge_one: false,
+        };
+    }
     if scratch.all_observed_positive {
         for ((dst, &r), &sm) in scratch
             .cell_deltas
@@ -2095,18 +2239,26 @@ fn refit_pseudo_ldfs_from_slice(
         return accumulate_cell_deltas_and_refit(scratch);
     }
 
-    let mut r_idx = 0usize;
+    let mut residuals = sampled_residuals.iter();
     for (dst, &sm) in scratch
         .cell_deltas
         .iter_mut()
         .zip(scratch.packed_sqrt_mu.iter())
     {
-        if sm > 0.0 {
-            *dst = sampled_residuals[r_idx] * sm;
-            r_idx += 1;
+        *dst = if sm > 0.0 {
+            match residuals.next() {
+                Some(&r) => r * sm,
+                None => {
+                    return RefitOutcome {
+                        valid: false,
+                        failure_reason: Some(RESIDUAL_SLICE_TOO_SHORT),
+                        all_ldfs_ge_one: false,
+                    };
+                }
+            }
         } else {
-            *dst = 0.0;
-        }
+            0.0
+        };
     }
     accumulate_cell_deltas_and_refit(scratch)
 }
@@ -2327,7 +2479,10 @@ fn project_origin_reserves(
 /// externally supplied residual slice (used by synchronized multi-line bootstrap).
 ///
 /// Returns `Some(&scratch.origin_reserves)` on valid refit or `None` if the
-/// pseudo-triangle has a degenerate non-positive column sum.
+/// pseudo-triangle has a degenerate non-positive column sum, or if
+/// `sampled_residuals` is shorter than [`OdpBootstrapScratch::active_cell_count`]
+/// (callers should compare the length with
+/// [`OdpBootstrapScratch::active_cell_count`] up front and return an error).
 pub(crate) fn run_odp_iteration_with_scratch<'a>(
     fit: &OdpFit,
     sampled_residuals: &[f64],
@@ -2849,6 +3004,9 @@ fn run_odp_bootstrap_x4(
 /// # Ok::<(), ReservingError>(())
 /// ```
 ///
+/// `options.iterations` must lie in `1..=MAX_BOOTSTRAP_ITERATIONS`
+/// ([`ReservingError::InvalidIterations`] otherwise).
+///
 /// Failed iterations (degenerate pseudo-triangles) are dropped and counted in
 /// [`OdpBootstrapResult::failed_iterations`]; more than 1% failures
 /// ([`OdpNumerics::max_failed_fraction`]) is an error. Use
@@ -2872,9 +3030,7 @@ pub fn bootstrap_odp_with_numerics(
     options: OdpBootstrapOptions,
     numerics: OdpNumerics,
 ) -> Result<OdpBootstrapResult, ReservingError> {
-    if options.iterations == 0 {
-        return Err(ReservingError::InvalidIterations);
-    }
+    validate_bootstrap_iterations(options.iterations)?;
 
     let fit = fit_odp_with_numerics(triangle, tail, options.monotonicity_policy, numerics)?;
     let (pool, pool_mean) = build_adjusted_residual_pool_with(
@@ -2887,10 +3043,8 @@ pub fn bootstrap_odp_with_numerics(
     let mut rng = DeterministicRng::from_seed(options.seed);
     let mut sampler = FastIndexSampler::new(pool.len());
     let n = fit.n_origins;
-    let mut simulated_totals = Vec::with_capacity(options.iterations);
-    let mut simulated_by_origin: Vec<Vec<f64>> = (0..n)
-        .map(|_| Vec::with_capacity(options.iterations))
-        .collect();
+    let mut simulated_totals = try_sample_buffer(options.iterations)?;
+    let mut simulated_by_origin = try_sample_buffers(n, options.iterations)?;
     let mut scratch = OdpBootstrapScratch::for_fit(&fit);
     let mut failures = BootstrapFailureTracker::default();
 
@@ -2983,7 +3137,8 @@ pub fn bootstrap_odp_with_numerics(
 /// Thin projection of [`bootstrap_odp`] with the same `options`: for a given
 /// seed the simulated totals are identical to
 /// `bootstrap_odp(..).simulated_totals`, failures are counted in
-/// [`BootstrapResult::failed_iterations`], and `iterations == 0` returns
+/// [`BootstrapResult::failed_iterations`], and `iterations == 0` or
+/// `iterations > MAX_BOOTSTRAP_ITERATIONS` returns
 /// [`ReservingError::InvalidIterations`].
 pub fn bootstrap(
     triangle: &TriangleView<'_>,
@@ -3009,8 +3164,9 @@ pub fn bootstrap_summary(
 }
 
 /// Output of the 1-year Solvency II Claims Development Result (CDR)
-/// re-reserving ODP bootstrap (England & Verrall / Merz & Wüthrich;
-/// mirrors `mages/ChainLadder`'s `CDR(BootChainLadder)`).
+/// re-reserving ODP bootstrap (England & Verrall 2002 bootstrap with a
+/// one-year re-reserving step in the spirit of Merz & Wüthrich 2008; see
+/// [`bootstrap_odp_cdr`] for the exact conventions).
 ///
 /// Payment fields represent incremental development on the input basis.
 /// Interpret them as cash payments when running on a cumulative paid triangle.
@@ -3097,6 +3253,27 @@ impl OdpCdrBootstrapResult {
 ///    on the extended 1-year-later triangle, and compute the updated reserve $R_i^{(1,b)}$.
 /// 4. Record $\text{CDR}_i^{(b)}(1) = R_i^{(0)} - (Y_{i, n-i}^{(b)} + R_i^{(1,b)})$.
 ///
+/// # Conventions
+///
+/// * **Diagonal used for projection.** The pseudo-LDFs $\hat{f}_k^{(b)}$ are
+///   applied to the *observed* latest diagonal $C_{i, n-1-i}$ (conditional
+///   one-year view). [`bootstrap_odp`] instead projects the full run-off from
+///   the *pseudo-triangle's* latest diagonal, so the two functions are not
+///   draw-for-draw comparable and their spreads differ by construction.
+/// * **Origin 0 and the tail.** With `tail > 1` the oldest origin's tail
+///   reserve is held at its deterministic value
+///   ($R_0^{(1)} = C_{0,n-1}(\text{tail} - 1)$), so its CDR is the constant
+///   $R_0^{(0)} - R_0^{(1)} = 0$; the tail factor is treated as fixed and
+///   known for every origin.
+/// * **Non-zero mean.** The simulated CDR is centred near zero but its sample
+///   mean is not exactly zero: pseudo-LDFs are ratio estimators (biased), the
+///   re-estimated LDFs are non-linear in the simulated diagonal, and Monte
+///   Carlo error remains. Its standard deviation is comparable to, but not
+///   identical with, the Merz & Wüthrich (2008) analytic one-year MSEP.
+///
+/// `options.iterations` must lie in `1..=MAX_BOOTSTRAP_ITERATIONS`
+/// ([`ReservingError::InvalidIterations`] otherwise).
+///
 /// Successful draws are returned in their original order. The default numerics
 /// reject runs that exceed the allowed fraction of failed iterations.
 pub fn bootstrap_odp_cdr(
@@ -3117,9 +3294,7 @@ pub fn bootstrap_odp_cdr_with_numerics(
     options: OdpBootstrapOptions,
     numerics: OdpNumerics,
 ) -> Result<OdpCdrBootstrapResult, ReservingError> {
-    if options.iterations == 0 {
-        return Err(ReservingError::InvalidIterations);
-    }
+    validate_bootstrap_iterations(options.iterations)?;
 
     let fit = fit_odp_with_numerics(triangle, tail, options.monotonicity_policy, numerics)?;
     let (pool, _) = build_adjusted_residual_pool_with(
@@ -3139,12 +3314,10 @@ pub fn bootstrap_odp_cdr_with_numerics(
         return Err(ReservingError::NotFinite);
     }
 
-    let mut simulated_total_cdr = Vec::with_capacity(options.iterations);
-    let mut simulated_total_paid = Vec::with_capacity(options.iterations);
-    let mut simulated_total_eoy_reserve = Vec::with_capacity(options.iterations);
-    let mut simulated_cdr_by_origin: Vec<Vec<f64>> = (0..n)
-        .map(|_| Vec::with_capacity(options.iterations))
-        .collect();
+    let mut simulated_total_cdr = try_sample_buffer(options.iterations)?;
+    let mut simulated_total_paid = try_sample_buffer(options.iterations)?;
+    let mut simulated_total_eoy_reserve = try_sample_buffer(options.iterations)?;
+    let mut simulated_cdr_by_origin = try_sample_buffers(n, options.iterations)?;
     let mut scratch = OdpBootstrapScratch::for_fit(&fit);
     let inv_phi = scratch.inv_phi;
     let mut ext_ldfs = vec![1.0; m];
@@ -3342,6 +3515,51 @@ mod tests {
             (fit.analytic_total_param_se - general.analytic_total_param_se).abs()
                 < 1e-10 * general.analytic_total_param_se
         );
+    }
+
+    #[test]
+    fn short_external_residual_slice_is_rejected_without_panicking() {
+        // All-positive (fast packed) path and general path with a structural zero.
+        let base = genins();
+        let mut flat = base.view().data.to_vec();
+        flat[9] = flat[8];
+        let flat = crate::types::Triangle::try_new(10, 10, flat).expect("triangle");
+        for tri in [&base, &flat] {
+            let fit = fit_odp(&tri.view(), 1.0, MonotonicityPolicy::Strict).expect("fit");
+            let mut scratch = OdpBootstrapScratch::for_fit(&fit);
+            let active = scratch.active_cell_count();
+            assert_eq!(active, fit.n_observed);
+            let mut rng = DeterministicRng::from_seed(7);
+            for len in [0, 1, active - 1] {
+                let short = vec![0.1; len];
+                // Poison the scratch so stale deltas would be visible.
+                scratch.cell_deltas.fill(1e300);
+                let outcome = refit_pseudo_ldfs_from_slice(&short, &mut scratch);
+                assert!(!outcome.valid);
+                assert_eq!(outcome.failure_reason, Some(RESIDUAL_SLICE_TOO_SHORT));
+                assert!(
+                    run_odp_iteration_with_scratch(
+                        &fit,
+                        &short,
+                        ProcessDistribution::Gamma,
+                        &mut rng,
+                        &mut scratch,
+                    )
+                    .is_none()
+                );
+            }
+            let zeros = vec![0.0; active];
+            let reserves = run_odp_iteration_with_scratch(
+                &fit,
+                &zeros,
+                ProcessDistribution::None,
+                &mut rng,
+                &mut scratch,
+            )
+            .expect("full-length slice");
+            let total: f64 = reserves.iter().sum();
+            assert!((total - fit.total_reserve).abs() <= 1e-6 * fit.total_reserve);
+        }
     }
 
     #[test]

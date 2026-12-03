@@ -46,7 +46,7 @@ echo "pre-push: [1/6] Formatting & Clippy gates..."
 cargo fmt --all -- --check
 cargo clippy --all-targets --no-default-features -- -D warnings -D clippy::approx_constant
 cargo clippy --all-targets --all-features -- -D warnings -D clippy::approx_constant
-cargo clippy --lib --all-features -- -D warnings -D clippy::approx_constant -D clippy::unwrap_used -D clippy::panic
+cargo clippy --lib --all-features -- -D warnings -D clippy::approx_constant -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
 
 echo "pre-push: [2/6] Rustdoc (-D warnings)..."
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
@@ -97,7 +97,7 @@ if command -v rustup >/dev/null 2>&1; then
   fi
   if rustup target list --installed 2>/dev/null | grep -qx 'wasm32-unknown-unknown'; then
     echo "pre-push: building wasm32 release binary..."
-    cargo build --release --target wasm32-unknown-unknown --features wasm
+    cargo rustc --release --target wasm32-unknown-unknown --features wasm --lib --crate-type cdylib
     WASM_BIN="${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/reserving_kernels.wasm"
     if command -v node >/dev/null 2>&1 && [[ -f scripts/wasm-smoke.mjs ]]; then
       node scripts/wasm-smoke.mjs "$WASM_BIN"

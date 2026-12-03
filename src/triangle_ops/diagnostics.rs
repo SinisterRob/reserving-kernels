@@ -16,8 +16,8 @@ use crate::diagnostics::{
 use crate::error::ReservingError;
 use crate::preprocessing::selection::{
     CandidateSelector,
-    backtest::{BacktestScore, fit_predict_score, holdout_last_k_diagonals},
-    scoring::{SelectorScore, score_selector_family},
+    backtest::{BacktestScore, fit_predict_score, holdout_last_k_calendar_periods},
+    scoring::{SelectorScore, score_selector_family_with_holdout},
 };
 use crate::types::Triangle;
 use crate::validate::validate_tail_with_policy;
@@ -186,7 +186,9 @@ impl<'a> BacktestBuilder<'a> {
         self
     }
 
-    /// Tail factor applied during holdout scoring (`>= 1.0`, default `1.0`).
+    /// Tail factor (default `1.0`), validated against the triangle's
+    /// monotonicity policy. Held-out cells lie inside the observed development
+    /// range, so the tail does not change any holdout prediction or score.
     #[inline]
     pub fn tail(mut self, tail: f64) -> Self {
         self.tail = tail;
@@ -224,14 +226,29 @@ impl<'a> BacktestBuilder<'a> {
             ));
         }
 
-        let view = self.triangle.view();
-        let holdout = holdout_last_k_diagonals(&view, self.holdout_diagonals);
+        if candidates.iter().any(|c| {
+            matches!(
+                c,
+                CandidateSelector::VolumeWeightedLastN(0)
+                    | CandidateSelector::SimpleAverageLastN(0)
+            )
+        }) {
+            return Err(ReservingError::InvalidParameter("last_n must be >= 1"));
+        }
+
+        // Calendar-period holdout over the triangle's observed counts: every
+        // cell in the held-out periods (including first-development cells) is
+        // masked, so neither factor selection nor prediction starting values
+        // see the evaluation window. Ragged and rectangular triangles are
+        // supported.
+        let holdout = holdout_last_k_calendar_periods(self.triangle, self.holdout_diagonals);
         let scores = candidates
             .iter()
             .cloned()
             .map(|selector| fit_predict_score(&holdout, selector, self.tail))
             .collect();
-        let composite_scores = score_selector_family(&view, &candidates, self.tail);
+        let composite_scores =
+            score_selector_family_with_holdout(self.triangle, &candidates, self.tail, &holdout);
 
         Ok(BacktestReport {
             holdout_diagonals: self.holdout_diagonals,

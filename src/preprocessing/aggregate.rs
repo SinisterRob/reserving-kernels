@@ -45,15 +45,17 @@ impl PortfolioSummary {
 }
 
 /// Sum of latest observed cumulative losses (total "paid to date" across
-/// origin years) without intermediate heap allocation.
+/// origin years).
+///
+/// Sums each origin's latest observed value ([`TriangleView::latest_observed`]):
+/// the anti-diagonal for square views and each row's last observed-prefix cell
+/// for rectangular views. Rows with no observed cell are skipped.
 #[inline]
 pub fn total_paid(t: &TriangleView<'_>) -> f64 {
-    let n = t.n_origins.min(t.n_devs);
-    let mut sum = 0.0;
-    for i in 0..n {
-        sum += t.get(i, n - 1 - i);
-    }
-    sum
+    t.latest_observed()
+        .into_iter()
+        .filter(|v| v.is_finite())
+        .sum()
 }
 
 /// Sum of a per-origin ultimate vector.

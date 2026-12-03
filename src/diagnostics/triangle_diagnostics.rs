@@ -165,9 +165,12 @@ pub fn development_age_by_origin(t: &TriangleView<'_>) -> Vec<usize> {
 }
 
 /// Summarize the structural state of a triangle in a single pass.
+///
+/// Square views use staircase geometry; rectangular views read each row's
+/// observed prefix (see [`TriangleView::is_scheduled_observed`]).
+/// `latest_diagonal` has one entry per origin.
 pub fn analyze(t: &TriangleView<'_>) -> TriangleDiagnostics {
-    let n = t.n_origins.min(t.n_devs);
-    let mut latest = vec![f64::NAN; n];
+    let mut latest = vec![f64::NAN; t.n_origins];
     let mut observed_count = 0usize;
     let mut missing_count = 0usize;
     let mut sparse_origin_count = 0usize;
@@ -204,9 +207,7 @@ pub fn analyze(t: &TriangleView<'_>) -> TriangleDiagnostics {
         if row_non_monotone {
             non_monotone_row_count += 1;
         }
-        if origin < n
-            && let Some(last) = prev_val
-        {
+        if let Some(last) = prev_val {
             latest[origin] = last;
             if last == 0.0 {
                 zero_latest_count += 1;

@@ -357,6 +357,8 @@ fn clark_mle_exact_age_recovers_truth_on_asymmetric_quarterly_stub_triangle() {
     assert!((res.theta - theta_true).abs() < 1e-1);
     assert!((res.elr.unwrap() - elr_true).abs() < 1e-2);
     assert!((res.total_reserve - expected_total_res).abs() / expected_total_res < 1e-2);
+    assert!(res.converged, "max_grad_norm = {}", res.max_grad_norm);
+    assert!(res.max_grad_norm <= 1e-6 * (1.0 + res.log_likelihood.abs()));
 }
 
 #[test]

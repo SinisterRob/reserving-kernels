@@ -404,8 +404,16 @@ pub fn interp_inverse_power(
             let integral = integrate_sherman_log_rate(t, t_min, a, b) / first_step;
             anchor_cdfs[0] * integral.exp()
         } else if t > t_max {
-            let integral = integrate_sherman_log_rate(t_max, t, a, b) / last_step;
-            (anchor_cdfs[anchor_cdfs.len() - 1] * (-integral).exp()).max(1.0)
+            let last = anchor_cdfs[anchor_cdfs.len() - 1];
+            if last >= 1.0 {
+                let integral = integrate_sherman_log_rate(t_max, t, a, b) / last_step;
+                (last * (-integral).exp()).max(1.0)
+            } else {
+                // A sub-unity last CDF (negative remaining development) has no
+                // inverse-power decay toward 1 from below; hold it flat rather
+                // than jumping to 1.0 just past the last anchor.
+                last
+            }
         } else {
             let k = find_bracket(anchor_ages, t);
             let t0 = anchor_ages[k];

@@ -62,3 +62,21 @@ fn dynamic_calendar_state_tracks_inflation_regime_shift() {
     // Filtered calendar state should rise noticeably after the regime shift at t = 3.
     assert!(kf.filtered_calendar_state[5] > kf.filtered_calendar_state[1] + 0.15);
 }
+
+#[test]
+fn two_by_two_requires_explicit_observation_variance() {
+    // 3 cells and 3 static parameters leave no residual dof: the variance used
+    // to be hard-coded to 1e-4; it is now an explicit error.
+    let tri = Triangle::try_from_incremental_rows(&[&[100.0, 60.0], &[115.0]]).unwrap();
+    assert!(matches!(
+        analyze(&tri.view(), KalmanReservingOptions::static_log_linear()),
+        Err(ReservingError::InvalidParameter(_))
+    ));
+    let opts = KalmanReservingOptions {
+        observation_variance: Some(0.01),
+        ..KalmanReservingOptions::static_log_linear()
+    };
+    let r = analyze(&tri.view(), opts).expect("explicit variance");
+    assert_eq!(r.observation_variance, 0.01);
+    assert!(r.total_reserve.is_finite());
+}

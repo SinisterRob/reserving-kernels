@@ -239,8 +239,22 @@ pub struct ClarkMleResult {
     pub degrees_of_freedom: usize,
     /// Maximum ODP quasi-log-likelihood achieved (`sum(c ln mu - mu)`).
     pub log_likelihood: f64,
-    /// Maximum absolute gradient component at optimum (convergence diagnostic).
+    /// Maximum absolute gradient component of the profile log-likelihood
+    /// w.r.t. `(ln omega, ln theta)` at the returned point (absolute units;
+    /// it scales with the losses — see [`Self::converged`] for the relative test).
     pub max_grad_norm: f64,
+    /// `true` when the optimizer reached a stationary point: `max_grad_norm`
+    /// is at most [`CLARK_GRAD_RTOL`] times the total observed losses and the
+    /// optimum is not on the search box ([`Self::at_bound`] is `false`).
+    ///
+    /// A `false` value means the point estimates are not a maximum-likelihood
+    /// fit (typically a nearly fully developed or degenerate triangle) and the
+    /// reserves and standard errors should not be relied upon.
+    pub converged: bool,
+    /// `true` when the returned `(ln omega, ln theta)` lies on the bound of the
+    /// optimizer's search box (`ln omega ∈ [−6, 4]`, `ln theta ∈ [−12, 12]`),
+    /// i.e. the likelihood keeps increasing towards a degenerate curve.
+    pub at_bound: bool,
     /// Latest observed cumulative losses by origin.
     pub latest: Vec<f64>,
     /// Estimated ultimate losses by origin (`latest + reserve` for LDF,
@@ -276,8 +290,40 @@ pub struct ClarkMleResult {
     pub covariance_fallback: bool,
 }
 
+/// Relative gradient tolerance for [`ClarkMleResult::converged`]: the
+/// profile score w.r.t. `(ln omega, ln theta)` must be at most this multiple
+/// of the total observed losses `Σ_i C_{i, d_i}` (the log-likelihood and its
+/// gradient scale linearly with the losses).
+pub const CLARK_GRAD_RTOL: f64 = 1e-7;
+
+/// Search box of the optimizer in `(u, v) = (ln omega, ln theta)`.
+const U_MIN: f64 = -6.0;
+const U_MAX: f64 = 4.0;
+const V_MIN: f64 = -12.0;
+const V_MAX: f64 = 12.0;
+/// Distance (in log space) from the box edge that counts as "at the bound".
+const BOUND_TOL: f64 = 1e-4;
+/// Newton stopping tolerance relative to the total losses (tighter than
+/// [`CLARK_GRAD_RTOL`] so converged fits are polished to near machine precision).
+const GRAD_STOP_RTOL: f64 = 1e-14;
+
+/// Result of the 2-D profile optimisation.
+struct GrowthFit {
+    omega: f64,
+    theta: f64,
+    log_lik: f64,
+    max_grad: f64,
+    converged: bool,
+    at_bound: bool,
+}
+
 /// Fit Clark (2003) parametric LDF model (`mu_{i,j} = U_i * dG_j`) to a
 /// cumulative loss triangle.
+///
+/// Always check [`ClarkMleResult::converged`]: the optimizer returns its best
+/// point even when no interior maximum exists (e.g. a nearly fully developed
+/// triangle drives the curve to the search-box bound, flagged by
+/// [`ClarkMleResult::at_bound`]).
 pub fn fit_clark_ldf(
     triangle: &TriangleView<'_>,
     options: &ClarkOptions,
@@ -287,8 +333,9 @@ pub fn fit_clark_ldf(
     let n_obs = n * (n + 1) / 2;
     let n_params = n + 2;
     if n_obs <= n_params {
+        // n(n + 1)/2 > n + 2 first holds at n = 3 (6 cells, 5 parameters).
         return Err(ReservingError::InvalidParameter(
-            "Clark LDF requires at least a 4x4 triangle for positive degrees of freedom",
+            "Clark LDF requires at least a 3x3 triangle for positive degrees of freedom",
         ));
     }
     if prep.latest.iter().any(|&v| v <= 0.0) {
@@ -297,7 +344,8 @@ pub fn fit_clark_ldf(
         ));
     }
 
-    let (omega, theta, log_lik, max_grad) = optimize_growth_params(&prep, None, options.curve)?;
+    let fit = optimize_growth_params(&prep, None, options.curve)?;
+    let (omega, theta, log_lik, max_grad) = (fit.omega, fit.theta, fit.log_lik, fit.max_grad);
 
     let (g_vals, dg_dw, dg_dt, dg_inc, d_dg_dw, d_dg_dt) =
         evaluate_curve_arrays(&prep.ages, omega, theta, options.curve);
@@ -427,6 +475,8 @@ pub fn fit_clark_ldf(
         degrees_of_freedom: dof,
         log_likelihood: log_lik,
         max_grad_norm: max_grad,
+        converged: fit.converged,
+        at_bound: fit.at_bound,
         latest: prep.latest,
         ultimates,
         reserves,
@@ -446,6 +496,8 @@ pub fn fit_clark_ldf(
 
 /// Fit Clark (2003) parametric Cape Cod model (`mu_{i,j} = P_i * ELR * dG_j`)
 /// to a cumulative loss triangle and earned-premium vector `premium`.
+///
+/// Check [`ClarkMleResult::converged`] as for [`fit_clark_ldf`].
 pub fn fit_clark_cape_cod(
     triangle: &TriangleView<'_>,
     premium: &[f64],
@@ -462,8 +514,8 @@ pub fn fit_clark_cape_cod(
         ));
     }
 
-    let (omega, theta, log_lik, max_grad) =
-        optimize_growth_params(&prep, Some(premium), options.curve)?;
+    let fit = optimize_growth_params(&prep, Some(premium), options.curve)?;
+    let (omega, theta, log_lik, max_grad) = (fit.omega, fit.theta, fit.log_lik, fit.max_grad);
 
     let (g_vals, dg_dw, dg_dt, dg_inc, d_dg_dw, d_dg_dt) =
         evaluate_curve_arrays(&prep.ages, omega, theta, options.curve);
@@ -577,6 +629,8 @@ pub fn fit_clark_cape_cod(
         degrees_of_freedom: dof,
         log_likelihood: log_lik,
         max_grad_norm: max_grad,
+        converged: fit.converged,
+        at_bound: fit.at_bound,
         latest: prep.latest,
         ultimates,
         reserves,
@@ -804,7 +858,7 @@ fn profile_ll_only(
     curve: GrowthCurve,
     ws: &mut ClarkWorkspace,
 ) -> Option<f64> {
-    if !(-6.0..=4.0).contains(&u) || !(-12.0..=12.0).contains(&v) {
+    if !(U_MIN..=U_MAX).contains(&u) || !(V_MIN..=V_MAX).contains(&v) {
         return None;
     }
     let n = prep.n;
@@ -864,7 +918,7 @@ fn profile_ll_and_grad(
     curve: GrowthCurve,
     ws: &mut ClarkWorkspace,
 ) -> Option<(f64, [f64; 2])> {
-    if !(-6.0..=4.0).contains(&u) || !(-12.0..=12.0).contains(&v) {
+    if !(U_MIN..=U_MAX).contains(&u) || !(V_MIN..=V_MAX).contains(&v) {
         return None;
     }
     let n = prep.n;
@@ -1023,7 +1077,14 @@ fn optimize_growth_params(
     prep: &PreparedClarkInputs,
     premium: Option<&[f64]>,
     curve: GrowthCurve,
-) -> Result<(f64, f64, f64, f64), ReservingError> {
+) -> Result<GrowthFit, ReservingError> {
+    // The log-likelihood and its gradient scale linearly with the losses.
+    let grad_scale = if prep.sum_latest.is_finite() && prep.sum_latest.abs() > 0.0 {
+        prep.sum_latest.abs()
+    } else {
+        1.0
+    };
+    let stop_tol = GRAD_STOP_RTOL * grad_scale;
     let mid_age = prep.ages[prep.n / 2];
     let omega_grid: [f64; 6] = [0.4, 0.8, 1.2, 1.8, 2.6, 3.8];
     let theta_mults: [f64; 6] = [0.2, 0.5, 1.0, 2.0, 4.0, 8.0];
@@ -1066,7 +1127,7 @@ fn optimize_growth_params(
         cur_grad = grad;
 
         let grad_norm = grad[0].abs().max(grad[1].abs());
-        if grad_norm < 1e-9 {
+        if grad_norm <= stop_tol {
             break;
         }
 
@@ -1155,5 +1216,17 @@ fn optimize_growth_params(
     let omega = u.exp();
     let theta = v.exp();
     let max_grad = cur_grad[0].abs().max(cur_grad[1].abs());
-    Ok((omega, theta, cur_ll, max_grad))
+    let at_bound = u - U_MIN <= BOUND_TOL
+        || U_MAX - u <= BOUND_TOL
+        || v - V_MIN <= BOUND_TOL
+        || V_MAX - v <= BOUND_TOL;
+    let converged = !at_bound && max_grad.is_finite() && max_grad <= CLARK_GRAD_RTOL * grad_scale;
+    Ok(GrowthFit {
+        omega,
+        theta,
+        log_lik: cur_ll,
+        max_grad,
+        converged,
+        at_bound,
+    })
 }

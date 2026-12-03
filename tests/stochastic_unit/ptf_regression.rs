@@ -176,3 +176,304 @@ fn ptf_apc_reparameterization_invariance_on_future_cell_means() {
         assert!((a - b).abs() <= 1e-9 * (1.0 + a.abs()));
     }
 }
+
+fn genins_with(edit: impl Fn(&mut [f64], usize)) -> Triangle {
+    let g = reserving_kernels::datasets::genins();
+    let n = g.n_origins();
+    let mut data = g.data().to_vec();
+    edit(&mut data, n);
+    Triangle::try_new(n, n, data).unwrap()
+}
+
+/// Design row for the default spec (Constant accident, PerPeriod development,
+/// ConstantRate calendar): `[1, 1{k<=j} for k=1..n-1, i+j]`.
+fn default_design_row(i: usize, j: usize, n: usize) -> Vec<f64> {
+    let mut x = vec![0.0; n + 1];
+    x[0] = 1.0;
+    for k in 1..=j {
+        x[k] = 1.0;
+    }
+    x[n] = (i + j) as f64;
+    x
+}
+
+fn quad(x: &[f64], cov: &[f64], y: &[f64]) -> f64 {
+    let p = x.len();
+    let mut acc = 0.0;
+    for r in 0..p {
+        for c in 0..p {
+            acc += x[r] * cov[r * p + c] * y[c];
+        }
+    }
+    acc
+}
+
+#[test]
+fn ptf_skips_zero_and_negative_observed_increments_as_missing() {
+    let base = fit_ptf(
+        &reserving_kernels::datasets::genins().view(),
+        &PtfOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(base.n_observed, 55);
+
+    // Zero late cell: origin 1, dev 8 (cumulative flat from dev 7 to dev 8).
+    let zero_late = genins_with(|d, n| d[n + 8] = d[n + 7]);
+    let fit = fit_ptf(&zero_late.view(), &PtfOptions::default()).expect("zero cell skipped");
+    assert_eq!(fit.n_observed, 54);
+    assert_eq!(fit.degrees_of_freedom, 54 - fit.n_params);
+    assert!(fit.total_reserve.is_finite() && fit.total_reserve > 0.0);
+    assert!(fit.total_standard_error.is_finite() && fit.total_standard_error > 0.0);
+
+    // Additionally a negative increment (origin 2, dev 3) is skipped too.
+    let neg = genins_with(|d, n| {
+        d[n + 8] = d[n + 7];
+        d[2 * n + 3] = d[2 * n + 2] - 1000.0;
+    });
+    let fit_neg = fit_ptf(&neg.view(), &PtfOptions::default()).expect("negative cell skipped");
+    assert_eq!(fit_neg.n_observed, 53);
+
+    // The skipped cell carries no information: a negative instead of a zero
+    // increment in the same (last observed) cell yields the identical fit.
+    let neg_late = genins_with(|d, n| d[n + 8] = d[n + 7] - 500.0);
+    let fit_b = fit_ptf(&neg_late.view(), &PtfOptions::default()).unwrap();
+    assert_eq!(fit_b.n_observed, 54);
+    assert_eq!(fit_b.coefficients, fit.coefficients);
+    assert_eq!(fit_b.sigma_sq, fit.sigma_sq);
+}
+
+#[test]
+fn ptf_skipped_cell_that_identifies_a_parameter_is_a_rank_error() {
+    // With PerPeriod development, gamma_{n-1} is only identified by cell (0, n-1).
+    let tri = genins_with(|d, n| d[n - 1] = d[n - 2]);
+    let err = fit_ptf(&tri.view(), &PtfOptions::default()).unwrap_err();
+    assert!(
+        matches!(err, ReservingError::InvalidParameter(_)),
+        "{err:?}"
+    );
+
+    // A piecewise-linear development curve does not need that cell.
+    let opts = PtfOptions::default()
+        .with_development(DevelopmentSpec::PiecewiseLinear { knots: vec![2, 5] });
+    let fit = fit_ptf(&tri.view(), &opts).expect("piecewise fit");
+    assert_eq!(fit.n_observed, 54);
+}
+
+#[test]
+fn ptf_msep_matches_documented_lognormal_moments_in_full_predictive_mode() {
+    let g = reserving_kernels::datasets::genins();
+    let n = g.n_origins();
+    let opts = PtfOptions::default().with_mean_mode(LogNormalMeanMode::FullPredictive);
+    let fit = fit_ptf(&g.view(), &opts).unwrap();
+    let cov = &fit.coefficient_covariance;
+
+    let mut cells = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            if i + j >= n {
+                cells.push((i, j, default_design_row(i, j, n)));
+            }
+        }
+    }
+    let mut total = 0.0;
+    let mut by_origin = vec![0.0; n];
+    for (a, (ia, ja, xa)) in cells.iter().enumerate() {
+        let mu_a = fit.fitted_incremental[ia * n + ja];
+        // Predictive mean includes both process and estimation variance.
+        let v_est = quad(xa, cov, xa);
+        let eta = (0..xa.len())
+            .map(|k| xa[k] * fit.coefficients[k])
+            .sum::<f64>();
+        let expected_mu = (eta + f64::midpoint(fit.sigma_sq, v_est)).exp();
+        assert!((mu_a - expected_mu).abs() <= 1e-9 * expected_mu);
+        let var_a = mu_a * mu_a * (fit.sigma_sq + v_est).exp_m1();
+        total += var_a;
+        by_origin[*ia] += var_a;
+        for (ib, jb, xb) in cells.iter().skip(a + 1) {
+            let mu_b = fit.fitted_incremental[ib * n + jb];
+            let c = 2.0 * mu_a * mu_b * quad(xa, cov, xb).exp_m1();
+            total += c;
+            if ia == ib {
+                by_origin[*ia] += c;
+            }
+        }
+    }
+    assert!((fit.total_msep - total).abs() <= 1e-9 * total);
+    assert!((fit.total_standard_error.powi(2) - fit.total_msep).abs() <= 1e-9 * total);
+    for i in 0..n {
+        assert!(
+            (fit.standard_error[i].powi(2) - by_origin[i]).abs() <= 1e-9 * (1.0 + by_origin[i])
+        );
+    }
+    assert!((fit.total_cv - fit.total_standard_error / fit.total_reserve).abs() < 1e-12);
+    let sum_res: f64 = fit.reserves.iter().sum();
+    assert!((sum_res - fit.total_reserve).abs() <= 1e-9 * fit.total_reserve);
+    for i in 0..n {
+        let latest = g.view().get(i, n - 1 - i);
+        assert!((fit.ultimates[i] - latest - fit.reserves[i]).abs() <= 1e-6);
+    }
+    assert_eq!(fit.standard_error[0], 0.0);
+
+    // The plug-in (ProcessVariance) mode has a smaller mean and MSEP.
+    let plug = fit_ptf(&g.view(), &PtfOptions::default()).unwrap();
+    assert!(plug.total_reserve < fit.total_reserve);
+    assert!(plug.total_msep < fit.total_msep);
+    assert_eq!(plug.coefficients, fit.coefficients);
+}
+
+#[test]
+fn ptf_uniform_dev_weights_are_scale_invariant_and_nonuniform_weights_matter() {
+    let g = reserving_kernels::datasets::genins();
+    let base = fit_ptf(&g.view(), &PtfOptions::default()).unwrap();
+    let scaled = fit_ptf(
+        &g.view(),
+        &PtfOptions::default().with_dev_weights(vec![7.5; 10]),
+    )
+    .unwrap();
+    for (a, b) in base.coefficients.iter().zip(&scaled.coefficients) {
+        assert!((a - b).abs() <= 1e-9 * (1.0 + a.abs()));
+    }
+    assert!((base.total_reserve - scaled.total_reserve).abs() <= 1e-9 * base.total_reserve);
+    assert!((base.total_msep - scaled.total_msep).abs() <= 1e-8 * base.total_msep);
+
+    let w: Vec<f64> = (0..10u32).map(|j| 1.0 / (1.0 + f64::from(j))).collect();
+    let weighted = fit_ptf(&g.view(), &PtfOptions::default().with_dev_weights(w)).unwrap();
+    assert!((weighted.total_reserve - base.total_reserve).abs() > 1e-6 * base.total_reserve);
+}
+
+#[test]
+fn ptf_exposure_offset_recovers_exposure_adjusted_trend_exactly() {
+    // Noise-free data generated per unit of exposure; a Constant accident
+    // level is only exact when the exposure offset is applied.
+    let n = 7usize;
+    let exposure = [1.0, 1.3, 0.8, 2.0, 1.7, 1.1, 2.4];
+    let dev = [0.0, 0.5, 0.2, -0.3, -0.9, -1.5, -2.2];
+    let iota = 0.03;
+    let mut cum = vec![NAN; n * n];
+    let mut true_reserve = 0.0;
+    for i in 0..n {
+        let mut running = 0.0;
+        for j in 0..n {
+            let inc = exposure[i] * (8.0 + dev[j] + iota * (i + j) as f64).exp();
+            if i + j < n {
+                running += inc;
+                cum[i * n + j] = running;
+            } else {
+                true_reserve += inc;
+            }
+        }
+    }
+    let tri = Triangle::try_new(n, n, cum).unwrap();
+    let with_exp = fit_ptf(&tri.view(), &PtfOptions::default().with_exposure(exposure)).unwrap();
+    assert!(with_exp.sigma < 1e-10);
+    assert!((with_exp.total_reserve - true_reserve).abs() <= 1e-9 * true_reserve);
+    assert!((with_exp.calendar_inflation_rates[0] - iota).abs() < 1e-10);
+
+    let without = fit_ptf(&tri.view(), &PtfOptions::default()).unwrap();
+    assert!(without.sigma > 1e-3);
+}
+
+#[test]
+fn ptf_piecewise_accident_and_development_specs_recover_noise_free_trends() {
+    let n = 9usize;
+    // Accident: slope 0.02, +0.05 after origin 4. Development: slope -0.3, -0.2 after lag 3.
+    let mut cum = vec![NAN; n * n];
+    let mut true_reserve = 0.0;
+    for i in 0..n {
+        let mut running = 0.0;
+        for j in 0..n {
+            let acc = 0.02 * i as f64 + 0.05 * i.saturating_sub(4) as f64;
+            let devv = -0.3 * j as f64 - 0.2 * j.saturating_sub(3) as f64;
+            let inc = (9.0 + acc + devv).exp();
+            if i + j < n {
+                running += inc;
+                cum[i * n + j] = running;
+            } else {
+                true_reserve += inc;
+            }
+        }
+    }
+    let tri = Triangle::try_new(n, n, cum).unwrap();
+    let opts = PtfOptions::default()
+        .with_accident(AccidentSpec::PiecewiseLinear { knots: vec![4] })
+        .with_development(DevelopmentSpec::PiecewiseLinear { knots: vec![3] })
+        .with_calendar(CalendarSpec::None);
+    let fit = fit_ptf(&tri.view(), &opts).unwrap();
+    assert_eq!(fit.n_params, 5);
+    assert_eq!(
+        fit.param_names,
+        [
+            "intercept",
+            "alpha_slope_0",
+            "alpha_knot_4",
+            "gamma_slope_0",
+            "gamma_knot_3"
+        ]
+    );
+    let expected = [9.0, 0.02, 0.05, -0.3, -0.2];
+    for (b, e) in fit.coefficients.iter().zip(expected) {
+        assert!((b - e).abs() < 1e-9, "{b} vs {e}");
+    }
+    assert!((fit.total_reserve - true_reserve).abs() <= 1e-9 * true_reserve);
+    assert!(fit.calendar_inflation_rates.iter().all(|&r| r == 0.0));
+}
+
+#[test]
+fn ptf_rejects_invalid_inputs() {
+    let g = reserving_kernels::datasets::genins();
+    let v = g.view();
+    let small = Triangle::from_rows(&[vec![1.0, 2.0], vec![1.5]]).unwrap();
+    assert!(matches!(
+        fit_ptf(&small.view(), &PtfOptions::default()),
+        Err(ReservingError::InvalidParameter(_))
+    ));
+    assert_eq!(
+        fit_ptf(&v, &PtfOptions::default().with_exposure(vec![1.0; 9])),
+        Err(ReservingError::ShapeMismatch)
+    );
+    let mut bad_exp = vec![1.0; 10];
+    bad_exp[3] = 0.0;
+    assert!(matches!(
+        fit_ptf(&v, &PtfOptions::default().with_exposure(bad_exp)),
+        Err(ReservingError::DivideByZero(_))
+    ));
+    assert_eq!(
+        fit_ptf(&v, &PtfOptions::default().with_dev_weights(vec![1.0; 11])),
+        Err(ReservingError::ShapeMismatch)
+    );
+    let mut nan_w = vec![1.0; 10];
+    nan_w[0] = f64::NAN;
+    assert_eq!(
+        fit_ptf(&v, &PtfOptions::default().with_dev_weights(nan_w)),
+        Err(ReservingError::NotFinite)
+    );
+    assert_eq!(
+        fit_ptf(
+            &v,
+            &PtfOptions::default().with_future_calendar_rate(f64::INFINITY)
+        ),
+        Err(ReservingError::NotFinite)
+    );
+    for knots in [vec![0], vec![9], vec![4, 4], vec![5, 3]] {
+        let opts = PtfOptions::default().with_calendar(CalendarSpec::PiecewiseLinear { knots });
+        assert!(matches!(
+            fit_ptf(&v, &opts),
+            Err(ReservingError::InvalidParameter(_))
+        ));
+    }
+    // Saturated APC design (PerOrigin + PerPeriod + ConstantRate) is collinear.
+    let collinear = PtfOptions::default().with_accident(AccidentSpec::PerOrigin);
+    assert!(matches!(
+        fit_ptf(&v, &collinear),
+        Err(ReservingError::InvalidParameter(_))
+    ));
+    // N <= p once zero increments are skipped (N = 4, p = 5).
+    let tiny = Triangle::from_rows(&[vec![1.0, 2.0, 2.0], vec![1.2, 1.2], vec![1.4]]).unwrap();
+    let opts = PtfOptions::default()
+        .with_accident(AccidentSpec::PerOrigin)
+        .with_calendar(CalendarSpec::None);
+    assert!(matches!(
+        fit_ptf(&tiny.view(), &opts),
+        Err(ReservingError::InvalidParameter(_))
+    ));
+}
