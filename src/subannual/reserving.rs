@@ -21,7 +21,7 @@ use crate::preprocessing::ragged::{
 use crate::subannual::grid::AsymmetricAgeGrid;
 use crate::validate::{
     MonotonicityPolicy, validate_nonnegative_finite_slice, validate_positive_finite_slice,
-    validate_tail,
+    validate_tail_with_policy,
 };
 
 /// Result of [`asymmetric_chain_ladder`] on a rectangular/staggered triangle.
@@ -149,7 +149,7 @@ pub fn asymmetric_chain_ladder(
     policy: MonotonicityPolicy,
 ) -> Result<AsymmetricChainLadderProjection, ReservingError> {
     validate_asymmetric_cumulative(cum, grid, policy)?;
-    validate_tail(tail)?;
+    validate_tail_with_policy(tail, policy)?;
 
     let n_o = grid.n_origins;
     let n_d = grid.n_devs;
@@ -222,17 +222,24 @@ pub fn asymmetric_chain_ladder(
         let lat = cum[i * n_d + d_i];
         let cdf = cdfs[d_i];
         let ult = lat * cdf;
+        let ibnr_i = ult - lat;
+        if !ult.is_finite() || !ibnr_i.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         latest.push(lat);
         latest_dev_indices.push(d_i);
         latest_ages_months.push(grid.cell_age(i, d_i).ok_or(ReservingError::NotFinite)?);
         origin_cdfs.push(cdf);
         ultimates.push(ult);
-        ibnr.push(ult - lat);
+        ibnr.push(ibnr_i);
     }
 
-    let total_latest = latest.iter().sum();
-    let total_ultimate = ultimates.iter().sum();
-    let total_ibnr = ibnr.iter().sum();
+    let total_latest: f64 = latest.iter().sum();
+    let total_ultimate: f64 = ultimates.iter().sum();
+    let total_ibnr: f64 = ibnr.iter().sum();
+    if !total_latest.is_finite() || !total_ultimate.is_finite() || !total_ibnr.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
 
     Ok(AsymmetricChainLadderProjection {
         ldfs,

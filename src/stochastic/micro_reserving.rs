@@ -25,7 +25,7 @@
 //!    occurrence through reporting to settlement.
 
 use crate::error::ReservingError;
-use crate::stochastic::bootstrap_odp::DeterministicRng;
+use crate::stochastic::bootstrap_odp::{DeterministicRng, MAX_BOOTSTRAP_ITERATIONS};
 
 /// A single payment transaction on an individual claim.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -198,6 +198,21 @@ const RHO_MIN: f64 = 1e-6;
 /// larger ratio would make a single claim take unbounded time.
 pub const MAX_EXPECTED_INTERIM_PAYMENTS: f64 = 1.0e6;
 
+/// Validate that every claim record has finite timestamps.
+fn validate_claim_timestamps(claims: &[ClaimRecord]) -> Result<(), ReservingError> {
+    for c in claims {
+        if !c.occurrence_time.is_finite() || !c.report_time.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        if let Some(ts) = c.settlement_time
+            && !ts.is_finite()
+        {
+            return Err(ReservingError::NotFinite);
+        }
+    }
+    Ok(())
+}
+
 /// Fit an Antonio & Plat (2014) [`MicroReservingModel`] from an observed
 /// individual-claim event log up to `valuation_time` across `n_periods` unit
 /// accident periods `[0, 1), ..., [n_periods - 1, n_periods)`.
@@ -214,6 +229,7 @@ pub fn fit_from_claims(
             "non-empty claims, positive valuation_time, and n_periods >= 1 required",
         ));
     }
+    validate_claim_timestamps(claims)?;
 
     // 1. Right-truncated MLE for exponential reporting-delay rate rho.
     // Log-likelihood: sum_i [ ln(rho) - rho * r_i - ln(1 - exp(-rho * T_i)) ], T_i = tau - t_occ_i.
@@ -420,9 +436,13 @@ pub fn simulate_reserves(
     seed: u64,
 ) -> Result<MicroReservingResult, ReservingError> {
     model.validate()?;
-    if n_simulations == 0 || !valuation_time.is_finite() || valuation_time <= 0.0 {
+    validate_claim_timestamps(claims)?;
+    if n_simulations == 0 || n_simulations > MAX_BOOTSTRAP_ITERATIONS {
+        return Err(ReservingError::InvalidIterations);
+    }
+    if !valuation_time.is_finite() || valuation_time <= 0.0 {
         return Err(ReservingError::InvalidParameter(
-            "n_simulations must be >= 1 and valuation_time > 0",
+            "valuation_time must be finite and > 0",
         ));
     }
 
@@ -464,6 +484,9 @@ pub fn simulate_reserves(
         }
 
         let tot = rbns + ibnr;
+        if !rbns.is_finite() || !ibnr.is_finite() || !tot.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         w_rbns.push(rbns);
         w_ibnr.push(ibnr);
         w_total.push(tot);
@@ -473,6 +496,15 @@ pub fn simulate_reserves(
     let (mean_rbns, sd_rbns) = w_rbns.finish();
     let (mean_ibnr, sd_ibnr) = w_ibnr.finish();
     let (mean_total, sd_total) = w_total.finish();
+    if !mean_rbns.is_finite()
+        || !sd_rbns.is_finite()
+        || !mean_ibnr.is_finite()
+        || !sd_ibnr.is_finite()
+        || !mean_total.is_finite()
+        || !sd_total.is_finite()
+    {
+        return Err(ReservingError::NotFinite);
+    }
 
     // Cascading single-clone selection for [50%, 75%, 90%, 95%, 99%] quantiles (O(N)).
     let total_quantiles = five_quantiles(&total_draws);

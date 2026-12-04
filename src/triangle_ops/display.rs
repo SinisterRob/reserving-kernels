@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-use crate::capital::reserve_distribution::ReserveDistributionSummary;
 use crate::deterministic::benktander::BenktanderProjection;
 use crate::deterministic::bf::BornhuetterFergusonProjection;
 use crate::deterministic::brosius::Brosius;
@@ -90,16 +89,6 @@ impl fmt::Display for Brosius {
             total_latest,
             self.total_ultimate(),
             self.total_reserve()
-        )
-    }
-}
-
-impl fmt::Display for ReserveDistributionSummary {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "ReserveDistribution(mean={:.2}, sd={:.2}, p50={:.2}, p95={:.2}, p99={:.2})",
-            self.mean, self.std_dev, self.p50, self.p95, self.p99
         )
     }
 }

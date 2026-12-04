@@ -8,7 +8,7 @@
 
 `reserving-kernels` is a pure-Rust numerical library for property and casualty loss development, stochastic reserving, and reserve-risk capital modeling. It implements deterministic point estimators, analytical standard errors, one-year Claims Development Result (CDR) models, ODP and Bayesian bootstraps, multi-line dependence, and capital allocation directly from peer-reviewed actuarial literature.
 
-The library has `serde` as its only dependency, forbids `unsafe` code in default builds, and carries no external BLAS, LAPACK, or FFTW requirements. Linear algebra, Householder QR IRLS, and tilted radix-2 FFT routines are built in, allowing identical code to run natively on a server, in a browser via WebAssembly (`--features wasm`), or inside 64-bit Windows Excel via the companion XLL add-in.
+The library depends only on [`actuarial-core`](https://crates.io/crates/actuarial-core) and `serde`, forbids `unsafe` code in default builds, and carries no external BLAS, LAPACK, or FFTW requirements. Linear algebra, Householder QR IRLS, and tilted radix-2 FFT routines are pure Rust, allowing identical code to run natively on a server, in a browser via WebAssembly (`--features wasm`), or inside 64-bit Windows Excel via the companion XLL add-in.
 
 `reserving-kernels` is part of the standalone actuarial kernel family alongside [`pricing-kernels`](https://github.com/SinisterRob/pricing-kernels), [`reinsurance-kernels`](https://github.com/SinisterRob/reinsurance-kernels), and [`esg-kernels`](https://github.com/SinisterRob/esg-kernels), composed by [`lossflow`](https://github.com/SinisterRob/lossflow).
 

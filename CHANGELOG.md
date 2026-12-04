@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-04
+
+### Changed
+- Extracted shared pure-Rust numerical primitives and risk building blocks into [`actuarial-core`](https://crates.io/crates/actuarial-core) (`0.2`) and delegated `linalg`, `special`, `DeterministicRng` / `DeterministicRng4`, `correlation`, `copulas`, `capital_allocation`, `reserve_distribution`, `aggregate_loss`, `excess::severity`, and `excess::excess_layers` to it (-4,448 LOC with full API compatibility).
+
+### Fixed
+- **Safety & deserialization:** `GumbelHac` validates on deserialization (`#[serde(try_from)]`) and checks `total_dim` addition for overflow; added `MAX_COPULA_SAMPLES`, `MAX_AGGREGATE_GRID_SIZE`, and sample caps in `micro_reserving::simulate_reserves` and `LognormalLayerSampler::try_new`.
+- **Micro-reserving:** `fit_from_claims` and `simulate_reserves` reject non-finite claim timestamps up front and guard `exp()` / Welford moments against overflow to `inf`/`NaN`.
+- **Numerical scale & overflow:** scale-normalized `euler_sd_allocation` by `‖·‖_∞` (preventing `inf / inf = NaN` at `~1e160`); added finiteness guards in `hertig`, `kalman_reserving`, `onlevel`, and `excess::severity`; switched all four remaining `(a * a / b)` Mack min-rule copies (`hertig`, `paid_incurred_chain`, `multivariate_mack`, `mack_bf`) to overflow-safe `a * (a / b)`.
+- **Policy & WASM boundary:** `asymmetric_chain_ladder` honors `MonotonicityPolicy` for tail validation; `rk_mack` routes through checked `mack::analyze` (clearing all static buffers on error) and `rk_bf_expected_from_premium` guards product overflow.
+
 ## [0.7.1] - 2026-12-02
 
 Fixes the two review findings on PR #14.

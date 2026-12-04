@@ -102,7 +102,11 @@ impl HertigResult {
         let z = inv_normal_cdf(p);
         let ult_q = self.latest[origin]
             * (self.log_mean[origin] + z * self.log_variance[origin].sqrt()).exp();
-        Ok(ult_q - self.latest[origin])
+        let res_q = ult_q - self.latest[origin];
+        if !res_q.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        Ok(res_q)
     }
 
     /// Fenton–Wilkinson moment-matched log-normal approximation to the aggregate
@@ -115,14 +119,24 @@ impl HertigResult {
         }
         let mean_u: f64 = self.ultimate.iter().sum();
         let sum_lat: f64 = self.latest.iter().sum();
+        if !mean_u.is_finite() || !sum_lat.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         if mean_u <= 0.0 {
             return Ok(0.0);
         }
-        let cv2 = self.total_variance / (mean_u * mean_u);
+        // Evaluate CV² via (total_se / mean_u)² rather than total_var / mean_u²
+        // so large monetary scales (~1e160) do not overflow mean_u².
+        let cv = self.total_standard_error / mean_u;
+        let cv2 = cv * cv;
         let sigma2 = cv2.ln_1p();
         let mu = mean_u.ln() - 0.5 * sigma2;
         let z = inv_normal_cdf(p);
-        Ok((mu + z * sigma2.sqrt()).exp() - sum_lat)
+        let res_q = (mu + z * sigma2.sqrt()).exp() - sum_lat;
+        if !res_q.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        Ok(res_q)
     }
 }
 
@@ -194,7 +208,7 @@ pub fn analyze(
             let a = sigma_sq[k - 1];
             let b = sigma_sq[k - 2];
             sigma_sq[k] = if a > 0.0 && b > 0.0 {
-                (a * a / b).min(a).min(b).max(0.0)
+                (a * (a / b)).min(a).min(b).max(0.0)
             } else {
                 0.0
             };
@@ -237,6 +251,9 @@ pub fn analyze(
         } else {
             0.0
         };
+        if !u_i.is_finite() || !var_i.is_finite() || !skew_i.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         ultimate[i] = u_i;
         reserve[i] = u_i - latest[i];
         variance[i] = var_i.max(0.0);
@@ -258,14 +275,23 @@ pub fn analyze(
             }
         }
     }
+    if !total_variance.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     total_variance = total_variance.max(0.0);
     let total_standard_error = total_variance.sqrt();
     let total_reserve: f64 = reserve.iter().sum();
+    if !total_reserve.is_finite() || !total_standard_error.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let total_cv = if total_reserve.abs() > 0.0 {
         total_standard_error / total_reserve.abs()
     } else {
         0.0
     };
+    if !total_cv.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
 
     Ok(HertigResult {
         mu,

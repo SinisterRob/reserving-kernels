@@ -517,7 +517,7 @@ pub fn analyze_from_triangle(
         let a = s_sq[n - 2];
         let b = s_sq[n - 3];
         if a > 0.0 && b > 0.0 {
-            (a * a / b).min(a).min(b).max(0.0)
+            (a * (a / b)).min(a).min(b).max(0.0)
         } else {
             0.0
         }

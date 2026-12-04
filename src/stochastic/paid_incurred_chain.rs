@@ -514,7 +514,7 @@ fn extrapolate_last_variance(known: &[f64], floor: f64) -> f64 {
         let a = known[m - 1];
         let b = known[m - 2];
         if a > 0.0 && b > 0.0 {
-            return (a * a / b).min(a).min(b).max(floor);
+            return (a * (a / b)).min(a).min(b).max(floor);
         }
     }
     if m >= 1 {

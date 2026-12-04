@@ -27,11 +27,15 @@ pub fn onlevel_premium(
         return Err(ReservingError::DivideByZero("on-level factor"));
     }
 
-    Ok(premium
-        .iter()
-        .zip(onlevel_factors.iter())
-        .map(|(&value, &factor)| value * factor)
-        .collect())
+    let mut out = Vec::with_capacity(premium.len());
+    for (&value, &factor) in premium.iter().zip(onlevel_factors.iter()) {
+        let adjusted = value * factor;
+        if !adjusted.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        out.push(adjusted);
+    }
+    Ok(out)
 }
 
 /// Chain sequential percentage rate changes into one cumulative rate-level factor.
@@ -40,6 +44,9 @@ pub fn rate_change_chain(rate_changes: &[f64]) -> Result<f64, ReservingError> {
     for &rate_change in rate_changes {
         validate_rate_change(rate_change)?;
         factor *= 1.0 + rate_change;
+        if !factor.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
     }
     Ok(factor)
 }
@@ -79,5 +86,9 @@ pub fn parallelogram_onlevel_factor(
         return Err(ReservingError::DivideByZero("average rate level"));
     }
     let average_level = weighted_level / weight_sum;
-    Ok(level / average_level)
+    let factor = level / average_level;
+    if !factor.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
+    Ok(factor)
 }

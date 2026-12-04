@@ -1,23 +1,12 @@
-//! Severity kernels: empirical claim-count ratios and parametric severity
-//! distributions for Limited Expected Values (LEV), excess ratios, and
-//! layer loss development.
-//!
-//! Parametric closed-form formulas follow:
-//!
-//! * Klugman, Panjer & Willmot, *Loss Models: From Data to Decisions* (5th ed.),
-//!   Appendix A.
-//! * Miccolis (1977), *On the Theory of Increased Limits and Excess of Loss
-//!   Pricing*, PCAS Vol. LXIV, pp. 27–59.
-//! * Lee (1988), *The Mathematics of Excess of Loss Coverages and Retrospective
-//!   Rating — A Graphical Approach*, PCAS Vol. LXXV, pp. 49–77.
-//! * Keatinge (1999), *Modeling Losses with the Mixed Exponential Distribution*,
-//!   PCAS Vol. LXXXVI, pp. 654–698.
-
-use std::f64::consts::TAU;
+//! Severity kernels: empirical claim-count ratios (reserving-specific) and
+//! parametric severity distributions delegated to [`actuarial_core::severity`].
 
 use crate::error::ReservingError;
-use crate::special::normal_cdf;
+use crate::excess::excess_layers::LayerSpec;
 use crate::validate::validate_nonnegative_finite_vector;
+
+#[allow(unused_imports)]
+pub(crate) use actuarial_core::severity::{lognormal_excess, lognormal_layer, lognormal_lev};
 
 fn divide_vectors(numerator: &[f64], denominator: &[f64]) -> Result<Vec<f64>, ReservingError> {
     let n = numerator.len();
@@ -32,7 +21,11 @@ fn divide_vectors(numerator: &[f64], denominator: &[f64]) -> Result<Vec<f64>, Re
         if denominator[i] <= 0.0 {
             return Err(ReservingError::DivideByZero("count"));
         }
-        out.push(numerator[i] / denominator[i]);
+        let ratio = numerator[i] / denominator[i];
+        if !ratio.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        out.push(ratio);
     }
     Ok(out)
 }
@@ -82,191 +75,19 @@ pub fn frequency_severity_ultimate(
     if severity.len() != n {
         return Err(ReservingError::ShapeMismatch);
     }
-    Ok(ultimate_count
-        .iter()
-        .zip(severity.iter())
-        .map(|(&count, &sev)| count * sev)
-        .collect())
-}
-
-// ===========================================================================
-// Parametric Severity Distributions, Limited Expected Values & Excess Ratios
-// ===========================================================================
-
-// ===========================================================================
-// Direct Survival-Integral Closed Forms (cancellation-free layers)
-// ===========================================================================
-
-/// `|ξ|` below which the GPD is treated as exponential with mean `β`.
-const GPD_EXPONENTIAL_XI: f64 = 1e-10;
-
-/// Relative layer width `l / a` below which lognormal layers use Gauss–Legendre.
-const LOGNORMAL_NARROW_LAYER_RATIO: f64 = 1e-2;
-
-/// 8-point Gauss–Legendre nodes (positive half) and weights on `[-1, 1]`.
-const GL8_NODES: [f64; 4] = [
-    0.183_434_642_495_649_8,
-    0.525_532_409_916_329,
-    0.796_666_477_413_626_7,
-    0.960_289_856_497_536_3,
-];
-const GL8_WEIGHTS: [f64; 4] = [
-    0.362_683_783_378_362,
-    0.313_706_645_877_887_3,
-    0.222_381_034_453_374_5,
-    0.101_228_536_290_376_3,
-];
-
-/// Exponential layer `∫_a^{a+l} e^{-x/θ} dx = θ e^{-a/θ} (1 − e^{-l/θ})`.
-#[inline]
-fn exponential_layer(theta: f64, a: f64, l: f64) -> f64 {
-    theta * (-a / theta).exp() * -((-l / theta).exp_m1())
-}
-
-/// Lomax survival `S(a) = (1 + a/θ)^{-α}`.
-#[inline]
-fn lomax_survival(alpha: f64, theta: f64, a: f64) -> f64 {
-    (-alpha * (a / theta).ln_1p()).exp()
-}
-
-/// Lomax layer `(a + θ) S(a) (1 − r^{1-α}) / (α − 1)` with `r = 1 + l / (a + θ)`.
-fn lomax_layer(alpha: f64, theta: f64, a: f64, l: f64) -> f64 {
-    let base = a + theta;
-    let s_a = lomax_survival(alpha, theta, a);
-    let ln_r = (l / base).ln_1p();
-    if (alpha - 1.0).abs() <= 1e-10 {
-        base * s_a * ln_r
-    } else {
-        let am1 = alpha - 1.0;
-        base * s_a * -((-am1 * ln_r).exp_m1()) / am1
-    }
-}
-
-/// Single-parameter Pareto layer above the threshold (`a >= θ`):
-/// `a S(a) (1 − (1 + l/a)^{1-α}) / (α − 1)`.
-fn spp_tail_layer(alpha: f64, theta: f64, a: f64, l: f64) -> f64 {
-    let s_a = (theta / a).powf(alpha);
-    let ln_r = (l / a).ln_1p();
-    if (alpha - 1.0).abs() <= 1e-10 {
-        a * s_a * ln_r
-    } else {
-        let am1 = alpha - 1.0;
-        a * s_a * -((-am1 * ln_r).exp_m1()) / am1
-    }
-}
-
-/// GPD survival `S(a) = (1 + ξ a / β)^{-1/ξ}` (`ξ > 0`).
-#[inline]
-fn gpd_survival(xi: f64, beta: f64, a: f64) -> f64 {
-    (-((xi * a / beta).ln_1p()) / xi).exp()
-}
-
-/// GPD layer `(β + ξ a) S(a) (1 − r^{-(1-ξ)/ξ}) / (1 − ξ)` with `r = 1 + ξ l / (β + ξ a)`.
-fn gpd_layer(xi: f64, beta: f64, a: f64, l: f64) -> f64 {
-    if xi.abs() <= GPD_EXPONENTIAL_XI {
-        return exponential_layer(beta, a, l);
-    }
-    let base = beta + xi * a;
-    let s_a = gpd_survival(xi, beta, a);
-    let ln_r = (xi * l / base).ln_1p();
-    if (xi - 1.0).abs() <= 1e-10 {
-        base * s_a * ln_r / xi
-    } else {
-        let omx = 1.0 - xi;
-        base * s_a * -((-(omx / xi) * ln_r).exp_m1()) / omx
-    }
-}
-
-/// `exp(log_mean) * Q(w)` with `Q(w) = 1 − Φ(w)`, evaluated in log space so
-/// neither factor overflows or underflows on its own.
-fn lognormal_scaled_tail(log_mean: f64, w: f64) -> f64 {
-    let q = normal_cdf(-w);
-    let ln_q = if q > 1e-300 {
-        q.ln()
-    } else if w > 0.0 {
-        // Mills-ratio asymptotic Q(w) ≈ φ(w)/w · (1 − 1/w² + 3/w⁴) for w >= ~37.
-        let inv_w2 = 1.0 / (w * w);
-        -0.5 * w * w - (w * TAU.sqrt()).ln() + (1.0 - inv_w2 * (1.0 - 3.0 * inv_w2)).ln()
-    } else {
-        return 0.0;
-    };
-    (log_mean + ln_q).exp()
-}
-
-/// Lognormal limited expected value `E[X ∧ L]` (single shared implementation,
-/// also used by [`crate::excess::excess_layers::LognormalLayerModel`]).
-pub(crate) fn lognormal_lev(mu: f64, sigma: f64, limit: f64) -> f64 {
-    if limit.is_nan() {
-        return f64::NAN;
-    }
-    if limit <= 0.0 {
-        return 0.0;
-    }
-    let log_mean = mu + 0.5 * sigma * sigma;
-    if !limit.is_finite() {
-        return log_mean.exp();
-    }
-    let z = (limit.ln() - mu) / sigma;
-    let term1 = if log_mean <= 700.0 {
-        let cdf_shifted = normal_cdf(z - sigma);
-        if cdf_shifted == 0.0 {
-            0.0
-        } else {
-            log_mean.exp() * cdf_shifted
+    let mut out = Vec::with_capacity(n);
+    for (&count, &sev) in ultimate_count.iter().zip(severity.iter()) {
+        let prod = count * sev;
+        if !prod.is_finite() {
+            return Err(ReservingError::NotFinite);
         }
-    } else {
-        // exp(log_mean) overflows: evaluate exp(log_mean) * Phi(z - sigma)
-        // = exp(log_mean + ln Q(sigma - z)) in log space. The shared helper
-        // uses the exact Q and switches to the Mills-ratio series only deep in
-        // the tail, where it is accurate (the series alone is not for O(1)
-        // arguments). The final `min(limit)` bounds any overflow.
-        lognormal_scaled_tail(log_mean, sigma - z)
-    };
-    (term1 + limit * normal_cdf(-z)).min(limit)
+        out.push(prod);
+    }
+    Ok(out)
 }
 
-/// Lognormal expected excess `E[(X − c)_+] = e^{μ+σ²/2} Q(z_c − σ) − c Q(z_c)`.
-pub(crate) fn lognormal_excess(mu: f64, sigma: f64, c: f64) -> f64 {
-    let log_mean = mu + 0.5 * sigma * sigma;
-    if c <= 0.0 {
-        return log_mean.exp();
-    }
-    if !c.is_finite() {
-        return 0.0;
-    }
-    let z = (c.ln() - mu) / sigma;
-    (lognormal_scaled_tail(log_mean, z - sigma) - c * normal_cdf(-z)).max(0.0)
-}
-
-/// Lognormal layer `∫_a^{a+l} S(x) dx` without `LEV` differencing.
-pub(crate) fn lognormal_layer(mu: f64, sigma: f64, a: f64, l: f64) -> f64 {
-    if !(l > 0.0) {
-        return 0.0;
-    }
-    if a > 0.0 && l <= LOGNORMAL_NARROW_LAYER_RATIO * a {
-        // Narrow layer: S is smooth on [a, a + l]; 8-point Gauss–Legendre is
-        // accurate to ~machine precision and avoids differencing two excesses.
-        let half = 0.5 * l;
-        let mid = a + half;
-        let surv = |x: f64| normal_cdf(-((x.ln() - mu) / sigma));
-        let mut acc = 0.0;
-        for (&node, &w) in GL8_NODES.iter().zip(GL8_WEIGHTS.iter()) {
-            acc += w * (surv(mid - half * node) + surv(mid + half * node));
-        }
-        return (half * acc).clamp(0.0, l);
-    }
-    // Below the median LEV values are far from E[X], so differencing LEVs is
-    // benign; above the median difference the (small) complementary excesses.
-    let s_a = normal_cdf(-((a.ln() - mu) / sigma));
-    if a <= 0.0 || s_a >= 0.5 {
-        (lognormal_lev(mu, sigma, a + l) - lognormal_lev(mu, sigma, a)).clamp(0.0, l)
-    } else {
-        (lognormal_excess(mu, sigma, a) - lognormal_excess(mu, sigma, a + l)).clamp(0.0, l)
-    }
-}
-
-/// Parametric P&C claim severity distributions with exact closed-form Limited
-/// Expected Values `E[X ∧ L]`, survival functions, layer losses, and excess ratios.
+/// Parametric P&C claim severity distributions delegated to
+/// [`actuarial_core::severity::SeverityDistribution`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SeverityDistribution {
     /// Lognormal `ln(X) ~ N(mu, sigma^2)` (`sigma > 0`).
@@ -276,15 +97,14 @@ pub enum SeverityDistribution {
         /// Log-scale standard deviation `σ > 0`.
         sigma: f64,
     },
-    /// Two-parameter Pareto (Type II / Lomax): `S(x) = (θ / (x + θ))^α`
-    /// for `x >= 0` (`α > 0`, `θ > 0`).
+    /// Two-parameter Pareto (Type II / Lomax): `S(x) = (θ / (x + θ))^α`.
     Pareto {
         /// Tail shape parameter `α > 0`.
         alpha: f64,
         /// Scale parameter `θ > 0`.
         theta: f64,
     },
-    /// Single-parameter Pareto: `S(x) = (θ / x)^α` for `x >= θ` (`α > 0`, `θ > 0`).
+    /// Single-parameter Pareto: `S(x) = (θ / x)^α` for `x >= θ`.
     SingleParameterPareto {
         /// Tail shape parameter `α > 0`.
         alpha: f64,
@@ -296,18 +116,16 @@ pub enum SeverityDistribution {
         /// Mean severity `θ > 0`.
         mean: f64,
     },
-    /// Mixed Exponential (Keatinge 1999; ISO ILF standard):
-    /// `S(x) = Σ_k w_k · exp(-x / θ_k)` with `w_k > 0`, `Σ w_k = 1`, `θ_k > 0`.
+    /// Mixed Exponential (Keatinge 1999; ISO ILF standard).
     MixedExponential {
         /// Positive mixture weights summing to `1.0`.
         weights: Vec<f64>,
         /// Positive component exponential means `θ_k`.
         means: Vec<f64>,
     },
-    /// Generalized Pareto Distribution (GPD, Peaks-Over-Threshold):
-    /// `S(x) = (1 + ξ · x / β)^{-1/ξ}` (`β > 0`, `ξ >= 0` heavy/exponential tail).
+    /// Generalized Pareto Distribution (GPD, Peaks-Over-Threshold).
     GeneralizedPareto {
-        /// Shape parameter `ξ` (`ξ = 0` is exponential; `ξ > 0` is heavy-tailed).
+        /// Shape parameter `ξ >= 0`.
         xi: f64,
         /// Scale parameter `β > 0`.
         beta: f64,
@@ -315,6 +133,44 @@ pub enum SeverityDistribution {
 }
 
 impl SeverityDistribution {
+    pub(crate) fn to_core(&self) -> actuarial_core::severity::SeverityDistribution {
+        match self {
+            Self::Lognormal { mu, sigma } => {
+                actuarial_core::severity::SeverityDistribution::Lognormal {
+                    mu: *mu,
+                    sigma: *sigma,
+                }
+            }
+            Self::Pareto { alpha, theta } => {
+                actuarial_core::severity::SeverityDistribution::Pareto {
+                    alpha: *alpha,
+                    theta: *theta,
+                }
+            }
+            Self::SingleParameterPareto { alpha, theta } => {
+                actuarial_core::severity::SeverityDistribution::SingleParameterPareto {
+                    alpha: *alpha,
+                    theta: *theta,
+                }
+            }
+            Self::Exponential { mean } => {
+                actuarial_core::severity::SeverityDistribution::Exponential { mean: *mean }
+            }
+            Self::MixedExponential { weights, means } => {
+                actuarial_core::severity::SeverityDistribution::MixedExponential {
+                    weights: weights.clone(),
+                    means: means.clone(),
+                }
+            }
+            Self::GeneralizedPareto { xi, beta } => {
+                actuarial_core::severity::SeverityDistribution::GeneralizedPareto {
+                    xi: *xi,
+                    beta: *beta,
+                }
+            }
+        }
+    }
+
     /// Construct a Lognormal severity `ln(X) ~ N(mu, sigma^2)`.
     pub const fn lognormal(mu: f64, sigma: f64) -> Self {
         Self::Lognormal { mu, sigma }
@@ -349,463 +205,135 @@ impl SeverityDistribution {
     }
 
     /// Discretize onto `0, step, ..., max_index * step` via the Method of Rounding.
+    #[inline]
     pub fn discretize_rounding(
         &self,
         step: f64,
         max_index: usize,
         capture_upper_tail: bool,
     ) -> Result<Vec<f64>, ReservingError> {
-        crate::capital::aggregate_loss::discretize_rounding(
-            self,
-            step,
-            max_index,
-            capture_upper_tail,
-        )
+        self.to_core()
+            .discretize_rounding(step, max_index, capture_upper_tail)
+            .map_err(Into::into)
     }
 
     /// Discretize onto `0, step, ..., max_index * step` via mean-preserving LEV local moment matching.
+    #[inline]
     pub fn discretize_mean_preserving(
         &self,
         step: f64,
         max_index: usize,
     ) -> Result<Vec<f64>, ReservingError> {
-        crate::capital::aggregate_loss::discretize_mean_preserving(self, step, max_index)
+        self.to_core()
+            .discretize_mean_preserving(step, max_index)
+            .map_err(Into::into)
     }
 
-    /// Construct a Lognormal distribution from ground-up mean and coefficient
-    /// of variation `cv = sd / mean > 0`.
+    /// Construct a Lognormal distribution from ground-up mean and coefficient of variation.
+    #[inline]
     pub fn lognormal_from_mean_cv(mean: f64, cv: f64) -> Result<Self, ReservingError> {
-        if !mean.is_finite() || !cv.is_finite() {
-            return Err(ReservingError::NotFinite);
+        match actuarial_core::severity::SeverityDistribution::lognormal_from_mean_cv(mean, cv) {
+            Ok(actuarial_core::severity::SeverityDistribution::Lognormal { mu, sigma }) => {
+                Ok(Self::Lognormal { mu, sigma })
+            }
+            Err(e) => Err(e.into()),
+            Ok(_) => Err(ReservingError::InvalidParameter(
+                "unexpected severity variant",
+            )),
         }
-        if mean <= 0.0 || cv <= 0.0 {
-            return Err(ReservingError::InvalidParameter(
-                "lognormal mean and CV must be strictly positive",
-            ));
-        }
-        let sigma = (cv * cv).ln_1p().sqrt();
-        let mu = mean.ln() - 0.5 * sigma * sigma;
-        Ok(Self::Lognormal { mu, sigma })
     }
 
     /// Validate distribution parameters.
+    #[inline]
     pub fn validate(&self) -> Result<(), ReservingError> {
-        match self {
-            Self::Lognormal { mu, sigma } => {
-                if !mu.is_finite() || !sigma.is_finite() {
-                    return Err(ReservingError::NotFinite);
-                }
-                if *sigma <= 0.0 {
-                    return Err(ReservingError::InvalidParameter(
-                        "lognormal sigma must be > 0",
-                    ));
-                }
-            }
-            Self::Pareto { alpha, theta } | Self::SingleParameterPareto { alpha, theta } => {
-                if !alpha.is_finite() || !theta.is_finite() {
-                    return Err(ReservingError::NotFinite);
-                }
-                if *alpha <= 0.0 || *theta <= 0.0 {
-                    return Err(ReservingError::InvalidParameter(
-                        "Pareto alpha and theta must be > 0",
-                    ));
-                }
-            }
-            Self::Exponential { mean } => {
-                if !mean.is_finite() {
-                    return Err(ReservingError::NotFinite);
-                }
-                if *mean <= 0.0 {
-                    return Err(ReservingError::InvalidParameter(
-                        "exponential mean must be > 0",
-                    ));
-                }
-            }
-            Self::MixedExponential { weights, means } => {
-                if weights.is_empty() || weights.len() != means.len() {
-                    return Err(ReservingError::ShapeMismatch);
-                }
-                let mut sum_w = 0.0;
-                for (&w, &m) in weights.iter().zip(means.iter()) {
-                    if !w.is_finite() || !m.is_finite() {
-                        return Err(ReservingError::NotFinite);
-                    }
-                    if w <= 0.0 || m <= 0.0 {
-                        return Err(ReservingError::InvalidParameter(
-                            "mixed exponential weights and means must be > 0",
-                        ));
-                    }
-                    sum_w += w;
-                }
-                if (sum_w - 1.0).abs() > 1e-6 {
-                    return Err(ReservingError::InvalidParameter(
-                        "mixed exponential weights must sum to 1.0",
-                    ));
-                }
-            }
-            Self::GeneralizedPareto { xi, beta } => {
-                if !xi.is_finite() || !beta.is_finite() {
-                    return Err(ReservingError::NotFinite);
-                }
-                if *beta <= 0.0 {
-                    return Err(ReservingError::InvalidParameter(
-                        "GPD scale beta must be > 0",
-                    ));
-                }
-                if *xi < 0.0 {
-                    return Err(ReservingError::InvalidParameter(
-                        "GPD shape xi must be >= 0 for unbounded positive support",
-                    ));
-                }
-            }
-        }
-        Ok(())
+        self.to_core().validate().map_err(Into::into)
     }
 
     /// Survival probability `S(x) = P(X > x)`.
+    #[inline]
     pub fn survival(&self, x: f64) -> f64 {
-        if x <= 0.0 {
-            return 1.0;
-        }
-        match self {
-            Self::Lognormal { mu, sigma } => {
-                let z = (x.ln() - mu) / sigma;
-                normal_cdf(-z)
-            }
-            Self::Pareto { alpha, theta } => (theta / (x + theta)).powf(*alpha),
-            Self::SingleParameterPareto { alpha, theta } => {
-                if x <= *theta {
-                    1.0
-                } else {
-                    (theta / x).powf(*alpha)
-                }
-            }
-            Self::Exponential { mean } => (-x / mean).exp(),
-            Self::MixedExponential { weights, means } => weights
-                .iter()
-                .zip(means.iter())
-                .map(|(&w, &m)| w * (-x / m).exp())
-                .sum(),
-            Self::GeneralizedPareto { xi, beta } => {
-                if xi.abs() <= 1e-12 {
-                    (-x / beta).exp()
-                } else {
-                    (-((xi * x / beta).ln_1p()) / xi).exp()
-                }
-            }
-        }
+        self.to_core().survival(x)
     }
 
     /// Cumulative distribution function `F(x) = P(X <= x)`.
+    #[inline]
     pub fn cdf(&self, x: f64) -> f64 {
-        1.0 - self.survival(x)
+        self.to_core().cdf(x)
     }
 
     /// Probability density function `f(x)`.
+    #[inline]
     pub fn pdf(&self, x: f64) -> f64 {
-        if x.is_nan() {
-            return f64::NAN;
-        }
-        if x <= 0.0 || !x.is_finite() {
-            return 0.0;
-        }
-        match self {
-            Self::Lognormal { mu, sigma } => {
-                let ln_x = x.ln();
-                let z = (ln_x - mu) / sigma;
-                (-0.5 * z * z - ln_x - (sigma * TAU.sqrt()).ln()).exp()
-            }
-            Self::Pareto { alpha, theta } => {
-                // Avoid intermediate theta^alpha overflow on realistic dollar scales.
-                (alpha / (x + theta)) * (theta / (x + theta)).powf(*alpha)
-            }
-            Self::SingleParameterPareto { alpha, theta } => {
-                if x < *theta {
-                    0.0
-                } else {
-                    (alpha / x) * (theta / x).powf(*alpha)
-                }
-            }
-            Self::Exponential { mean } => (-x / mean).exp() / mean,
-            Self::MixedExponential { weights, means } => weights
-                .iter()
-                .zip(means.iter())
-                .map(|(&w, &m)| w * (-x / m).exp() / m)
-                .sum(),
-            Self::GeneralizedPareto { xi, beta } => {
-                if xi.abs() <= 1e-12 {
-                    (-x / beta).exp() / beta
-                } else {
-                    (-(1.0 / xi + 1.0) * (xi * x / beta).ln_1p()).exp() / beta
-                }
-            }
-        }
+        self.to_core().pdf(x)
     }
 
-    /// Ground-up unlimited mean `E[X]`, or `None` when the first moment diverges
-    /// (Pareto `alpha <= 1` or GPD `xi >= 1`).
+    /// Ground-up mean `E[X]` if finite (`None` when the tail integral diverges).
+    #[inline]
     pub fn unbounded_mean(&self) -> Option<f64> {
-        let mean = match self {
-            Self::Lognormal { mu, sigma } => Some((mu + 0.5 * sigma * sigma).exp()),
-            Self::Pareto { alpha, theta } => {
-                if *alpha > 1.0 {
-                    Some(theta / (alpha - 1.0))
-                } else {
-                    None
-                }
-            }
-            Self::SingleParameterPareto { alpha, theta } => {
-                if *alpha > 1.0 {
-                    Some(alpha * theta / (alpha - 1.0))
-                } else {
-                    None
-                }
-            }
-            Self::Exponential { mean } => Some(*mean),
-            Self::MixedExponential { weights, means } => {
-                Some(weights.iter().zip(means.iter()).map(|(&w, &m)| w * m).sum())
-            }
-            Self::GeneralizedPareto { xi, beta } => {
-                if *xi < 1.0 {
-                    Some(beta / (1.0 - xi))
-                } else {
-                    None
-                }
-            }
-        };
-        mean.filter(|m| m.is_finite())
+        self.to_core().unbounded_mean()
     }
 
-    /// Exact closed-form Limited Expected Value `E[X ∧ limit]`
-    /// (Klugman, Panjer & Willmot, Appendix A; Lee 1988).
+    /// Limited Expected Value `E[X ∧ L]`.
+    #[inline]
     pub fn limited_expected_value(&self, limit: f64) -> Result<f64, ReservingError> {
-        self.validate()?;
-        if !limit.is_finite() {
-            return Err(ReservingError::NotFinite);
-        }
-        if limit < 0.0 {
-            return Err(ReservingError::Negative);
-        }
-        if limit == 0.0 {
-            return Ok(0.0);
-        }
-
-        let lev = match self {
-            Self::Lognormal { mu, sigma } => lognormal_lev(*mu, *sigma, limit),
-            Self::Pareto { alpha, theta } => {
-                let ln_ratio = (limit / theta).ln_1p();
-                if (alpha - 1.0).abs() <= 1e-10 {
-                    theta * ln_ratio
-                } else {
-                    let am1 = alpha - 1.0;
-                    theta * -((-am1 * ln_ratio).exp_m1()) / am1
-                }
-            }
-            Self::SingleParameterPareto { alpha, theta } => {
-                if limit <= *theta {
-                    limit
-                } else {
-                    let ln_ratio = (limit / theta).ln();
-                    if (alpha - 1.0).abs() <= 1e-10 {
-                        theta * (1.0 + ln_ratio)
-                    } else {
-                        let am1 = alpha - 1.0;
-                        theta + theta * -((-am1 * ln_ratio).exp_m1()) / am1
-                    }
-                }
-            }
-            Self::Exponential { mean } => mean * -((-limit / mean).exp_m1()),
-            Self::MixedExponential { weights, means } => weights
-                .iter()
-                .zip(means.iter())
-                .map(|(&w, &m)| w * m * -((-limit / m).exp_m1()))
-                .sum(),
-            Self::GeneralizedPareto { xi, beta } => {
-                if xi.abs() <= 1e-10 {
-                    beta * -((-limit / beta).exp_m1())
-                } else {
-                    let ln_u = (xi * limit / beta).ln_1p();
-                    if (xi - 1.0).abs() <= 1e-10 {
-                        beta * ln_u
-                    } else {
-                        let omx = 1.0 - xi;
-                        beta * -(((-omx / xi) * ln_u).exp_m1()) / omx
-                    }
-                }
-            }
-        };
-        Ok(lev)
+        self.to_core()
+            .limited_expected_value(limit)
+            .map_err(Into::into)
     }
 
-    /// Expected loss in layer `[attachment, attachment + limit]`:
-    /// `E[min(max(X - attachment, 0), limit)] = ∫_a^{a+l} S(x) dx`.
-    ///
-    /// Evaluated with **direct closed forms** of the survival integral (never
-    /// as the difference `LEV(a + l) − LEV(a)` of two nearly equal numbers), so
-    /// high layers retain full relative precision:
-    ///
-    /// * Exponential / Mixed Exponential: `θ e^{-a/θ} (1 − e^{-l/θ})` via `exp_m1`.
-    /// * Pareto (Lomax): `(a + θ) S(a) (1 − r^{1-α}) / (α − 1)`, `r = 1 + l / (a + θ)`,
-    ///   via `ln_1p` / `exp_m1` (`α = 1`: `(a + θ) S(a) ln r`).
-    /// * Single-parameter Pareto: the same form above `θ` plus the flat
-    ///   `S = 1` segment below `θ`.
-    /// * GPD: `(β + ξ a) S(a) (1 − r^{-(1-ξ)/ξ}) / (1 − ξ)`, `r = 1 + ξ l / (β + ξ a)`.
-    /// * Lognormal: complementary-tail form
-    ///   `E[(X − a)_+] − E[(X − a − l)_+]` with `E[(X − c)_+] = e^{μ+σ²/2} Q(z_c − σ) − c Q(z_c)`
-    ///   evaluated in log space (no `e^{μ+σ²/2}` overflow); narrow layers
-    ///   (`l <= 0.01 a`) use 8-point Gauss–Legendre on `S`.
+    /// Expected loss in layer `(attachment, attachment + limit]`.
+    #[inline]
     pub fn layer_expected_loss(&self, attachment: f64, limit: f64) -> Result<f64, ReservingError> {
-        self.validate()?;
-        if !attachment.is_finite() || !limit.is_finite() {
-            return Err(ReservingError::NotFinite);
-        }
-        if attachment < 0.0 || limit < 0.0 {
-            return Err(ReservingError::Negative);
-        }
-        if limit == 0.0 {
-            return Ok(0.0);
-        }
-        let a = attachment;
-        let l = limit;
-        let layer = match self {
-            Self::Lognormal { mu, sigma } => lognormal_layer(*mu, *sigma, a, l),
-            Self::Pareto { alpha, theta } => lomax_layer(*alpha, *theta, a, l),
-            Self::SingleParameterPareto { alpha, theta } => {
-                let top = a + l;
-                if top <= *theta {
-                    l
-                } else if a >= *theta {
-                    spp_tail_layer(*alpha, *theta, a, l)
-                } else {
-                    (theta - a) + spp_tail_layer(*alpha, *theta, *theta, top - theta)
-                }
-            }
-            Self::Exponential { mean } => exponential_layer(*mean, a, l),
-            Self::MixedExponential { weights, means } => weights
-                .iter()
-                .zip(means.iter())
-                .map(|(&w, &m)| w * exponential_layer(m, a, l))
-                .sum(),
-            Self::GeneralizedPareto { xi, beta } => gpd_layer(*xi, *beta, a, l),
-        };
-        if !layer.is_finite() {
-            return Err(ReservingError::NotFinite);
-        }
-        Ok(layer.clamp(0.0, l))
+        self.to_core()
+            .layer_expected_loss(attachment, limit)
+            .map_err(Into::into)
     }
 
-    /// Expected loss in the typed [`crate::excess::excess_layers::LayerSpec`] layer.
-    pub fn layer_expected_loss_spec(
-        &self,
-        layer: crate::excess::excess_layers::LayerSpec,
-    ) -> Result<f64, ReservingError> {
-        self.layer_expected_loss(layer.attachment, layer.limit)
+    /// Expected loss in the typed [`LayerSpec`] layer.
+    #[inline]
+    pub fn layer_expected_loss_spec(&self, layer: LayerSpec) -> Result<f64, ReservingError> {
+        self.to_core()
+            .layer_expected_loss_spec(layer.to_core())
+            .map_err(Into::into)
     }
 
-    /// Expected excess loss `E[(X - retention)_+] = ∫_retention^∞ S(x) dx`,
-    /// computed directly from the survival-integral closed form (no
-    /// `E[X] − E[X ∧ retention]` cancellation).
-    ///
-    /// Returns [`ReservingError::InvalidParameter`] when the unlimited mean
-    /// diverges (Pareto `α <= 1`, GPD `ξ >= 1`).
+    /// Expected excess loss `E[(X - retention)_+]`.
+    #[inline]
     pub fn excess_expected_value(&self, retention: f64) -> Result<f64, ReservingError> {
-        self.validate()?;
-        if !retention.is_finite() {
-            return Err(ReservingError::NotFinite);
-        }
-        if retention < 0.0 {
-            return Err(ReservingError::Negative);
-        }
-        let mean = self
-            .unbounded_mean()
-            .ok_or(ReservingError::InvalidParameter(
-                "excess expected value requires a finite unbounded mean",
-            ))?;
-        let a = retention;
-        let excess = match self {
-            Self::Lognormal { mu, sigma } => lognormal_excess(*mu, *sigma, a),
-            Self::Pareto { alpha, theta } => {
-                (a + theta) * lomax_survival(*alpha, *theta, a) / (alpha - 1.0)
-            }
-            Self::SingleParameterPareto { alpha, theta } => {
-                if a >= *theta {
-                    a * (theta / a).powf(*alpha) / (alpha - 1.0)
-                } else {
-                    (theta - a) + theta / (alpha - 1.0)
-                }
-            }
-            Self::Exponential { mean } => mean * (-a / mean).exp(),
-            Self::MixedExponential { weights, means } => weights
-                .iter()
-                .zip(means.iter())
-                .map(|(&w, &m)| w * m * (-a / m).exp())
-                .sum(),
-            Self::GeneralizedPareto { xi, beta } => {
-                if xi.abs() <= GPD_EXPONENTIAL_XI {
-                    beta * (-a / beta).exp()
-                } else {
-                    (beta + xi * a) * gpd_survival(*xi, *beta, a) / (1.0 - xi)
-                }
-            }
-        };
-        if !excess.is_finite() {
-            return Err(ReservingError::NotFinite);
-        }
-        Ok(excess.clamp(0.0, mean))
+        self.to_core()
+            .excess_expected_value(retention)
+            .map_err(Into::into)
     }
 
-    /// Excess ratio `R(retention) = E[(X - retention)_+] / E[X]`, computed
-    /// from [`Self::excess_expected_value`] (full relative precision for high
-    /// retentions).
+    /// Excess ratio `R(L) = E[(X - L)_+] / E[X]`.
+    #[inline]
     pub fn excess_ratio(&self, retention: f64) -> Result<f64, ReservingError> {
-        self.validate()?;
-        let mean = self
-            .unbounded_mean()
-            .ok_or(ReservingError::InvalidParameter(
-                "excess ratio requires a finite unbounded mean",
-            ))?;
-        let excess = self.excess_expected_value(retention)?;
-        Ok((excess / mean).clamp(0.0, 1.0))
+        self.to_core().excess_ratio(retention).map_err(Into::into)
     }
 
-    /// Layer loss share `(R(a) − R(a + l)) = E[layer] / E[X]`, computed from the
-    /// direct layer closed form (no difference of excess ratios).
+    /// Layer loss share `(E[X ∧ (A + L)] - E[X ∧ A]) / E[X]`.
+    #[inline]
     pub fn layer_ratio(&self, attachment: f64, limit: f64) -> Result<f64, ReservingError> {
-        self.validate()?;
-        let mean = self
-            .unbounded_mean()
-            .ok_or(ReservingError::InvalidParameter(
-                "layer ratio requires a finite unbounded mean",
-            ))?;
-        let layer = self.layer_expected_loss(attachment, limit)?;
-        Ok((layer / mean).clamp(0.0, 1.0))
+        self.to_core()
+            .layer_ratio(attachment, limit)
+            .map_err(Into::into)
     }
 
-    /// Shorthand for [`Self::limited_expected_value`] (`E[X ∧ limit]`).
+    /// Shorthand alias for [`Self::limited_expected_value`].
     #[inline]
     pub fn lev(&self, limit: f64) -> Result<f64, ReservingError> {
-        self.limited_expected_value(limit)
+        self.to_core().lev(limit).map_err(Into::into)
     }
 
-    /// Shorthand for [`Self::layer_expected_loss_spec`] (`E[min(max(X - a, 0), L)]`).
+    /// Shorthand alias for [`Self::layer_expected_loss_spec`].
     #[inline]
-    pub fn layer(
-        &self,
-        spec: crate::excess::excess_layers::LayerSpec,
-    ) -> Result<f64, ReservingError> {
-        self.layer_expected_loss_spec(spec)
+    pub fn layer(&self, layer: LayerSpec) -> Result<f64, ReservingError> {
+        self.to_core().layer(layer.to_core()).map_err(Into::into)
     }
 
-    /// Increased Limit Factor `ILF(limit, basic_limit) = E[X ∧ limit] / E[X ∧ basic_limit]`.
+    /// Increased Limits Factor `ILF(limit, basic_limit) = LEV(limit) / LEV(basic_limit)`.
+    #[inline]
     pub fn ilf(&self, limit: f64, basic_limit: f64) -> Result<f64, ReservingError> {
-        if !basic_limit.is_finite() || basic_limit <= 0.0 {
-            return Err(ReservingError::InvalidParameter("basic_limit must be > 0"));
-        }
-        let num = self.limited_expected_value(limit)?;
-        let den = self.limited_expected_value(basic_limit)?;
-        if den <= 0.0 || !den.is_finite() {
-            return Err(ReservingError::DivideByZero("basic limit LEV"));
-        }
-        Ok(num / den)
+        self.to_core().ilf(limit, basic_limit).map_err(Into::into)
     }
 }

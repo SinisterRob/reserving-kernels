@@ -1,20 +1,9 @@
-//! Parameterized lognormal severity layering and Limited Expected Values (LEV).
-//!
-//! Provides exact closed-form lognormal limited expected value $E[X \wedge L]$
-//! and layer expectations via [`LognormalLayerModel`] (delegating to the single
-//! shared lognormal implementation in [`crate::excess::severity`]), alongside a
-//! deterministic antithetic Monte Carlo engine ([`LognormalLayerSampler`],
-//! driven by the crate-wide seeded `DeterministicRng`) with sorted prefix-sum
-//! $O(\log N)$ layer queries.
+//! Parameterized lognormal severity layering and Limited Expected Values (LEV)
+//! delegated to [`actuarial_core::layers`].
 
 use crate::error::ReservingError;
-use crate::excess::severity::{lognormal_layer, lognormal_lev};
-use crate::stochastic::bootstrap_odp::DeterministicRng;
 
-const INV_SQRT_TAU: f64 = 0.398_942_280_401_432_7;
-
-/// Strongly-typed excess-of-loss layer specification `(attachment, limit)`
-/// that eliminates ambiguity between `(attachment, top)` and `(attachment, limit)`.
+/// Strongly-typed excess-of-loss layer specification `(attachment, limit)`.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LayerSpec {
     /// Attachment point `A >= 0`.
@@ -24,302 +13,157 @@ pub struct LayerSpec {
 }
 
 impl LayerSpec {
-    /// Construct a validated layer from `(attachment, limit)` where `top = attachment + limit`.
-    pub fn from_attachment_limit(attachment: f64, limit: f64) -> Result<Self, ReservingError> {
-        if !attachment.is_finite() || !limit.is_finite() {
-            return Err(ReservingError::NotFinite);
+    #[inline]
+    pub(crate) fn to_core(self) -> actuarial_core::layers::LayerSpec {
+        actuarial_core::layers::LayerSpec {
+            attachment: self.attachment,
+            limit: self.limit,
         }
-        if attachment < 0.0 || limit < 0.0 {
-            return Err(ReservingError::Negative);
-        }
-        if !(attachment + limit).is_finite() {
-            return Err(ReservingError::NotFinite);
-        }
-        Ok(Self { attachment, limit })
     }
 
-    /// Construct a validated layer using standard reinsurance notation: `limit`
-    /// excess of `attachment` (e.g. `LayerSpec::xs(1_000_000.0, 500_000.0)` for `$1M xs $500k`).
-    ///
-    /// **Argument order is `(limit, attachment)`**, the reverse of
-    /// [`Self::from_attachment_limit`] and [`Self::from_attachment_top`], to
-    /// read like "limit xs attachment". Prefer the named constructors when the
-    /// order could be ambiguous.
+    #[inline]
+    fn from_core(spec: actuarial_core::layers::LayerSpec) -> Self {
+        Self {
+            attachment: spec.attachment,
+            limit: spec.limit,
+        }
+    }
+
+    /// Construct a validated layer from `(attachment, limit)` where `top = attachment + limit`.
+    #[inline]
+    pub fn from_attachment_limit(attachment: f64, limit: f64) -> Result<Self, ReservingError> {
+        actuarial_core::layers::LayerSpec::from_attachment_limit(attachment, limit)
+            .map(Self::from_core)
+            .map_err(Into::into)
+    }
+
+    /// Construct a validated layer using reinsurance notation: `limit` excess of `attachment`.
     #[inline]
     pub fn xs(limit: f64, attachment: f64) -> Result<Self, ReservingError> {
-        Self::from_attachment_limit(attachment, limit)
+        actuarial_core::layers::LayerSpec::xs(limit, attachment)
+            .map(Self::from_core)
+            .map_err(Into::into)
     }
 
     /// Construct a ground-up layer `0` to `limit`.
     #[inline]
     pub fn ground_up(limit: f64) -> Result<Self, ReservingError> {
-        Self::from_attachment_limit(0.0, limit)
+        actuarial_core::layers::LayerSpec::ground_up(limit)
+            .map(Self::from_core)
+            .map_err(Into::into)
     }
 
     /// Construct a validated layer from `(attachment, top)` where `limit = top - attachment`.
-    ///
-    /// Returns `InvalidParameter` when `top < attachment` (an inverted layer is
-    /// an input error, not a zero-width layer); `top == attachment` is a valid
-    /// zero-width layer.
-    pub fn from_attachment_top(attachment: f64, top: f64) -> Result<Self, ReservingError> {
-        if !attachment.is_finite() || !top.is_finite() {
-            return Err(ReservingError::NotFinite);
-        }
-        if attachment < 0.0 || top < 0.0 {
-            return Err(ReservingError::Negative);
-        }
-        if top < attachment {
-            return Err(ReservingError::InvalidParameter(
-                "layer top must be >= attachment",
-            ));
-        }
-        Ok(Self {
-            attachment,
-            limit: top - attachment,
-        })
-    }
-
-    /// Upper exhaustion point `attachment + limit`.
     #[inline]
-    #[must_use]
+    pub fn from_attachment_top(attachment: f64, top: f64) -> Result<Self, ReservingError> {
+        actuarial_core::layers::LayerSpec::from_attachment_top(attachment, top)
+            .map(Self::from_core)
+            .map_err(Into::into)
+    }
+
+    /// Exhaustion point `attachment + limit`.
+    #[inline]
     pub fn top(self) -> f64 {
-        self.attachment + self.limit
+        self.to_core().top()
     }
 }
 
-/// Closed-form lognormal severity model parameterized by ground-up `mean > 0`
-/// and log-scale standard deviation `sigma > 0`.
-///
-/// The underlying lognormal parameters satisfy
-/// $\mu = \ln(\text{mean}) - \tfrac{1}{2}\sigma^2$ so `E[X] = mean`.
+/// Analytical lognormal severity layer model backed by [`actuarial_core::layers::LognormalLayerModel`].
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct LognormalLayerModel {
-    mean: f64,
-    sigma: f64,
-    inv_sigma: f64,
-    log_mean: f64,
-    pdf_scale: f64,
-}
+#[serde(transparent)]
+pub struct LognormalLayerModel(actuarial_core::layers::LognormalLayerModel);
 
 impl LognormalLayerModel {
-    /// Construct a validated lognormal layer model with ground-up `mean > 0`
-    /// and log-scale standard deviation `sigma > 0`.
+    /// Construct a validated lognormal layer model from ground-up `mean > 0` and log-scale `sigma > 0`.
+    #[inline]
     pub fn try_new(mean: f64, sigma: f64) -> Result<Self, ReservingError> {
-        if !mean.is_finite() || !sigma.is_finite() {
-            return Err(ReservingError::NotFinite);
-        }
-        if mean <= 0.0 {
-            return Err(ReservingError::NonPositive("ground-up mean"));
-        }
-        if sigma <= 0.0 {
-            return Err(ReservingError::NonPositive("lognormal sigma"));
-        }
-        let log_mean = mean.ln() - 0.5 * sigma * sigma;
-        if !log_mean.is_finite() {
-            return Err(ReservingError::NotFinite);
-        }
-        Ok(Self {
-            mean,
-            sigma,
-            inv_sigma: 1.0 / sigma,
-            log_mean,
-            pdf_scale: INV_SQRT_TAU / sigma,
-        })
+        actuarial_core::layers::LognormalLayerModel::try_new(mean, sigma)
+            .map(Self)
+            .map_err(Into::into)
     }
 
-    /// Ground-up expected severity `E[X]`.
+    /// Ground-up mean severity.
     #[inline]
     pub fn mean(&self) -> f64 {
-        self.mean
+        self.0.mean()
     }
 
-    /// Log-scale standard deviation $\sigma$.
+    /// Log-scale standard deviation `sigma`.
     #[inline]
     pub fn sigma(&self) -> f64 {
-        self.sigma
+        self.0.sigma()
     }
 
-    /// Closed-form Limited Expected Value $E[X \wedge L]$.
-    ///
-    /// Returns `0.0` for `limit <= 0.0`, `mean` for `+∞`, and `NaN` for `NaN`.
+    /// Closed-form Limited Expected Value `E[X ∧ L]`.
     #[inline]
     pub fn exact_lev(&self, limit: f64) -> f64 {
-        if limit.is_nan() {
-            return f64::NAN;
-        }
-        if limit <= 0.0 {
-            return 0.0;
-        }
-        if !limit.is_finite() {
-            return self.mean;
-        }
-        lognormal_lev(self.log_mean, self.sigma, limit)
+        self.0.exact_lev(limit)
     }
 
-    /// Closed-form expected loss in the layer `(attachment, top]`:
-    /// $E[\min(X, \text{top}) - \min(X, \text{attachment})]$.
-    ///
-    /// **Parameter convention:** `top` is the upper exhaustion point
-    /// (`attachment + limit`), unlike [`crate::excess::severity::SeverityDistribution::layer_expected_loss`]
-    /// which takes `(attachment, limit)`.
-    ///
-    /// Returns `0.0` when `top <= attachment`. Evaluated as the direct
-    /// survival integral `∫_attachment^top S(x) dx` (no `LEV` differencing), so
-    /// high layers keep full relative precision.
+    /// Closed-form expected loss in layer `[attachment, top]`.
     #[inline]
     pub fn exact_layer(&self, attachment: f64, top: f64) -> f64 {
-        if attachment.is_nan() || top.is_nan() {
-            return f64::NAN;
-        }
-        let att = attachment.max(0.0);
-        if top <= att {
-            return 0.0;
-        }
-        if !top.is_finite() {
-            // Direct expected excess, avoiding `mean − LEV(att)` cancellation
-            // for high attachments.
-            // `log_mean` holds the lognormal μ (`ln mean − σ²/2`).
-            return crate::excess::severity::lognormal_excess(self.log_mean, self.sigma, att);
-        }
-        lognormal_layer(self.log_mean, self.sigma, att, top - att)
+        self.0.exact_layer(attachment, top)
     }
 
     /// Closed-form expected loss in the typed [`LayerSpec`] layer.
     #[inline]
     pub fn exact_layer_spec(&self, layer: LayerSpec) -> f64 {
-        self.exact_layer(layer.attachment, layer.top())
+        self.0.exact_layer_spec(layer.to_core())
     }
 
-    /// Exceedance probability $P(X > \text{threshold})$.
+    /// Exceedance probability `P(X > threshold)`.
     #[inline]
     pub fn exceedance_prob(&self, threshold: f64) -> f64 {
-        if threshold.is_nan() {
-            return f64::NAN;
-        }
-        if threshold <= 0.0 {
-            return 1.0;
-        }
-        if !threshold.is_finite() {
-            return 0.0;
-        }
-        let z = (threshold.ln() - self.log_mean) * self.inv_sigma;
-        crate::special::normal_cdf(-z)
+        self.0.exceedance_prob(threshold)
     }
 
-    /// Lognormal probability density function $f_X(x)$ at loss amount `x`.
+    /// Lognormal probability density function `f_X(x)`.
     #[inline]
     pub fn pdf(&self, x: f64) -> f64 {
-        if x.is_nan() {
-            return f64::NAN;
-        }
-        if x <= 0.0 || !x.is_finite() {
-            return 0.0;
-        }
-        let ln_x = x.ln();
-        let z = (ln_x - self.log_mean) * self.inv_sigma;
-        (self.pdf_scale.ln() - ln_x - 0.5 * z * z).exp()
+        self.0.pdf(x)
     }
 }
 
-/// Deterministic antithetic Monte Carlo lognormal layer sampler with sorted
-/// prefix sums for $O(\log N)$ repeated layer evaluations.
-///
-/// No process-global caches are used; callers own the sampler lifetime.
+/// Deterministic antithetic Monte Carlo lognormal layer sampler backed by
+/// [`actuarial_core::layers::LognormalLayerSampler`].
 #[derive(Debug, Clone)]
-pub struct LognormalLayerSampler {
-    model: LognormalLayerModel,
-    inv_n: f64,
-    sorted_normals: Vec<f64>,
-    prefix_sums: Vec<f64>,
-}
+pub struct LognormalLayerSampler(actuarial_core::layers::LognormalLayerSampler);
 
 impl LognormalLayerSampler {
-    /// Generate `n_samples` (rounded up to an even count for exact antithetic
-    /// pairing) deterministic standard-normal draws from the crate-wide seeded
-    /// `DeterministicRng` and build the sorted prefix-sum table.
+    /// Generate `n_samples` (rounded up to even for antithetic pairing) deterministic draws.
+    #[inline]
     pub fn try_new(
         model: LognormalLayerModel,
         n_samples: usize,
         seed: u64,
     ) -> Result<Self, ReservingError> {
-        if n_samples < 2 {
-            return Err(ReservingError::InvalidParameter(
-                "LognormalLayerSampler requires at least 2 samples",
-            ));
-        }
-        let half = n_samples.div_ceil(2);
-        let total = half.checked_mul(2).ok_or(ReservingError::ShapeMismatch)?;
-        let mut rng = DeterministicRng::from_seed(seed);
-        let mut pos: Vec<f64> = (0..half)
-            .map(|_| rng.next_standard_normal().abs())
-            .collect();
-        pos.sort_unstable_by(f64::total_cmp);
-
-        let mut sorted_normals = Vec::with_capacity(total);
-        for &z in pos.iter().rev() {
-            sorted_normals.push(-z);
-        }
-        sorted_normals.extend_from_slice(&pos);
-
-        let mut prefix_sums = Vec::with_capacity(total + 1);
-        let mut acc = 0.0;
-        prefix_sums.push(0.0);
-        for &z in &sorted_normals {
-            acc += (model.log_mean + model.sigma * z).exp();
-            prefix_sums.push(acc);
-        }
-        if !acc.is_finite() {
-            return Err(ReservingError::NotFinite);
-        }
-
-        Ok(Self {
-            model,
-            inv_n: 1.0 / (total as f64),
-            sorted_normals,
-            prefix_sums,
-        })
+        actuarial_core::layers::LognormalLayerSampler::try_new(model.0, n_samples, seed)
+            .map(Self)
+            .map_err(Into::into)
     }
 
     /// Underlying analytical [`LognormalLayerModel`].
     #[inline]
     pub fn model(&self) -> LognormalLayerModel {
-        self.model
+        LognormalLayerModel(self.0.model())
     }
 
     /// Number of antithetic draws held by this sampler.
     #[inline]
     pub fn n_samples(&self) -> usize {
-        self.sorted_normals.len()
+        self.0.n_samples()
     }
 
-    /// Simulated Limited Expected Value $E[X \wedge L]$ in $O(\log N)$.
+    /// Simulated Limited Expected Value `E[X ∧ L]` in `O(log N)`.
     #[inline]
     pub fn simulated_lev(&self, limit: f64) -> f64 {
-        if limit.is_nan() {
-            return f64::NAN;
-        }
-        if limit <= 0.0 {
-            return 0.0;
-        }
-        let n = self.sorted_normals.len();
-        if !limit.is_finite() {
-            return self.prefix_sums[n] * self.inv_n;
-        }
-        let z_thresh = (limit.ln() - self.model.log_mean) * self.model.inv_sigma;
-        let k = self.sorted_normals.partition_point(|&z| z < z_thresh);
-        (self.prefix_sums[k] + ((n - k) as f64) * limit) * self.inv_n
+        self.0.simulated_lev(limit)
     }
 
-    /// Simulated expected loss in the layer `(attachment, top]` in $O(\log N)$.
+    /// Simulated expected loss in layer `[attachment, top]` in `O(log N)`.
     #[inline]
     pub fn simulated_layer(&self, attachment: f64, top: f64) -> f64 {
-        if attachment.is_nan() || top.is_nan() {
-            return f64::NAN;
-        }
-        let att = attachment.max(0.0);
-        if top <= att {
-            return 0.0;
-        }
-        (self.simulated_lev(top) - self.simulated_lev(att)).max(0.0)
+        self.0.simulated_layer(attachment, top)
     }
 }

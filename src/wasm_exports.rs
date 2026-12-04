@@ -454,6 +454,11 @@ pub extern "C" fn rk_bf_expected_from_premium(n: u32, elr: f64) -> u32 {
                 return 0;
             }
             let exp: Vec<f64> = prem.into_iter().map(|p| p * elr).collect();
+            if !exp.iter().all(|v| v.is_finite()) {
+                // SAFETY: Guarded exclusive write; clears stale EXP output on overflow.
+                unsafe { write_buf(core::ptr::addr_of_mut!(EXP).cast(), &[]) };
+                return 0;
+            }
             // SAFETY: `EXP` is a static `N_MAX`-element buffer under exclusive guard.
             unsafe { write_buf(core::ptr::addr_of_mut!(EXP).cast(), &exp) };
             n as u32
@@ -599,7 +604,7 @@ pub extern "C" fn rk_mack(n: u32, tail: f64) -> f64 {
                 return f64::NAN;
             };
             let packed = tri_packed(n);
-            if !valid_triangle(&packed, n) {
+            let Ok(r) = mack::analyze(&view_of(&packed, n), tail) else {
                 // SAFETY: Guarded exclusive write; clears stale outputs on invalid input.
                 unsafe {
                     write_ldf(&[]);
@@ -611,8 +616,7 @@ pub extern "C" fn rk_mack(n: u32, tail: f64) -> f64 {
                     *core::ptr::addr_of_mut!(MACK_TOTAL_RESERVE) = f64::NAN;
                 }
                 return f64::NAN;
-            }
-            let r = mack::analyze_unchecked(&view_of(&packed, n), tail);
+            };
             // SAFETY: Guarded exclusive access to static output buffers and scalar.
             unsafe {
                 write_ldf(&r.ldf);

@@ -136,6 +136,24 @@ impl fmt::Display for ReservingError {
 
 impl std::error::Error for ReservingError {}
 
+impl From<actuarial_core::CoreError> for ReservingError {
+    fn from(err: actuarial_core::CoreError) -> Self {
+        match err {
+            actuarial_core::CoreError::DivideByZero(ctx) => Self::DivideByZero(ctx),
+            actuarial_core::CoreError::InvalidIterations => Self::InvalidIterations,
+            actuarial_core::CoreError::InvalidParameter(msg) => Self::InvalidParameter(msg),
+            actuarial_core::CoreError::InvalidProbability { value } => {
+                Self::InvalidProbability { value }
+            }
+            actuarial_core::CoreError::Negative => Self::Negative,
+            actuarial_core::CoreError::NonPositive(ctx) => Self::NonPositive(ctx),
+            actuarial_core::CoreError::NotFinite => Self::NotFinite,
+            actuarial_core::CoreError::ShapeMismatch => Self::ShapeMismatch,
+            _ => Self::InvalidParameter("actuarial-core error"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

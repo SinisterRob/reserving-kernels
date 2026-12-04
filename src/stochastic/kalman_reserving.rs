@@ -484,7 +484,9 @@ pub fn analyze(
     let total_reserve: f64 = reserve.iter().sum();
     if !total_var.is_finite()
         || !total_reserve.is_finite()
+        || !log_likelihood.is_finite()
         || origin_var.iter().any(|v| !v.is_finite())
+        || ultimate.iter().any(|v| !v.is_finite())
     {
         return Err(ReservingError::NotFinite);
     }
@@ -494,6 +496,9 @@ pub fn analyze(
     } else {
         0.0
     };
+    if !total_cv.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
 
     Ok(KalmanReservingResult {
         observation_variance: obs_var,

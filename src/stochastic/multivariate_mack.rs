@@ -269,7 +269,7 @@ pub fn analyze_with_policy(
                     let a = prev1.abs();
                     let b = prev2.abs();
                     let mag = if a > 0.0 && b > 0.0 {
-                        (a * a / b).min(a).min(b)
+                        (a * (a / b)).min(a).min(b)
                     } else {
                         0.0
                     };
