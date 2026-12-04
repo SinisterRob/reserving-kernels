@@ -91,7 +91,10 @@ pub struct HertigResult {
 impl HertigResult {
     /// Closed-form (plug-in) reserve quantile at probability `p` in `(0, 1)` for origin `origin`.
     pub fn origin_reserve_quantile(&self, origin: usize, p: f64) -> Result<f64, ReservingError> {
-        if origin >= self.latest.len() {
+        if origin >= self.latest.len()
+            || origin >= self.log_mean.len()
+            || origin >= self.log_variance.len()
+        {
             return Err(ReservingError::ShapeMismatch);
         }
         if !p.is_finite() || p <= 0.0 || p >= 1.0 {
@@ -99,9 +102,14 @@ impl HertigResult {
                 "quantile probability must be strictly in (0, 1)",
             ));
         }
+        let log_var = self.log_variance[origin];
+        if !log_var.is_finite() || log_var < 0.0 {
+            return Err(ReservingError::InvalidParameter(
+                "Hertig log_variance must be finite and non-negative",
+            ));
+        }
         let z = inv_normal_cdf(p);
-        let ult_q = self.latest[origin]
-            * (self.log_mean[origin] + z * self.log_variance[origin].sqrt()).exp();
+        let ult_q = self.latest[origin] * (self.log_mean[origin] + z * log_var.sqrt()).exp();
         let res_q = ult_q - self.latest[origin];
         if !res_q.is_finite() {
             return Err(ReservingError::NotFinite);

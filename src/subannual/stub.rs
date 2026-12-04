@@ -66,7 +66,12 @@ pub fn stub_plus12(
     let exponent = (24.0 / (s + 12.0)).ln() / (36.0_f64 / 24.0_f64).ln();
     let stub_to_12_ldf = f12_24.powf(exponent);
     let stub_cdf = cdf_12 * stub_to_12_ldf;
-    if !stub_to_12_ldf.is_finite() || !stub_cdf.is_finite() {
+    let pct_reported = 1.0 / stub_cdf;
+    if !stub_to_12_ldf.is_finite()
+        || !stub_cdf.is_finite()
+        || !(stub_cdf > 0.0)
+        || !pct_reported.is_finite()
+    {
         return Err(ReservingError::NotFinite);
     }
 
@@ -74,7 +79,7 @@ pub fn stub_plus12(
         stub_age_months: s,
         stub_cdf,
         stub_to_12_ldf,
-        pct_reported: 1.0 / stub_cdf,
+        pct_reported,
         exponent,
     })
 }
@@ -121,7 +126,12 @@ pub fn stub_power_ratio(
     let base_factor = ldf_12_24 * (ldf_12_24 / ldf_24_36);
     let stub_to_12_ldf = base_factor.powf(exponent);
     let stub_cdf = cdf_12 * stub_to_12_ldf;
-    if !stub_to_12_ldf.is_finite() || !stub_cdf.is_finite() {
+    let pct_reported = 1.0 / stub_cdf;
+    if !stub_to_12_ldf.is_finite()
+        || !stub_cdf.is_finite()
+        || !(stub_cdf > 0.0)
+        || !pct_reported.is_finite()
+    {
         return Err(ReservingError::NotFinite);
     }
 
@@ -129,7 +139,7 @@ pub fn stub_power_ratio(
         stub_age_months: s,
         stub_cdf,
         stub_to_12_ldf,
-        pct_reported: 1.0 / stub_cdf,
+        pct_reported,
         exponent,
     })
 }
@@ -168,7 +178,12 @@ pub fn stub_natural_log(
     let exponent = (12.0 / s).ln() / 2.0_f64.ln();
     let stub_to_12_ldf = f12_24.powf(exponent);
     let stub_cdf = cdf_12 * stub_to_12_ldf;
-    if !stub_to_12_ldf.is_finite() || !stub_cdf.is_finite() {
+    let pct_reported = 1.0 / stub_cdf;
+    if !stub_to_12_ldf.is_finite()
+        || !stub_cdf.is_finite()
+        || !(stub_cdf > 0.0)
+        || !pct_reported.is_finite()
+    {
         return Err(ReservingError::NotFinite);
     }
 
@@ -176,7 +191,7 @@ pub fn stub_natural_log(
         stub_age_months: s,
         stub_cdf,
         stub_to_12_ldf,
-        pct_reported: 1.0 / stub_cdf,
+        pct_reported,
         exponent,
     })
 }
@@ -247,6 +262,14 @@ pub fn stub_exposure_scale(
     let exposure_fraction = d / full_period_months;
     let earned_expected_loss = full_period_expected_loss * exposure_fraction;
     let full_year_combined_cdf = pure_reporting_cdf / exposure_fraction;
+    let earned_percent_reported = 1.0 / pure_reporting_cdf;
+    if !(exposure_fraction > 0.0)
+        || !earned_expected_loss.is_finite()
+        || !full_year_combined_cdf.is_finite()
+        || !earned_percent_reported.is_finite()
+    {
+        return Err(ReservingError::NotFinite);
+    }
     let avg_age = stub_average_age(d, full_period_months)?;
 
     Ok(StubExposureScaleResult {
@@ -254,7 +277,7 @@ pub fn stub_exposure_scale(
         earned_expected_loss,
         pure_reporting_cdf,
         full_year_combined_cdf,
-        earned_percent_reported: 1.0 / pure_reporting_cdf,
+        earned_percent_reported,
         stub_average_age_months: avg_age,
     })
 }

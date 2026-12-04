@@ -355,3 +355,94 @@ fn wasm_mack_and_bf_expected_reject_invalid_and_overflow_cleanly() {
         assert!((*rk_ldf_ptr()).is_nan());
     }
 }
+
+#[test]
+fn pass3_serde_invariants_iman_conover_hertig_micro_and_lognormal() {
+    use reserving_kernels::capital::dependence::ImanConoverResult;
+    use reserving_kernels::excess::excess_layers::LognormalLayerModel;
+    use reserving_kernels::stochastic::hertig::HertigResult;
+
+    // 1. ImanConoverResult with bogus huge n_scenarios is rejected on deserialize.
+    let bad_ic = r#"{
+        "n_scenarios": 18446744073709551615,
+        "n_variables": 0,
+        "permutations": [],
+        "reordered_columns": [],
+        "effective_latent_correlation": [],
+        "achieved_spearman": [],
+        "achieved_pearson": []
+    }"#;
+    assert!(serde_json::from_str::<ImanConoverResult>(bad_ic).is_err());
+
+    // 2. HertigResult with mismatched vectors returns ShapeMismatch instead of OOB panic.
+    let bad_hertig: HertigResult = serde_json::from_str(
+        r#"{
+        "mu": [], "sigma_sq": [], "n_obs": [],
+        "latest": [100.0], "log_mean": [], "log_variance": [],
+        "ultimate": [100.0], "reserve": [0.0], "variance": [0.0],
+        "standard_error": [0.0], "skewness": [0.0],
+        "total_reserve": 0.0, "total_variance": 0.0,
+        "total_standard_error": 0.0, "total_cv": 0.0
+    }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        bad_hertig.origin_reserve_quantile(0, 0.95),
+        Err(ReservingError::ShapeMismatch)
+    );
+
+    // 3. LognormalLayerModel rejects invalid deserialized parameters (via actuarial-core 0.2.1).
+    let bad_ln =
+        r#"{"mean": -100.0, "sigma": 0.5, "inv_sigma": 2.0, "log_mean": 0.0, "pdf_scale": 1.0}"#;
+    assert!(serde_json::from_str::<LognormalLayerModel>(bad_ln).is_err());
+
+    // 4. MicroReservingModel rejects invalid deserialized hazard rates.
+    let bad_micro = r#"{
+        "occurrence_intensities": [10.0],
+        "reporting_delay_rate": 0.0,
+        "interim_payment_hazard": 1.0,
+        "settlement_hazard": 0.0,
+        "interim_severity_mu": 5.0,
+        "interim_severity_sigma": 0.5,
+        "settlement_payment_prob": 0.5,
+        "settlement_severity_mu": 6.0,
+        "settlement_severity_sigma": 0.5
+    }"#;
+    assert!(serde_json::from_str::<MicroReservingModel>(bad_micro).is_err());
+}
+
+#[test]
+fn pass3_subannual_interp_and_stub_reject_overflow_and_inf() {
+    use reserving_kernels::subannual::{
+        interp_linear_cdf, interp_linear_pct_reported, interp_swimon, stub_exposure_scale,
+        stub_natural_log, stub_plus12,
+    };
+
+    // Extreme CDF ratios overflowing LDF = cdfs[0] / cdfs[1] to Inf must error.
+    assert_eq!(
+        interp_linear_cdf(&[12.0, 24.0], &[1e200, 1e-200], &[12.0, 24.0]),
+        Err(ReservingError::NotFinite)
+    );
+    assert_eq!(
+        interp_linear_pct_reported(&[12.0, 24.0], &[1e300, 1.0], &[1e-20]),
+        Err(ReservingError::NotFinite)
+    );
+    assert_eq!(
+        interp_swimon(&[1e-310, 2e-310], &[2.0, 1.5], &[1.5e-310]),
+        Err(ReservingError::NotFinite)
+    );
+
+    // Stub underflow producing Inf pct_reported / full_year_combined_cdf must error.
+    assert_eq!(
+        stub_plus12(6.0, 1e-200, 1e200),
+        Err(ReservingError::NotFinite)
+    );
+    assert_eq!(
+        stub_natural_log(1e-320, 1.0, 2.0),
+        Err(ReservingError::NotFinite)
+    );
+    assert_eq!(
+        stub_exposure_scale(1000.0, 2.0, 1e-300, 1e100),
+        Err(ReservingError::NotFinite)
+    );
+}

@@ -594,9 +594,20 @@ pub fn clark_mle_exact_age(
         (None, u)
     };
 
+    if n_params > 2_048 {
+        return Err(ReservingError::InvalidParameter(
+            "Clark exact-age parameter count exceeds safety cap (2_048)",
+        ));
+    }
+    let info_len = n_params
+        .checked_mul(n_params)
+        .ok_or(ReservingError::InvalidParameter(
+            "Clark exact-age Fisher matrix size overflowed",
+        ))?;
+
     // Assemble ODP Pearson chi-square and unscaled Fisher information matrix J (p × p).
     let mut pearson_ss = 0.0;
-    let mut info = vec![0.0; n_params * n_params];
+    let mut info = vec![0.0; info_len];
 
     for i in 0..n_origins {
         let mut prev_g = 0.0;
@@ -656,8 +667,14 @@ pub fn clark_mle_exact_age(
 
     let dof = data.n_obs - n_params;
     let sigma_sq = pearson_ss / dof as f64;
+    if !sigma_sq.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let j_inv = invert_spd(&info, n_params)?;
     let cov: Vec<f64> = j_inv.iter().map(|&v| sigma_sq * v).collect();
+    if cov.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
 
     let mut reserves = vec![0.0; n_origins];
     let mut ultimates = vec![0.0; n_origins];
@@ -703,6 +720,9 @@ pub fn clark_mle_exact_age(
     } else {
         0.0
     };
+    if !total_reserve.is_finite() || !total_se_aggregate.is_finite() || !total_cv.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let implied_cdfs = latest_g.iter().map(|&g| g_max / g).collect();
 
     Ok(ClarkExactAgeResult {

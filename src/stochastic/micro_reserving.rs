@@ -52,7 +52,22 @@ pub struct ClaimRecord {
 }
 
 /// Parametric Antonio & Plat (2014) micro-level reserving model.
+#[derive(serde::Deserialize)]
+struct MicroReservingModelRepr {
+    occurrence_intensities: Vec<f64>,
+    reporting_delay_rate: f64,
+    interim_payment_hazard: f64,
+    settlement_hazard: f64,
+    interim_severity_mu: f64,
+    interim_severity_sigma: f64,
+    settlement_payment_prob: f64,
+    settlement_severity_mu: f64,
+    settlement_severity_sigma: f64,
+}
+
+/// Parametric claim-level micro-reserving model (Antonio & Plat 2014).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "MicroReservingModelRepr")]
 pub struct MicroReservingModel {
     /// Piecewise-constant NHPP occurrence intensities $\lambda_k$ per unit period, length `n_periods`.
     pub occurrence_intensities: Vec<f64>,
@@ -72,6 +87,26 @@ pub struct MicroReservingModel {
     pub settlement_severity_mu: f64,
     /// Lognormal $\sigma \ge 0$ parameter for settlement payments.
     pub settlement_severity_sigma: f64,
+}
+
+impl TryFrom<MicroReservingModelRepr> for MicroReservingModel {
+    type Error = ReservingError;
+
+    fn try_from(r: MicroReservingModelRepr) -> Result<Self, Self::Error> {
+        let model = Self {
+            occurrence_intensities: r.occurrence_intensities,
+            reporting_delay_rate: r.reporting_delay_rate,
+            interim_payment_hazard: r.interim_payment_hazard,
+            settlement_hazard: r.settlement_hazard,
+            interim_severity_mu: r.interim_severity_mu,
+            interim_severity_sigma: r.interim_severity_sigma,
+            settlement_payment_prob: r.settlement_payment_prob,
+            settlement_severity_mu: r.settlement_severity_mu,
+            settlement_severity_sigma: r.settlement_severity_sigma,
+        };
+        model.validate()?;
+        Ok(model)
+    }
 }
 
 impl MicroReservingModel {
@@ -123,6 +158,9 @@ impl MicroReservingModel {
 
     /// Exact theoretical expected total cost per claim from reporting to settlement.
     pub fn expected_claim_severity(&self) -> f64 {
+        if self.validate().is_err() {
+            return f64::NAN;
+        }
         let mean_open_duration = 1.0 / self.settlement_hazard;
         let expected_interim_count = self.interim_payment_hazard * mean_open_duration;
         let mean_interim =
@@ -135,6 +173,9 @@ impl MicroReservingModel {
     /// Exact theoretical expected unreported IBNR claim count over `[0, tau]`
     /// assuming unit-length periods `0..n_periods` and `tau = n_periods as f64`.
     pub fn expected_ibnr_count(&self, valuation_time: f64) -> f64 {
+        if self.validate().is_err() || !valuation_time.is_finite() {
+            return f64::NAN;
+        }
         let rho = self.reporting_delay_rate;
         let mut total = 0.0;
         for (k, &lam) in self.occurrence_intensities.iter().enumerate() {

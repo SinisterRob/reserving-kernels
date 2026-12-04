@@ -127,19 +127,30 @@ fn build_pattern(
     method: SubannualInterpMethod,
     target_ages: &[f64],
     cdfs: Vec<f64>,
-) -> InterpolatedPattern {
-    let pct_reported: Vec<f64> = cdfs.iter().map(|&c| 1.0 / c).collect();
+) -> Result<InterpolatedPattern, ReservingError> {
+    let mut pct_reported = Vec::with_capacity(cdfs.len());
+    for &c in &cdfs {
+        let p = 1.0 / c;
+        if !c.is_finite() || !(c > 0.0) || !p.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        pct_reported.push(p);
+    }
     let mut ldfs = Vec::with_capacity(cdfs.len().saturating_sub(1));
     for k in 0..cdfs.len().saturating_sub(1) {
-        ldfs.push(cdfs[k] / cdfs[k + 1]);
+        let ldf = cdfs[k] / cdfs[k + 1];
+        if !ldf.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        ldfs.push(ldf);
     }
-    InterpolatedPattern {
+    Ok(InterpolatedPattern {
         method,
         ages_months: target_ages.to_vec(),
         cdfs,
         pct_reported,
         ldfs,
-    }
+    })
 }
 
 /// Find bracket index `k` such that `ages[k] <= t <= ages[k + 1]`.
@@ -193,11 +204,7 @@ pub fn interp_linear_cdf(
         }
         cdfs.push(cdf);
     }
-    Ok(build_pattern(
-        SubannualInterpMethod::LinearCdf,
-        target_ages,
-        cdfs,
-    ))
+    build_pattern(SubannualInterpMethod::LinearCdf, target_ages, cdfs)
 }
 
 // ===========================================================================
@@ -238,13 +245,13 @@ pub fn interp_linear_pct_reported(
         if !(p > 0.0) || !p.is_finite() {
             return Err(ReservingError::DivideByZero("percent reported"));
         }
-        cdfs.push(1.0 / p);
+        let cdf = 1.0 / p;
+        if !cdf.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        cdfs.push(cdf);
     }
-    Ok(build_pattern(
-        SubannualInterpMethod::LinearPctReported,
-        target_ages,
-        cdfs,
-    ))
+    build_pattern(SubannualInterpMethod::LinearPctReported, target_ages, cdfs)
 }
 
 // ===========================================================================
@@ -279,11 +286,7 @@ pub fn interp_exponential(
         let ln_cdf = (1.0 - w) * anchor_cdfs[k].ln() + w * anchor_cdfs[k + 1].ln();
         cdfs.push(ln_cdf.exp());
     }
-    Ok(build_pattern(
-        SubannualInterpMethod::Exponential,
-        target_ages,
-        cdfs,
-    ))
+    build_pattern(SubannualInterpMethod::Exponential, target_ages, cdfs)
 }
 
 // ===========================================================================
@@ -433,7 +436,7 @@ pub fn interp_inverse_power(
     }
 
     Ok(InversePowerInterpResult {
-        pattern: build_pattern(SubannualInterpMethod::InversePower, target_ages, cdfs),
+        pattern: build_pattern(SubannualInterpMethod::InversePower, target_ages, cdfs)?,
         a,
         b,
         r_squared,
@@ -499,24 +502,44 @@ pub fn interp_swimon(
     let mut s = Vec::with_capacity(n_seg);
     for k in 0..n_seg {
         let hk = xs[k + 1] - xs[k];
+        let sk = (ys[k + 1] - ys[k]) / hk;
+        if !hk.is_finite() || !(hk > 0.0) || !sk.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         h.push(hk);
-        s.push((ys[k + 1] - ys[k]) / hk);
+        s.push(sk);
     }
 
     // Step 1: Fritsch–Butland weighted harmonic-mean interior tangents for C¹ monotonicity.
+    let h_scale = h
+        .iter()
+        .copied()
+        .fold(0.0_f64, f64::max)
+        .max(f64::MIN_POSITIVE);
     let mut m = vec![0.0; n_knots];
     for k in 1..n_seg {
         if s[k - 1] * s[k] <= 0.0 {
             m[k] = 0.0;
         } else {
-            let w1 = 2.0 * h[k] + h[k - 1];
-            let w2 = h[k] + 2.0 * h[k - 1];
-            m[k] = (w1 + w2) / (w1 / s[k - 1] + w2 / s[k]);
+            let hk = h[k] / h_scale;
+            let hkm1 = h[k - 1] / h_scale;
+            let w1 = 2.0 * hk + hkm1;
+            let w2 = hk + 2.0 * hkm1;
+            let mk = (w1 + w2) / (w1 / s[k - 1] + w2 / s[k]);
+            if !mk.is_finite() {
+                return Err(ReservingError::NotFinite);
+            }
+            m[k] = mk;
         }
     }
 
     // Endpoint tangents via non-centered 3-point formula, clamped for monotonicity/concavity.
-    m[0] = ((2.0 * h[0] + h[1]) * s[0] - h[0] * s[1]) / (h[0] + h[1]);
+    let h0 = h[0] / h_scale;
+    let h1 = h[1] / h_scale;
+    m[0] = ((2.0 * h0 + h1) * s[0] - h0 * s[1]) / (h0 + h1);
+    if !m[0].is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     if m[0] * s[0] <= 0.0 {
         m[0] = 0.0;
     } else if s[0] > 0.0 && m[0] > 2.0 * s[0] {
@@ -524,8 +547,12 @@ pub fn interp_swimon(
     }
 
     let last = n_seg - 1;
-    m[n_knots - 1] =
-        ((2.0 * h[last] + h[last - 1]) * s[last] - h[last] * s[last - 1]) / (h[last] + h[last - 1]);
+    let hl = h[last] / h_scale;
+    let hlm1 = h[last - 1] / h_scale;
+    m[n_knots - 1] = ((2.0 * hl + hlm1) * s[last] - hl * s[last - 1]) / (hl + hlm1);
+    if !m[n_knots - 1].is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     if m[n_knots - 1] * s[last] <= 0.0 {
         m[n_knots - 1] = 0.0;
     } else if s[last] > 0.0 && m[n_knots - 1] > 2.0 * s[last] {
@@ -603,14 +630,14 @@ pub fn interp_swimon(
         if !(p > 0.0) || !p.is_finite() {
             return Err(ReservingError::DivideByZero("SWIMON percent reported"));
         }
-        cdfs.push(1.0 / p);
+        let cdf = 1.0 / p;
+        if !cdf.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        cdfs.push(cdf);
     }
 
-    Ok(build_pattern(
-        SubannualInterpMethod::Swimon,
-        target_ages,
-        cdfs,
-    ))
+    build_pattern(SubannualInterpMethod::Swimon, target_ages, cdfs)
 }
 
 // ===========================================================================
@@ -685,14 +712,14 @@ pub fn interp_spliced_weibull(
         if !(p > 0.0) || !p.is_finite() {
             return Err(ReservingError::DivideByZero("Weibull percent reported"));
         }
-        cdfs.push(1.0 / p);
+        let cdf = 1.0 / p;
+        if !cdf.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        cdfs.push(cdf);
     }
 
-    Ok(build_pattern(
-        SubannualInterpMethod::SplicedWeibull,
-        target_ages,
-        cdfs,
-    ))
+    build_pattern(SubannualInterpMethod::SplicedWeibull, target_ages, cdfs)
 }
 
 // ===========================================================================
@@ -876,9 +903,5 @@ pub fn interp_ivf12(
         cdfs.push(cdf);
     }
 
-    Ok(build_pattern(
-        SubannualInterpMethod::Ivf12,
-        target_ages,
-        cdfs,
-    ))
+    build_pattern(SubannualInterpMethod::Ivf12, target_ages, cdfs)
 }

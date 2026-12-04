@@ -338,6 +338,9 @@ pub unsafe fn incremental_triangle(input: *const Xloper12) -> Result<Triangle, i
     Triangle::from_incremental_rows(&slices).map_err(|_| XLERR_NUM)
 }
 
+/// Maximum allowed cell count for XLL `vector_any` / `matrix` marshalling (1,048,576 cells = 8 MiB).
+const MAX_XLL_CELLS: usize = 1_048_576;
+
 /// Marshal a 1D Excel range (`N × 1` column or `1 × N` row) of arbitrary length `>= 1`.
 pub unsafe fn vector_any(input: *const Xloper12) -> Result<Vec<f64>, i32> {
     // SAFETY: Excel gives the worksheet function a borrowed, tagged XLOPER12.
@@ -361,6 +364,9 @@ pub unsafe fn vector_any(input: *const Xloper12) -> Result<Vec<f64>, i32> {
     let len = (array.rows as usize)
         .checked_mul(array.cols as usize)
         .ok_or(XLERR_VALUE)?;
+    if len > MAX_XLL_CELLS {
+        return Err(XLERR_NUM);
+    }
     // SAFETY: Excel provides `rows * cols` initialized cells, valid until this call returns.
     let cells = unsafe { std::slice::from_raw_parts(array.cells, len) };
     let mut out = Vec::with_capacity(len);
@@ -389,6 +395,9 @@ pub unsafe fn matrix(input: *const Xloper12) -> Result<(usize, usize, Vec<f64>),
     let rows = array.rows as usize;
     let cols = array.cols as usize;
     let total = rows.checked_mul(cols).ok_or(XLERR_VALUE)?;
+    if total > MAX_XLL_CELLS {
+        return Err(XLERR_NUM);
+    }
     // SAFETY: Excel provides `rows * cols` initialized cells, valid until this call returns.
     let cells = unsafe { std::slice::from_raw_parts(array.cells, total) };
     let mut data = Vec::with_capacity(total);
@@ -407,6 +416,14 @@ pub unsafe fn vector(input: *const Xloper12, expected_len: usize) -> Result<Vec<
     // SAFETY: Excel gives the worksheet function a borrowed, tagged XLOPER12.
     let input = unsafe { input.as_ref() }.ok_or(XLERR_VALUE)?;
     if input.kind() != XLTYPE_MULTI {
+        if expected_len == 1 {
+            let v = input.read_number()?;
+            return if v.is_finite() {
+                Ok(vec![v])
+            } else {
+                Err(XLERR_NUM)
+            };
+        }
         return Err(input.read_number().err().unwrap_or(XLERR_VALUE));
     }
     // SAFETY: xltypeMulti selects the array member.
@@ -561,7 +578,14 @@ pub unsafe fn opt_usize(
         return Ok(default);
     }
     let raw = input.read_number()?;
-    if !raw.is_finite() || raw < 0.0 || raw.fract() != 0.0 {
+    let upper_excl = (usize::MAX as u128 + 1) as f64;
+    if !raw.is_finite()
+        || raw < 0.0
+        || raw.fract() != 0.0
+        || raw >= upper_excl
+        || raw < min as f64
+        || raw > max as f64
+    {
         return Err(XLERR_NUM);
     }
     let val = raw as usize;

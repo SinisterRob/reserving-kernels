@@ -511,6 +511,10 @@ pub fn asymmetric_odp_bootstrap(
             } else {
                 (-prev_cum * neg_factors[d], -prev_cum * pos_factors[d])
             };
+            if !pos_mu.is_finite() || !neg_mu.is_finite() || !(pos_mu * inv_phi).is_finite() {
+                valid_iter = false;
+                break;
+            }
             let pos_draw = if pos_mu > 0.0 {
                 sample_process_fast(pos_mu, phi, inv_phi, options.process_distribution, &mut rng)
             } else {

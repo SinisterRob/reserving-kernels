@@ -50,8 +50,24 @@ pub use crate::capital::correlation::{
 /// [`crate::special`] (re-exported here for existing crate-internal callers).
 pub(crate) use crate::special::inv_normal_cdf;
 
+#[derive(serde::Deserialize)]
+struct ImanConoverResultRepr {
+    n_scenarios: usize,
+    n_variables: usize,
+    permutations: Vec<Vec<usize>>,
+    reordered_columns: Vec<Vec<f64>>,
+    effective_latent_correlation: Vec<f64>,
+    #[serde(deserialize_with = "crate::types::deserialize_vec_f64_null_as_nan")]
+    achieved_spearman: Vec<f64>,
+    #[serde(deserialize_with = "crate::types::deserialize_vec_f64_null_as_nan")]
+    achieved_pearson: Vec<f64>,
+    #[serde(default)]
+    repair_frobenius_distance: Option<f64>,
+}
+
 /// Output of [`iman_conover`] batch rank reordering.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "ImanConoverResultRepr")]
 pub struct ImanConoverResult {
     /// Number of scenarios `N`.
     pub n_scenarios: usize,
@@ -78,6 +94,33 @@ pub struct ImanConoverResult {
     pub repair_frobenius_distance: Option<f64>,
 }
 
+impl TryFrom<ImanConoverResultRepr> for ImanConoverResult {
+    type Error = ReservingError;
+
+    fn try_from(r: ImanConoverResultRepr) -> Result<Self, Self::Error> {
+        if r.reordered_columns.len() != r.n_variables
+            || r.permutations.len() != r.n_variables
+            || (r.n_variables == 0 && r.n_scenarios != 0)
+            || r.reordered_columns
+                .iter()
+                .any(|col| col.len() != r.n_scenarios)
+            || r.permutations.iter().any(|p| p.len() != r.n_scenarios)
+        {
+            return Err(ReservingError::ShapeMismatch);
+        }
+        Ok(Self {
+            n_scenarios: r.n_scenarios,
+            n_variables: r.n_variables,
+            permutations: r.permutations,
+            reordered_columns: r.reordered_columns,
+            effective_latent_correlation: r.effective_latent_correlation,
+            achieved_spearman: r.achieved_spearman,
+            achieved_pearson: r.achieved_pearson,
+            repair_frobenius_distance: r.repair_frobenius_distance,
+        })
+    }
+}
+
 impl ImanConoverResult {
     /// Borrow reordered scenario samples for variable `index` as a [`ReserveDistribution`].
     #[inline]
@@ -89,7 +132,12 @@ impl ImanConoverResult {
 
     /// Compute the row-wise portfolio aggregate across all correlated variables (`Σ_k col[k][row]`).
     pub fn aggregate_totals(&self) -> Vec<f64> {
-        let mut totals = vec![0.0; self.n_scenarios];
+        let n = self
+            .reordered_columns
+            .first()
+            .map_or(0, Vec::len)
+            .min(self.n_scenarios);
+        let mut totals = vec![0.0; n];
         for col in &self.reordered_columns {
             for (dst, &val) in totals.iter_mut().zip(col.iter()) {
                 *dst += val;

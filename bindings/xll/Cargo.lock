@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "actuarial-core"
+version = "0.2.1"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -22,14 +29,15 @@ dependencies = [
 
 [[package]]
 name = "reserving-kernels"
-version = "0.7.1"
+version = "0.7.3"
 dependencies = [
+ "actuarial-core",
  "serde",
 ]
 
 [[package]]
 name = "reserving-kernels-xll"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "reserving-kernels",
 ]
