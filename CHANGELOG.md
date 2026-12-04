@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-04
+
+### Changed
+- Depend on published [`actuarial-core`](https://crates.io/crates/actuarial-core) `0.2.1` from crates.io (standalone CI and packaging ready) and aligned `reserving-kernels-xll` to `0.7.3`.
+
+### Fixed (Pass 3 adversarial hardening: XLL FFI, subannual, serde)
+- **Excel XLL FFI (`bindings/xll`)**: capped `vector_any` and `matrix` at `1_048_576` cells before allocation (preventing Excel host OOM abort on full-sheet ranges); rejected out-of-range `f64` values in `opt_usize` instead of saturating to `usize::MAX`; accepted 1-element scalar Excel inputs in `vector()`.
+- **Subannual kernels (`subannual`)**: rejected non-finite `pos_mu` / `pos_mu * inv_phi` in `odp_asymmetric` (preventing silent `0.0` reserve bias); checked reciprocals, ratios, and scale-normalized slopes in `interp` and `stub`; capped `clark_exact` Fisher matrix dimension (`2_048`) and guarded `sigma_sq` / covariance finiteness.
+- **Deserialization invariants**: added `#[serde(try_from)]` validation on `ImanConoverResult` and `MicroReservingModel`, vector-length bounds in `HertigResult::origin_reserve_quantile`, and inherited `LognormalLayerModel` serde validation from `actuarial-core 0.2.1`.
+
 ## [0.7.2] - 2026-12-04
 
 ### Changed
