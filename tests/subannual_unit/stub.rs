@@ -19,6 +19,17 @@ fn stub_methods_match_cdf12_at_12_months() {
 }
 
 #[test]
+fn power_ratio_retains_representable_results_for_extreme_base_factors() {
+    // At six months with a second annual factor of one, sqrt(first^2) equals first.
+    for first in [1e200, 1e-200, 1e-160] {
+        let result = stub_power_ratio(6.0, 2.0, first, 1.0).unwrap();
+        assert!((result.stub_to_12_ldf / first - 1.0).abs() < 5e-13);
+        assert!((result.stub_cdf / (2.0 * first) - 1.0).abs() < 5e-13);
+        assert!((result.pct_reported * (2.0 * first) - 1.0).abs() < 5e-13);
+    }
+}
+
+#[test]
 fn natural_log_is_more_conservative_than_plus12() {
     let cdf_12 = 2.40;
     let cdf_24 = 1.50;
