@@ -124,7 +124,13 @@ pub fn stub_power_ratio(
     let s = stub_age_months.min(12.0);
     let exponent = (12.0 - s) / 12.0;
     let base_factor = ldf_12_24 * (ldf_12_24 / ldf_24_36);
-    let stub_to_12_ldf = base_factor.powf(exponent);
+    let stub_to_12_ldf = if base_factor.is_normal() {
+        base_factor.powf(exponent)
+    } else {
+        // Apply the fractional power before materializing an out-of-range or subnormal base.
+        let log_base_factor = 2.0 * ldf_12_24.ln() - ldf_24_36.ln();
+        (exponent * log_base_factor).exp()
+    };
     let stub_cdf = cdf_12 * stub_to_12_ldf;
     let pct_reported = 1.0 / stub_cdf;
     if !stub_to_12_ldf.is_finite()
