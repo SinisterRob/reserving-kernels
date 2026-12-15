@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-15
+
+### Upgrade guidance
+- Recheck projections that used irregular observation schedules or extreme loss scales. Previously ignored observations, stricter validation and corrected variances can affect reserves and uncertainty estimates.
+- Check fit status and worksheet errors when recalculating models. Some seeded stochastic results also change. Keep the previous inputs and seeds for comparison.
+
 ### Added
 - Use `Triangle::staircase_view()` to verify that a raw square solver can use all observations. The existing `view()` method still returns raw dimensions and data.
 - Compare eight R and five Python estimates with the current Rust build using `scripts/verify_parity.py`. Export fixture cells, results and Clark fit diagnostics as JSON.
