@@ -1,7 +1,7 @@
 use reserving_kernels::datasets::genins;
 #[allow(unused_imports)]
 use reserving_kernels::prelude::*;
-use reserving_kernels::stochastic::bootstrap_odp::bootstrap_odp_cdr;
+use reserving_kernels::stochastic::bootstrap_odp::{MAX_BOOTSTRAP_ITERATIONS, bootstrap_odp_cdr};
 use reserving_kernels::stochastic::merz_wuthrich;
 use reserving_kernels::types::Triangle;
 
@@ -258,6 +258,28 @@ fn odp_one_year_runoff_reuses_rollforward_and_matches_bootstrap_odp_cdr() {
         rel_sd
     );
     assert!(odp_res.adverse_development_summary.std_dev < odp_res.lifetime_reserve_summary.std_dev);
+}
+
+#[test]
+fn mack_runoff_checks_trial_count_before_allocating() {
+    let tri = small_integer_triangle();
+    for count in [usize::MAX, MAX_BOOTSTRAP_ITERATIONS + 1, 0] {
+        assert_eq!(
+            mack_one_year_runoff(&tri.view(), count, 42),
+            Err(ReservingError::InvalidIterations)
+        );
+    }
+}
+
+#[test]
+fn odp_runoff_checks_trial_count_before_allocating() {
+    let tri = small_integer_triangle();
+    for count in [usize::MAX, MAX_BOOTSTRAP_ITERATIONS + 1, 0] {
+        assert_eq!(
+            odp_one_year_runoff(&tri.view(), 1.0, OdpBootstrapOptions::shapland(count, 42)),
+            Err(ReservingError::InvalidIterations)
+        );
+    }
 }
 
 #[test]

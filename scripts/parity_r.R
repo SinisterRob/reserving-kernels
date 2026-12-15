@@ -7,7 +7,10 @@
 # mismatch. Timings are informational only and include R interpreter overhead.
 #
 # Usage:
-#   Rscript scripts/parity_r.R [--skip-timings]
+#   Rscript scripts/parity_r.R [--skip-timings] [--report PATH]
+#   The optional machine-readable report also requires jsonlite.
+
+args <- commandArgs(trailingOnly = TRUE)
 
 if (!requireNamespace("ChainLadder", quietly = TRUE)) {
   message("ERROR: R package `ChainLadder` is not installed (install.packages('ChainLadder')).")
@@ -36,7 +39,10 @@ reference <- list(
 )
 
 failures <- character(0)
+values <- list()
 check <- function(key, actual) {
+  stopifnot(length(actual) == 1L, is.numeric(actual), is.null(values[[key]]))
+  values[[key]] <<- unname(actual)
   ref <- reference[[key]]
   rel_err <- abs(actual - ref[1]) / abs(ref[1])
   ok <- is.finite(rel_err) && rel_err <= ref[2]
@@ -77,10 +83,31 @@ clark_gen <- ClarkLDF(GenIns, G = "loglogistic")
 check("clark_ll_genins_reserve", clark_gen$Total$FutureValue)
 
 glm_gen <- glmReserve(GenIns, var.power = 1)
-check("glm_odp_genins_reserve", glm_gen$summary["Total", "IBNR"])
+total_row <- which(tolower(rownames(glm_gen$summary)) == "total")
+stopifnot(length(total_row) == 1L)
+check("glm_odp_genins_reserve", glm_gen$summary[total_row, "IBNR"])
 # Column is labelled "S.E" or "S.E." depending on ChainLadder release.
 se_col <- grep("^S\\.E", colnames(glm_gen$summary), value = TRUE)[1]
-check("glm_odp_genins_se", glm_gen$summary["Total", se_col])
+check("glm_odp_genins_se", glm_gen$summary[total_row, se_col])
+stopifnot(setequal(names(values), names(reference)))
+
+if ("--report" %in% args) {
+  path <- args[match("--report", args) + 1L]
+  stopifnot(!is.na(path), nzchar(path))
+  report <- list(
+    version = as.character(utils::packageVersion("ChainLadder")),
+    fixtures = list(raa = unclass(RAA), genins = unclass(GenIns)),
+    values = values,
+    clark = list(
+      omega = unname(clark_gen$PAR[["omega"]]),
+      theta_years = unname(clark_gen$PAR[["theta"]]),
+      # ChainLadder 0.2.21 returns NULL on nonzero optim convergence codes.
+      converged = !is.null(clark_gen),
+      evaluations = as.list(clark_gen$counts)
+    )
+  )
+  jsonlite::write_json(report, path, digits = NA, auto_unbox = TRUE, na = "null", null = "null")
+}
 
 # Deterministic n x n cumulative triangle matching benches/common/mod.rs.
 synthetic_cumulative_triangle <- function(n) {
@@ -95,7 +122,7 @@ synthetic_cumulative_triangle <- function(n) {
   as.triangle(mat)
 }
 
-if (!("--skip-timings" %in% commandArgs(trailingOnly = TRUE))) {
+if (!("--skip-timings" %in% args)) {
   tri40 <- synthetic_cumulative_triangle(40L)
   cat("\n=== Median Single-Threaded Timings (include interpreter overhead) ===\n")
   cat(sprintf("Volume-Weighted LDFs (40x40):        %.1f us\n", bench_us(ata(tri40), 50L)))

@@ -42,7 +42,8 @@
 //! buffer *contents*: a non-finite or negative value in any observed
 //! (staircase) triangle cell, a non-finite or non-positive LDF read from the
 //! LDF buffer, and a non-finite or negative premium / expected ultimate.
-//! On invalid input the affected output buffers are cleared to `NaN` so stale
+//! Unrepresentable factors and projection outputs also return an error.
+//! On error the affected output buffers are cleared to `NaN` so stale
 //! results from an earlier call cannot be mistaken for fresh output.
 //!
 //! # Panics
@@ -80,7 +81,7 @@ static mut SE: [f64; N_MAX] = [0.0; N_MAX];
 static mut SIG: [f64; N_MAX] = [0.0; N_MAX];
 static mut INT: [f64; N_MAX] = [0.0; N_MAX];
 static mut SLP: [f64; N_MAX] = [0.0; N_MAX];
-static mut MACK_TOTAL_RESERVE: f64 = f64::NAN;
+static mut MACK_TOTAL_RESERVE: Option<(usize, f64)> = None;
 
 #[cfg(not(target_arch = "wasm32"))]
 static NATIVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -125,6 +126,11 @@ fn ldf_export(n: u32, select: impl Fn(&TriangleView<'_>) -> Vec<f64>) -> i32 {
                 return RK_STATUS_ERR;
             }
             let v = select(&view_of(&packed, n));
+            if !valid_factors(&v) {
+                // SAFETY: Guarded exclusive write on an undefined link.
+                unsafe { write_ldf(&[]) };
+                return RK_STATUS_ERR;
+            }
             // SAFETY: Guarded exclusive access to static output buffer `LDF`.
             unsafe { write_ldf(&v) }
             i32::try_from(v.len()).unwrap_or(RK_STATUS_ERR)
@@ -169,6 +175,11 @@ fn valid_triangle(packed: &[f64], n: usize) -> bool {
 /// `true` iff every factor is finite and strictly positive (LDF inputs).
 fn valid_factors(values: &[f64]) -> bool {
     values.iter().all(|v| v.is_finite() && *v > 0.0)
+}
+
+fn valid_projection(cdf: &[f64], ultimate: &[f64], reserve: &[f64]) -> bool {
+    crate::validate::validate_cdfs(cdf, "CDF").is_ok()
+        && ultimate.iter().chain(reserve).all(|v| v.is_finite())
 }
 
 /// `true` iff every value is finite and non-negative (premium / expected ultimates).
@@ -335,12 +346,12 @@ pub extern "C" fn rk_cdf_compute(n: u32, tail: f64) -> u32 {
             }
             // SAFETY: `LDF` has length `N_MAX` and `n - 1 < N_MAX`.
             let ldf_slice = unsafe { read_buf(core::ptr::addr_of!(LDF).cast(), n - 1) };
-            if !valid_factors(&ldf_slice) {
+            let cdf = ldf::cdf_from_ldf(&ldf_slice, tail);
+            if !valid_factors(&ldf_slice) || crate::validate::validate_cdfs(&cdf, "CDF").is_err() {
                 // SAFETY: Guarded exclusive write; clears stale CDF output on invalid input.
                 unsafe { write_cdf(&[]) };
                 return 0;
             }
-            let cdf = ldf::cdf_from_ldf(&ldf_slice, tail);
             // SAFETY: Guarded exclusive access to static output buffer `CDF`.
             unsafe { write_cdf(&cdf) }
             cdf.len() as u32
@@ -378,6 +389,15 @@ pub extern "C" fn rk_chain_ladder(n: u32, tail: f64) -> u32 {
             }
             let cl = chain_ladder::project_unchecked(&view_of(&packed, n), &ldf_slice, tail);
             let cdf = ldf::cdf_from_ldf(&ldf_slice, tail);
+            if !valid_projection(&cdf, &cl.ultimates, &cl.reserves) {
+                // SAFETY: Guarded exclusive write on projection overflow.
+                unsafe {
+                    write_ult(&[]);
+                    write_res(&[]);
+                    write_cdf(&[]);
+                }
+                return 0;
+            }
             // SAFETY: Guarded exclusive access to static output buffers.
             unsafe {
                 write_ult(&cl.ultimates);
@@ -424,6 +444,15 @@ pub extern "C" fn rk_bf(n: u32, tail: f64) -> u32 {
             }
             let r = bf::project_unchecked(&view_of(&packed, n), &ldf_slice, tail, &exp_slice);
             let cdf = ldf::cdf_from_ldf(&ldf_slice, tail);
+            if !valid_projection(&cdf, &r.ultimates, &r.reserves) {
+                // SAFETY: Guarded exclusive write on projection overflow.
+                unsafe {
+                    write_ult(&[]);
+                    write_res(&[]);
+                    write_cdf(&[]);
+                }
+                return 0;
+            }
             // SAFETY: Guarded exclusive access to static output buffers.
             unsafe {
                 write_ult(&r.ultimates);
@@ -528,6 +557,19 @@ pub extern "C" fn rk_cape_cod(n: u32, tail: f64) -> f64 {
             let (elr, r) =
                 cape_cod::project_unchecked(&view_of(&packed, n), &ldf_slice, tail, &prem_slice);
             let cdf = ldf::cdf_from_ldf(&ldf_slice, tail);
+            if !elr.is_finite()
+                || !valid_nonnegative(&r.expected_ultimate)
+                || !valid_projection(&cdf, &r.ultimates, &r.reserves)
+            {
+                // SAFETY: Guarded exclusive write on projection overflow.
+                unsafe {
+                    write_ult(&[]);
+                    write_res(&[]);
+                    write_cdf(&[]);
+                    write_buf(core::ptr::addr_of_mut!(EXP).cast(), &[]);
+                }
+                return f64::NAN;
+            }
             // SAFETY: Guarded exclusive access to static output buffers.
             unsafe {
                 write_ult(&r.ultimates);
@@ -558,7 +600,11 @@ pub extern "C" fn rk_brosius(n: u32, tail: f64) -> u32 {
                 return 0;
             };
             let packed = tri_packed(n);
-            if !valid_triangle(&packed, n) {
+            let Ok(r) = brosius::project_with_policy(
+                &view_of(&packed, n),
+                tail,
+                crate::validate::MonotonicityPolicy::AllowNegativeIncrements,
+            ) else {
                 // SAFETY: Guarded exclusive write; clears stale outputs on invalid input.
                 unsafe {
                     write_buf(core::ptr::addr_of_mut!(INT).cast(), &[]);
@@ -567,8 +613,7 @@ pub extern "C" fn rk_brosius(n: u32, tail: f64) -> u32 {
                     write_res(&[]);
                 }
                 return 0;
-            }
-            let r = brosius::project_unchecked(&view_of(&packed, n), tail);
+            };
             // SAFETY: Guarded exclusive access to static output buffers.
             unsafe {
                 write_buf(core::ptr::addr_of_mut!(INT).cast(), &r.intercept);
@@ -590,6 +635,9 @@ pub extern "C" fn rk_brosius(n: u32, tail: f64) -> u32 {
 pub extern "C" fn rk_mack(n: u32, tail: f64) -> f64 {
     std::panic::catch_unwind(|| {
         with_wasm_guard(|| {
+            // SAFETY: Guarded exclusive write. Invalidate the last result
+            // before validation so a failed fit cannot leave a cached total.
+            unsafe { *core::ptr::addr_of_mut!(MACK_TOTAL_RESERVE) = None };
             let Some(n) = checked_n(n).filter(|_| valid_tail(tail)) else {
                 // SAFETY: Guarded exclusive write; clears stale outputs on invalid input.
                 unsafe {
@@ -599,7 +647,6 @@ pub extern "C" fn rk_mack(n: u32, tail: f64) -> f64 {
                     write_buf(core::ptr::addr_of_mut!(SE).cast(), &[]);
                     write_buf(core::ptr::addr_of_mut!(SIG).cast(), &[]);
                     write_cdf(&[]);
-                    *core::ptr::addr_of_mut!(MACK_TOTAL_RESERVE) = f64::NAN;
                 }
                 return f64::NAN;
             };
@@ -613,7 +660,6 @@ pub extern "C" fn rk_mack(n: u32, tail: f64) -> f64 {
                     write_buf(core::ptr::addr_of_mut!(SE).cast(), &[]);
                     write_buf(core::ptr::addr_of_mut!(SIG).cast(), &[]);
                     write_cdf(&[]);
-                    *core::ptr::addr_of_mut!(MACK_TOTAL_RESERVE) = f64::NAN;
                 }
                 return f64::NAN;
             };
@@ -626,7 +672,7 @@ pub extern "C" fn rk_mack(n: u32, tail: f64) -> f64 {
                 write_buf(core::ptr::addr_of_mut!(SIG).cast(), &r.sigma_sq);
                 let cdf = ldf::cdf_from_ldf(&r.ldf, tail);
                 write_cdf(&cdf);
-                *core::ptr::addr_of_mut!(MACK_TOTAL_RESERVE) = r.total_reserve;
+                *core::ptr::addr_of_mut!(MACK_TOTAL_RESERVE) = Some((n, r.total_reserve));
             }
             r.total_standard_error
         })
@@ -634,11 +680,13 @@ pub extern "C" fn rk_mack(n: u32, tail: f64) -> f64 {
     .unwrap_or(f64::NAN)
 }
 
-/// Returns the total reserve after the last Mack call.
+/// Returns the last Mack total if the call succeeded at dimension `n`, otherwise NaN.
 #[unsafe(no_mangle)]
-pub extern "C" fn rk_mack_total_reserve(_n: u32) -> f64 {
+pub extern "C" fn rk_mack_total_reserve(n: u32) -> f64 {
     with_wasm_guard(|| {
         // SAFETY: Guarded read of initialized static scalar `MACK_TOTAL_RESERVE`.
         unsafe { *core::ptr::addr_of!(MACK_TOTAL_RESERVE) }
+            .filter(|(size, _)| Some(*size) == checked_n(n))
+            .map_or(f64::NAN, |(_, total)| total)
     })
 }

@@ -20,8 +20,8 @@ use crate::preprocessing::ragged::{
 };
 use crate::subannual::grid::AsymmetricAgeGrid;
 use crate::validate::{
-    MonotonicityPolicy, validate_nonnegative_finite_slice, validate_positive_finite_slice,
-    validate_tail_with_policy,
+    MonotonicityPolicy, validate_cdfs, validate_nonnegative_finite_slice,
+    validate_positive_finite_slice, validate_tail_with_policy,
 };
 
 /// Result of [`asymmetric_chain_ladder`] on a rectangular/staggered triangle.
@@ -209,6 +209,7 @@ pub fn asymmetric_chain_ladder(
 
     let mut cdfs = vec![0.0; n_d];
     cdfs_from_ldfs(&ldfs, tail, &mut cdfs);
+    validate_cdfs(&cdfs, "asymmetric CDF")?;
 
     let mut latest = Vec::with_capacity(n_o);
     let mut latest_dev_indices = Vec::with_capacity(n_o);
@@ -305,7 +306,7 @@ pub fn interim_bf(
         return Err(ReservingError::ShapeMismatch);
     }
     validate_nonnegative_finite_slice(latest)?;
-    validate_positive_finite_slice(cdfs_at_origin, "origin CDF")?;
+    validate_cdfs(cdfs_at_origin, "origin CDF")?;
     validate_nonnegative_finite_slice(full_period_expected_ultimate)?;
     validate_positive_finite_slice(exposure_fractions, "exposure_fractions")?;
     if exposure_fractions.iter().any(|&e| e > 1.0 + 1e-9) {
@@ -336,11 +337,11 @@ pub fn interim_bf(
         exposure_fractions: exposure_fractions.to_vec(),
         earned_expected_ultimate,
         pct_reported,
-        ibnr: ibnr.clone(),
-        ultimates: ultimates.clone(),
-        total_latest: latest.iter().sum(),
-        total_ibnr: ibnr.iter().sum(),
-        total_ultimate: ultimates.iter().sum(),
+        total_latest: finite_total(latest)?,
+        total_ibnr: finite_total(&ibnr)?,
+        total_ultimate: finite_total(&ultimates)?,
+        ibnr,
+        ultimates,
     })
 }
 
@@ -392,7 +393,7 @@ pub fn interim_cape_cod(
         return Err(ReservingError::ShapeMismatch);
     }
     validate_nonnegative_finite_slice(latest)?;
-    validate_positive_finite_slice(cdfs_at_origin, "origin CDF")?;
+    validate_cdfs(cdfs_at_origin, "origin CDF")?;
     validate_positive_finite_slice(full_period_premium, "premium")?;
     validate_positive_finite_slice(exposure_fractions, "exposure_fractions")?;
     if exposure_fractions.iter().any(|&e| e > 1.0 + 1e-9) {
@@ -410,12 +411,15 @@ pub fn interim_cape_cod(
         used_up_premium.push(uup);
     }
 
-    let total_latest: f64 = latest.iter().sum();
-    let total_uup: f64 = used_up_premium.iter().sum();
-    if !(total_uup > 0.0) || !total_uup.is_finite() {
+    let total_latest = finite_total(latest)?;
+    let total_uup = finite_total(&used_up_premium)?;
+    if total_uup <= 0.0 {
         return Err(ReservingError::DivideByZero("used-up premium"));
     }
     let elr = total_latest / total_uup;
+    if !elr.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
 
     let mut ibnr = Vec::with_capacity(n);
     let mut ultimates = Vec::with_capacity(n);
@@ -433,10 +437,18 @@ pub fn interim_cape_cod(
         earned_premium,
         used_up_premium,
         elr,
-        ibnr: ibnr.clone(),
-        ultimates: ultimates.clone(),
         total_latest,
-        total_ibnr: ibnr.iter().sum(),
-        total_ultimate: ultimates.iter().sum(),
+        total_ibnr: finite_total(&ibnr)?,
+        total_ultimate: finite_total(&ultimates)?,
+        ibnr,
+        ultimates,
     })
+}
+
+fn finite_total(values: &[f64]) -> Result<f64, ReservingError> {
+    let total: f64 = values.iter().sum();
+    if !total.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
+    Ok(total)
 }

@@ -98,7 +98,7 @@ pub(crate) unsafe extern "system" fn rk_xll_project_triangle(
             .map_err(|_| XLERR_NUM)?;
         let n_origins = tri.n_origins();
         let n_devs = tri.n_devs();
-        let has_tail = (factors.tail - 1.0).abs() > 1e-12;
+        let has_tail = factors.tail != 1.0;
         let out_cols = if has_tail { n_devs + 1 } else { n_devs };
         let counts = tri.observed_counts();
         let mut out = Vec::with_capacity(n_origins * out_cols);
@@ -194,7 +194,7 @@ pub(crate) unsafe extern "system" fn rk_xll_cashflows(
             .and_then(|f| f.with_tail(tail_spec))
             .map_err(|_| XLERR_NUM)?;
         let n_devs = tri.n_devs();
-        let has_tail = (factors.tail - 1.0).abs() > 1e-12;
+        let has_tail = factors.tail != 1.0;
         let counts = tri.observed_counts();
 
         // Find maximum future calendar offset needed.
@@ -230,7 +230,7 @@ pub(crate) unsafe extern "system" fn rk_xll_cashflows(
         let mut rows = Vec::with_capacity(max_steps);
         for (idx, payment) in calendar_payments.into_iter().enumerate() {
             cum += payment;
-            let pct = if total_reserve.abs() > 1e-12 {
+            let pct = if total_reserve != 0.0 {
                 cum / total_reserve
             } else {
                 1.0

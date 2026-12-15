@@ -4,13 +4,8 @@ on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+*"
+  # Manual runs build and verify the artifacts, even when run on a tag.
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: "Verify release checks, WASM and Excel XLL builds, and cargo package without publishing"
-        required: false
-        default: true
-        type: boolean
 
 permissions:
   contents: read
@@ -32,7 +27,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
-      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -44,18 +38,7 @@ jobs:
         id: meta
         shell: bash
         run: |
-          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-            if [[ "$TAG" != "v${VERSION}" ]]; then
-              echo "::error::Tag ${TAG} does not match Cargo.toml version v${VERSION}"
-              exit 1
-            fi
-          else
-            echo "tag=v${VERSION}-dryrun" >> "$GITHUB_OUTPUT"
-          fi
+          python3 scripts/release.py verify >> "$GITHUB_OUTPUT"
 
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --no-default-features -- -D warnings
@@ -67,7 +50,7 @@ jobs:
       - run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: "-D warnings"
-      - run: cargo package
+      - run: cargo package --locked
 
   build-wasm:
     name: Build & Verify WASM Artifact
@@ -92,7 +75,7 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "z"
           CARGO_PROFILE_RELEASE_STRIP: "symbols"
-        run: cargo build --release --target wasm32-unknown-unknown --features wasm
+        run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
 
       - name: Optimize, smoke-test, and checksum WASM artifact
         env:
@@ -129,12 +112,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings/xll
-      - run: cargo test --manifest-path bindings/xll/Cargo.toml
+      - run: cargo test --locked --manifest-path bindings/xll/Cargo.toml
       - name: Build and stage Excel add-in
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          cargo build --manifest-path bindings/xll/Cargo.toml --release
+          cargo build --locked --manifest-path bindings/xll/Cargo.toml --release
           Copy-Item bindings/xll/target/release/reserving_kernels_xll.dll "reserving-kernels-$env:VERSION-windows-x64.xll"
       - uses: actions/upload-artifact@v7
         with:
@@ -146,7 +129,7 @@ jobs:
   github-release:
     name: Publish GitHub Release
     needs: [verify, build-wasm, build-xll]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -169,89 +152,30 @@ jobs:
         working-directory: dist
         run: sha256sum ./*.wasm ./*.wasm.gz ./*.xll > SHA256SUMS.txt
 
-      - name: Create or update GitHub Release
+      - name: Publish assets and retire older GitHub releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.verify.outputs.tag }}
-        run: |
-          EXTRA_FLAGS=()
-          if [[ "$TAG" == *-* ]]; then
-            EXTRA_FLAGS+=(--prerelease)
-          fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
-            gh release create "$TAG" dist/* --generate-notes "${EXTRA_FLAGS[@]}"
-          fi
-
-          # On stable releases, prune older GitHub Releases so only the latest
-          # release remains listed (git tags are preserved).
-          if [[ "$TAG" != *-* ]]; then
-            OLD_RELEASES="$(gh release list --limit 100 --json tagName --jq ".[] | select(.tagName != \"$TAG\") | .tagName")"
-            for old_tag in $OLD_RELEASES; do
-              echo "Deleting older GitHub Release: ${old_tag}"
-              gh release delete "$old_tag" --yes
-            done
-          fi
+        run: python3 scripts/release.py github
 
   publish-crates:
     name: Publish to crates.io
     needs: [verify, github-release]
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      # Publish the new stable version and auto-yank all older active versions
-      # so only the latest release remains active on crates.io.
-      - name: Publish crate to crates.io and yank older versions
+      - name: Publish crate and yank older versions
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-          VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
-            {
-              echo "### crates.io publish skipped"
-              echo "Set the \`CARGO_REGISTRY_TOKEN\` repository secret (scopes: \`publish-new\`, \`publish-update\`, \`yank\`) to enable automatic crates.io publishing and auto-yanking on stable \`v*\` tags."
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "CARGO_REGISTRY_TOKEN not configured; skipping crates.io publish."
+          if [[ -z "$CARGO_REGISTRY_TOKEN" ]]; then
+            echo "### crates.io publish skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "Configure CARGO_REGISTRY_TOKEN with publish-update and yank scopes." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-
-          # Fetch existing versions from crates.io (with required User-Agent).
-          CRATE_JSON="$(curl -fsSL -H "User-Agent: reserving-kernels-release-bot (https://github.com/SinisterRob/reserving-kernels)" \
-            "https://crates.io/api/v1/crates/reserving-kernels" 2>/dev/null || echo '{"versions":[]}')"
-
-          ALREADY_PUBLISHED="$(python3 -c '
-          import json, os, sys
-          data = json.loads(sys.stdin.read())
-          target = os.environ["VERSION"]
-          print("true" if any(v.get("num") == target for v in data.get("versions", [])) else "false")
-          ' <<< "$CRATE_JSON")"
-
-          if [ "$ALREADY_PUBLISHED" = "true" ]; then
-            echo "reserving-kernels ${VERSION} is already published on crates.io; skipping publish."
-          else
-            cargo publish
-          fi
-
-          # Auto-yank all older active versions after the new release is live.
-          OLDER_ACTIVE="$(python3 -c '
-          import json, os, sys
-          data = json.loads(sys.stdin.read())
-          target = os.environ["VERSION"]
-          for v in data.get("versions", []):
-              num = v.get("num")
-              if num and num != target and not v.get("yanked", False):
-                  print(num)
-          ' <<< "$CRATE_JSON")"
-
-          for old_ver in $OLDER_ACTIVE; do
-            echo "Yanking older crates.io release: reserving-kernels ${old_ver}"
-            cargo yank --version "$old_ver"
-          done
+          python3 scripts/release.py crates

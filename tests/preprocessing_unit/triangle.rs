@@ -15,6 +15,8 @@ fn latest_diagonal_conversions_and_age_to_age_work() {
     assert_eq!(link_count(3, 0), 2);
     assert_eq!(link_count(3, 1), 1);
     assert_eq!(link_count(3, 2), 0);
+    assert_eq!(link_count(3, usize::MAX), 0);
+    assert_eq!(link_count(usize::MAX, usize::MAX - 1), 0);
 
     let inc = cumulative_to_incremental(&v);
     let inc_view = TriangleView {

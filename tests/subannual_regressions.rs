@@ -23,6 +23,34 @@ use reserving_kernels::validate::MonotonicityPolicy;
 const ANNUAL_AGES: [f64; 5] = [12.0, 24.0, 36.0, 48.0, 60.0];
 const ANNUAL_CDFS: [f64; 5] = [2.50, 1.45, 1.18, 1.06, 1.00];
 
+#[test]
+fn interim_projections_reject_unrepresentable_outputs() {
+    let big = f64::MAX;
+    for project in [
+        interim_bf(&[big], &[2.0], &[big], &[1.0]).unwrap_err(),
+        interim_bf(&[1.0], &[1e-310], &[0.0], &[1.0]).unwrap_err(),
+        interim_bf(&[big, big], &[1.0; 2], &[0.0; 2], &[1.0; 2]).unwrap_err(),
+        interim_cape_cod(&[big], &[2.0], &[1.0], &[1.0]).unwrap_err(),
+        interim_cape_cod(&[big, big], &[1.0; 2], &[1.0; 2], &[1.0; 2]).unwrap_err(),
+    ] {
+        assert_eq!(project, ReservingError::NotFinite);
+    }
+    let release = interim_bf(&[100.0], &[0.8], &[40.0], &[0.5]).unwrap();
+    assert_eq!(release.total_ibnr, -5.0);
+}
+
+#[test]
+fn grid_rejects_unrepresentable_shapes_and_calendar_values() {
+    assert!(asymmetric_age_grid(usize::MAX, 1, 12.0, 12.0, 12.0, None).is_err());
+    assert!(asymmetric_age_grid(1, 2, 12.0, f64::MAX, f64::MAX, None).is_err());
+    assert!(asymmetric_age_grid(1, 2, 12.0, 1e-310, 12.0, None).is_err());
+    assert!(asymmetric_age_grid(2, 1, f64::MAX, 12.0, 12.0, None).is_err());
+    assert_eq!(
+        stub_average_age_weighted(6.0, 3.0, &[f64::MAX; 2]).unwrap(),
+        3.0
+    );
+}
+
 fn assert_close(got: f64, expected: f64, tol: f64, what: &str) {
     assert!(
         (got - expected).abs() <= tol,

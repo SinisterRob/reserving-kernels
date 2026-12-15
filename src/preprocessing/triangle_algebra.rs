@@ -12,10 +12,10 @@ use crate::error::ReservingError;
 pub const fn is_observed_right_triangle(
     origin_idx: usize,
     dev_idx: usize,
-    _n_origin: usize,
+    n_origin: usize,
     n_dev: usize,
 ) -> bool {
-    origin_idx + dev_idx < n_dev
+    origin_idx < n_origin && dev_idx < n_dev && origin_idx < n_dev - dev_idx
 }
 
 /// Convert one cumulative row to incremental values.

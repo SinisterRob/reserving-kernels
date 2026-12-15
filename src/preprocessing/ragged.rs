@@ -19,7 +19,11 @@ fn fill_links(
     out: &mut [f64],
     average: impl Fn(&[LinkPair]) -> f64,
 ) {
-    if cum.len() != n_o * n_d || counts.len() != n_o || out.len() != n_d.saturating_sub(1) {
+    if n_o.checked_mul(n_d) != Some(cum.len())
+        || counts.len() != n_o
+        || counts.iter().any(|&width| width > n_d)
+        || out.len() != n_d.saturating_sub(1)
+    {
         out.fill(f64::NAN);
         return;
     }

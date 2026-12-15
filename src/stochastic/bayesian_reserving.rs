@@ -29,7 +29,10 @@ use crate::linalg::{
     cholesky_lower, cholesky_solve, invert_spd, jacobi_eigen_symmetric, quad_form,
     solve_lower_into, solve_upper_transpose_into,
 };
-use crate::stochastic::bootstrap_odp::{DeterministicRng, MAX_BOOTSTRAP_ITERATIONS};
+use crate::stochastic::bootstrap_odp::{
+    DeterministicRng, MAX_BOOTSTRAP_ITERATIONS, try_sample_buffer,
+};
+use crate::stochastic::odp_tridiagonal::SmallBuf;
 use crate::types::TriangleView;
 use crate::validate::validate_triangle;
 
@@ -142,7 +145,7 @@ fn fit_odp_map(
     let eval_log_post = |th: &[f64]| -> f64 {
         let mut ll = 0.0;
         for &(i, j, y) in obs {
-            let eta = (th[i] + if j == 0 { 0.0 } else { th[n + j - 1] }).clamp(-40.0, 40.0);
+            let eta = th[i] + if j == 0 { 0.0 } else { th[n + j - 1] };
             ll += y * eta - eta.exp();
         }
         let mut prior = 0.0;
@@ -165,7 +168,7 @@ fn fit_odp_map(
             neg_hess[k * p + k] = prior_prec;
         }
         for &(i, j, y) in obs {
-            let eta = (theta[i] + if j == 0 { 0.0 } else { theta[n + j - 1] }).clamp(-40.0, 40.0);
+            let eta = theta[i] + if j == 0 { 0.0 } else { theta[n + j - 1] };
             let mu = eta.exp();
             let diff = (y - mu) / phi;
             let w = mu / phi;
@@ -180,6 +183,9 @@ fn fit_odp_map(
             }
         }
 
+        if grad.iter().chain(&neg_hess).any(|v| !v.is_finite()) {
+            return Err(ReservingError::NotFinite);
+        }
         let grad_inf = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
         if grad_inf < tol {
             converged = true;
@@ -198,6 +204,9 @@ fn fit_odp_map(
         };
 
         let f0 = eval_log_post(&theta);
+        if !f0.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         let dir_deriv: f64 = grad.iter().zip(step.iter()).map(|(g, s)| g * s).sum();
         // Near the mode the predicted ascent (Newton decrement) drops below
         // the rounding of the objective (large increments / dispersions), so
@@ -235,7 +244,7 @@ fn fit_odp_map(
         neg_hess[k * p + k] = prior_prec;
     }
     for &(i, j, _) in obs {
-        let eta = (theta[i] + if j == 0 { 0.0 } else { theta[n + j - 1] }).clamp(-40.0, 40.0);
+        let eta = theta[i] + if j == 0 { 0.0 } else { theta[n + j - 1] };
         let w = eta.exp() / phi;
         neg_hess[i * p + i] += w;
         if j > 0 {
@@ -246,10 +255,14 @@ fn fit_odp_map(
         }
     }
 
+    let log_post = eval_log_post(&theta);
+    if !log_post.is_finite() || neg_hess.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
     Ok(OdpMapFit {
-        log_post: eval_log_post(&theta),
         theta,
         neg_hess,
+        log_post,
         converged,
     })
 }
@@ -327,17 +340,23 @@ pub fn bayesian_odp_laplace(
     }
 
     // Pearson dispersion at a MAP estimate.
-    let pearson_phi = |theta: &[f64]| -> f64 {
+    let pearson_phi = |theta: &[f64]| -> Result<f64, ReservingError> {
         let mut pearson_chi2 = 0.0;
         for &(i, j, y) in &obs {
             let eta = theta[i] + if j == 0 { 0.0 } else { theta[n + j - 1] };
-            let mu = eta.clamp(-40.0, 40.0).exp();
-            if mu > 0.0 {
-                pearson_chi2 += (y - mu).powi(2) / mu;
+            let mu = eta.exp();
+            if !mu.is_finite() || mu == 0.0 {
+                return Err(ReservingError::NotFinite);
             }
+            let diff = y - mu;
+            pearson_chi2 += (diff / mu) * diff;
         }
-        (pearson_chi2 / (n_obs - p) as f64).max(1e-12)
+        if !pearson_chi2.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        Ok((pearson_chi2 / (n_obs - p) as f64).max(1e-12))
     };
+
     // Joint fixed point of (θ_MAP, φ_hat) at a given prior precision, starting
     // from the φ = 1 MAP: φ only rescales the likelihood relative to the prior.
     let phi_fixed_point =
@@ -354,7 +373,7 @@ pub fn bayesian_odp_laplace(
                 options.tolerance,
             )?;
             for _ in 0..PHI_FIXED_POINT_MAX_ITER {
-                let next = pearson_phi(&fit.theta);
+                let next = pearson_phi(&fit.theta)?;
                 let done = (next - phi).abs() <= PHI_FIXED_POINT_RTOL * phi;
                 phi = next;
                 fit = fit_odp_map(
@@ -373,8 +392,11 @@ pub fn bayesian_odp_laplace(
             }
             Ok((fit, phi, fixed_point_converged))
         };
-    let init_prec = 1.0 / (options.prior_sd * options.prior_sd);
-    let (_, phi, _) = phi_fixed_point(init_prec, 1.0)?;
+    let init_prec = options.prior_sd.recip().powi(2);
+    if !init_prec.is_finite() || init_prec == 0.0 {
+        return Err(ReservingError::NotFinite);
+    }
+    let (initial_fit, phi, initial_fixed) = phi_fixed_point(init_prec, 1.0)?;
 
     // Optional Empirical Bayes selection of prior_sd via golden-section search.
     let prior_sd = if options.empirical_bayes {
@@ -416,28 +438,38 @@ pub fn bayesian_odp_laplace(
         options.prior_sd
     };
 
-    let prior_prec = 1.0 / (prior_sd * prior_sd);
     // `fit` (MAP, Hessian, log posterior) was evaluated at exactly `phi`, so
     // the covariance, marginal likelihood and process variance below share
     // one dispersion even if the fixed point stopped at its iteration cap.
-    let (fit, phi, fixed_point_converged) = phi_fixed_point(prior_prec, phi)?;
+    let (fit, phi, fixed_point_converged) = if !options.empirical_bayes && initial_fixed {
+        (initial_fit, phi, true)
+    } else {
+        phi_fixed_point(prior_sd.recip().powi(2), phi)?
+    };
 
     let posterior_covariance = invert_spd(&fit.neg_hess, p)?;
     let log_det = log_det_spd(&fit.neg_hess, p)?;
     let log_marginal_likelihood = fit.log_post - 0.5 * log_det - (p as f64) * prior_sd.ln();
 
+    if !log_marginal_likelihood.is_finite() || posterior_covariance.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
     // Reserve point estimates, Jacobian J_R, and predictive MSEP.
     let mut origin_reserves = vec![0.0; n];
     let mut origin_msep = vec![0.0; n];
     let mut j_total = vec![0.0; p];
     let mut total_reserve = 0.0;
 
+    let mut j_origin = vec![0.0; p];
     for i in 1..n {
-        let mut j_origin = vec![0.0; p];
+        j_origin.fill(0.0);
         let mut r_i = 0.0;
         for j in (n - i)..n {
             let eta = fit.theta[i] + fit.theta[n + j - 1];
-            let mu = eta.clamp(-40.0, 40.0).exp();
+            let mu = eta.exp();
+            if !mu.is_finite() || mu == 0.0 {
+                return Err(ReservingError::NotFinite);
+            }
             r_i += mu;
             j_origin[i] += mu;
             j_origin[n + j - 1] += mu;
@@ -445,15 +477,25 @@ pub fn bayesian_odp_laplace(
             j_total[n + j - 1] += mu;
         }
         origin_reserves[i] = r_i;
-        let est_var_i = quad_form(&j_origin, &posterior_covariance, p).max(0.0);
-        origin_msep[i] = phi * r_i + est_var_i;
+        let est_var_i = quad_form(&j_origin, &posterior_covariance, p);
+        if !est_var_i.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
+        origin_msep[i] = phi * r_i + est_var_i.max(0.0);
         total_reserve += r_i;
     }
 
     let process_variance = phi * total_reserve;
-    let estimation_variance = quad_form(&j_total, &posterior_covariance, p).max(0.0);
+    let estimation_variance = quad_form(&j_total, &posterior_covariance, p);
+    if !estimation_variance.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
+    let estimation_variance = estimation_variance.max(0.0);
     let total_msep = process_variance + estimation_variance;
 
+    if !total_msep.is_finite() || origin_msep.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
     Ok(BayesianOdpResult {
         theta_map: fit.theta,
         prior_sd,
@@ -1144,6 +1186,9 @@ where
     let mut converged = false;
 
     for _ in 0..max_iter {
+        if !fx.is_finite() || gx.iter().any(|v| !v.is_finite()) {
+            break;
+        }
         let g_inf = gx.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
         if g_inf < tol {
             converged = true;
@@ -1195,23 +1240,24 @@ where
         // Backtracking Armijo line search.
         let mut step = 1.0;
         let mut x_next = vec![0.0; p];
-        let mut f_next = f64::NEG_INFINITY;
-        let mut g_next = vec![0.0; p];
+        let mut accepted = None;
         for _ in 0..30 {
             for k in 0..p {
                 x_next[k] = x[k] + step * d[k];
             }
             let (fn_val, gn_val) = fg(&x_next);
-            f_next = fn_val;
-            if f_next.is_finite() && f_next >= fx + 1e-4 * step * dir_deriv {
-                g_next = gn_val;
+            if fn_val.is_finite()
+                && fn_val >= fx + 1e-4 * step * dir_deriv
+                && gn_val.iter().all(|v| v.is_finite())
+            {
+                accepted = Some((fn_val, gn_val));
                 break;
             }
             step *= 0.5;
         }
-        if !f_next.is_finite() || f_next < fx {
+        let Some((f_next, g_next)) = accepted else {
             break;
-        }
+        };
 
         let s_vec: Vec<f64> = x_next.iter().zip(x.iter()).map(|(a, b)| a - b).collect();
         let step_norm = s_vec.iter().map(|z| z.abs()).fold(0.0_f64, f64::max);
@@ -1392,9 +1438,21 @@ fn prepare_log_triangle_and_init(
     volume_weighted_ldfs(cumulative.data, n, n, &mut ldfs);
     let mut cdfs = vec![1.0; n];
     cdfs_from_ldfs(&ldfs, 1.0, &mut cdfs);
-    let ultimates: Vec<f64> = (0..n)
-        .map(|i| cumulative.get(i, n - 1 - i) * cdfs[n - 1 - i])
+    let log_ultimates: Vec<f64> = (0..n)
+        .map(|i| {
+            let j = n - 1 - i;
+            let ultimate = cumulative.get(i, j) * cdfs[j];
+            if ultimate.is_finite() && ultimate > 0.0 {
+                ultimate.ln()
+            } else {
+                log_y[i * n + j] + cdfs[j].ln()
+            }
+        })
         .collect();
+    if log_ultimates.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
+
     let priors = options.priors;
     let monograph = priors.family == MeyersPriorFamily::Monograph2015;
     let alpha_center = match &options.earned_premium {
@@ -1418,7 +1476,7 @@ fn prepare_log_triangle_and_init(
             }
             m
         }
-        None => ultimates.iter().map(|&u| u.max(1.0).ln()).collect(),
+        None => log_ultimates.clone(),
     };
 
     let is_ccl = options.model == MeyersModel::Ccl;
@@ -1430,9 +1488,7 @@ fn prepare_log_triangle_and_init(
     };
     let p = spec.n_params();
     let mut init = vec![0.0; p];
-    for i in 0..n {
-        init[i] = ultimates[i].max(1.0).ln();
-    }
+    init[..n].copy_from_slice(&log_ultimates);
     if monograph {
         let bb = priors.beta_bound;
         for j in 0..(n - 1) {
@@ -1479,6 +1535,9 @@ where
     let p = psi.len();
     for _ in 0..max_iter {
         let (_, grad) = fg(&psi);
+        if !lp.is_finite() || grad.iter().any(|v| !v.is_finite()) {
+            return (psi, lp, false);
+        }
         let g_inf = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
         if g_inf < 1e-4 {
             converged = true;
@@ -1494,6 +1553,9 @@ where
                 s += inv_h[i * p + j] * grad[j];
             }
             step[i] = s;
+        }
+        if step.iter().any(|v| !v.is_finite()) {
+            return (psi, lp, false);
         }
         let step_inf = step.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
         if step_inf < 1e-6 {
@@ -1574,22 +1636,24 @@ impl TProposal {
 }
 
 /// Self-normalized weights and ESS from log-weights (`-inf` allowed).
-fn normalize_log_weights(log_w: &[f64], temperature: f64) -> Option<(Vec<f64>, f64)> {
+fn normalize_log_weights(log_w: &[f64], temperature: f64, w: &mut [f64]) -> Option<f64> {
     let max_lw = log_w.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if !max_lw.is_finite() {
         return None;
     }
-    let mut w: Vec<f64> = log_w
-        .iter()
-        .map(|&lw| (temperature * (lw - max_lw)).exp())
-        .collect();
+    for (wi, lw) in w.iter_mut().zip(log_w) {
+        *wi = (temperature * (lw - max_lw)).exp();
+    }
     let sum: f64 = w.iter().sum();
+    if !sum.is_finite() || sum <= 0.0 {
+        return None;
+    }
     let mut sum2 = 0.0;
-    for wi in &mut w {
+    for wi in w {
         *wi /= sum;
         sum2 += *wi * *wi;
     }
-    Some((w, 1.0 / sum2.max(1e-300)))
+    Some(1.0 / sum2.max(1e-300))
 }
 
 /// Final importance sample: `m × p` draws (row-major) with normalized weights.
@@ -1677,8 +1741,19 @@ where
     let mut z = vec![0.0; p];
     let mut diff = vec![0.0; p];
     let mut y = vec![0.0; p];
-    let mut draws = vec![0.0; m * p];
-    let mut log_w = vec![0.0; m];
+    // validate_meyers_options bounds the pooled draw count. Check the
+    // parameter width separately, including the byte limit on 32-bit hosts.
+    let count = (options.adaptation_rounds + 1) * m;
+    let cells = count
+        .checked_mul(p)
+        .ok_or(ReservingError::InvalidIterations)?;
+    let mut pooled_draws = try_sample_buffer(cells)?;
+    let mut weights = try_sample_buffer(count)?;
+    let mut log_w = try_sample_buffer(m)?;
+    log_w.resize(m, 0.0);
+    let mut w = try_sample_buffer(m)?;
+    w.resize(m, 0.0);
+    let mut ess_sum = 0.0;
 
     let mut run_round =
         |adapt: &TProposal, rng: &mut DeterministicRng, draws: &mut [f64], log_w: &mut [f64]| {
@@ -1709,37 +1784,51 @@ where
             }
         };
 
-    let mut pooled_draws: Vec<f64> = Vec::with_capacity((options.adaptation_rounds + 1) * m * p);
-    let mut pooled_log_w: Vec<f64> = Vec::with_capacity((options.adaptation_rounds + 1) * m);
+    // Pool each round in place, weighted by its untempered ESS. The
+    // temperature search reuses one scratch vector and only affects the
+    // proposal for the next round. Always draw a final round after a break.
+    let mut append_round = |adapt: &TProposal,
+                            rng: &mut DeterministicRng,
+                            draws: &mut Vec<f64>,
+                            log_w: &mut [f64],
+                            w: &mut [f64]| {
+        let start = draws.len();
+        draws.resize(start + m * p, 0.0);
+        run_round(adapt, rng, &mut draws[start..], log_w);
+        let ess = normalize_log_weights(log_w, 1.0, w).unwrap_or_else(|| {
+            w.fill(0.0);
+            0.0
+        });
+        weights.extend(w.iter().map(|v| v * ess));
+        ess_sum += ess;
+        ess
+    };
     for _ in 0..options.adaptation_rounds {
-        run_round(&adapt, rng, &mut draws, &mut log_w);
-        pooled_draws.extend_from_slice(&draws);
-        pooled_log_w.extend_from_slice(&log_w);
-        let target_ess = options.tempering_ess_fraction * m as f64;
-        // Largest temperature τ with ESS(w^τ) >= target (ESS is non-increasing in τ).
-        let tau = match normalize_log_weights(&log_w, 1.0) {
-            None => break,
-            Some((_, ess1)) if ess1 >= target_ess => 1.0,
-            Some(_) => {
-                let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-                for _ in 0..40 {
-                    let mid = f64::midpoint(lo, hi);
-                    match normalize_log_weights(&log_w, mid) {
-                        Some((_, e)) if e >= target_ess => lo = mid,
-                        _ => hi = mid,
-                    }
-                }
-                lo
-            }
-        };
-        if tau <= 0.0 {
+        let ess = append_round(&adapt, rng, &mut pooled_draws, &mut log_w, &mut w);
+        if ess == 0.0 {
             break;
         }
-        let Some((w, _)) = normalize_log_weights(&log_w, tau) else {
-            break;
-        };
+        let draws = &pooled_draws[pooled_draws.len() - m * p..];
+        let target_ess = options.tempering_ess_fraction * m as f64;
+        // Largest temperature τ with ESS(w^τ) >= target (ESS is non-increasing in τ).
+        if ess < target_ess {
+            let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+            for _ in 0..40 {
+                let mid = f64::midpoint(lo, hi);
+                match normalize_log_weights(&log_w, mid, &mut w) {
+                    Some(e) if e >= target_ess => lo = mid,
+                    _ => hi = mid,
+                }
+            }
+            if lo <= 0.0 || normalize_log_weights(&log_w, lo, &mut w).is_none() {
+                break;
+            }
+        }
         let mut mean = vec![0.0; p];
         for (r, &wr) in w.iter().enumerate() {
+            if wr == 0.0 {
+                continue;
+            }
             for k in 0..p {
                 mean[k] += wr * draws[r * p + k];
             }
@@ -1772,32 +1861,15 @@ where
         }
     }
 
-    run_round(&adapt, rng, &mut draws, &mut log_w);
-    pooled_draws.extend_from_slice(&draws);
-    pooled_log_w.extend_from_slice(&log_w);
-    // Population Monte Carlo pooling (Cappé et al. 2004): each round is a
-    // valid self-normalised IS estimator w.r.t. its own mixture proposal; the
-    // rounds are combined with weights proportional to their ESS so poorly
-    // adapted early rounds cannot dominate.
-    let n_rounds = pooled_log_w.len() / m;
-    let mut weights = Vec::with_capacity(pooled_log_w.len());
-    let mut round_ess = Vec::with_capacity(n_rounds);
-    let mut round_w = Vec::with_capacity(n_rounds);
-    for r in 0..n_rounds {
-        let (w_r, e_r) = normalize_log_weights(&pooled_log_w[r * m..(r + 1) * m], 1.0)
-            .unwrap_or_else(|| (vec![0.0; m], 0.0));
-        round_ess.push(e_r);
-        round_w.push(w_r);
-    }
-    let ess_sum: f64 = round_ess.iter().sum();
+    append_round(&adapt, rng, &mut pooled_draws, &mut log_w, &mut w);
     if !(ess_sum > 0.0) {
         return Err(ReservingError::NotFinite);
     }
-    for (w_r, e_r) in round_w.iter().zip(&round_ess) {
-        weights.extend(w_r.iter().map(|w| w * e_r / ess_sum));
+    for weight in &mut weights {
+        *weight /= ess_sum;
     }
     let ess = 1.0 / weights.iter().map(|w| w * w).sum::<f64>().max(1e-300);
-    let draws = pooled_draws;
+    let mut draws = pooled_draws;
     // Pooled ESS (= Σ per-round ESS) is gated against the pooled draw count.
     let min_ess = options.min_ess_fraction * weights.len() as f64;
     if ess >= min_ess {
@@ -1814,7 +1886,9 @@ where
         ));
     }
     // Unweighted Gaussian Laplace draws N(ψ_MAP, Σ_Laplace).
-    let mut draws = vec![0.0; m * p];
+    draws.truncate(m * p);
+    weights.truncate(m);
+    weights.fill(1.0 / m as f64);
     let laplace_chol = cholesky_lower(cov_laplace, p)?;
     for r in 0..m {
         for zi in &mut z {
@@ -1830,7 +1904,7 @@ where
     }
     Ok(ImportanceSample {
         draws,
-        weights: vec![1.0 / m as f64; m],
+        weights,
         laplace_fallback: true,
     })
 }
@@ -1866,10 +1940,12 @@ struct LinearBlock {
 
 impl LinearBlock {
     /// Draw `γ = mean + L^{-T} z`, `z ~ N(0, I)`.
-    fn sample_into(&self, rng: &mut DeterministicRng, out: &mut [f64]) {
+    fn sample_into(&self, rng: &mut DeterministicRng, z: &mut [f64], out: &mut [f64]) {
         let dim = self.mean.len();
-        let z: Vec<f64> = (0..dim).map(|_| rng.next_standard_normal()).collect();
-        solve_upper_transpose_into(&self.chol, dim, &z, out);
+        for zi in z.iter_mut() {
+            *zi = rng.next_standard_normal();
+        }
+        solve_upper_transpose_into(&self.chol, dim, z, out);
         for (o, m) in out.iter_mut().zip(&self.mean) {
             *o += m;
         }
@@ -1896,14 +1972,15 @@ fn conditional_linear_block(lines: &[LineBlockInput<'_>], rho12: f64) -> Option<
     if n_lines == 2 && omr2 <= 1e-12 {
         return None;
     }
-    let mut a = vec![0.0; dim * dim];
-    let mut b = vec![0.0; dim];
-    let mut c = 0.0;
+    // One scratch block for the conditional normal equations and lagged
+    // residual design. The common 10-origin univariate case fits on stack.
+    let mut scratch = SmallBuf::<640>::zeroed(dim * dim + 2 * dim + n_lines * n + n * dim);
+    let (a, rest) = scratch.as_mut_slice().split_at_mut(dim * dim);
+    let (b, rest) = rest.split_at_mut(dim);
+    let (m_cur, rest) = rest.split_at_mut(dim);
+    let (d_prev, m_prev) = rest.split_at_mut(n_lines * n);
     let mut log_norm = 0.0;
     let mut d_cur = [0.0; 2];
-    let mut m_cur = vec![0.0; n_lines * k];
-    let mut d_prev = vec![0.0; n_lines * n];
-    let mut m_prev = vec![0.0; n_lines * n * k];
     let mut prec = [[0.0; 2]; 2];
 
     for i in 0..n {
@@ -1944,7 +2021,6 @@ fn conditional_linear_block(lines: &[LineBlockInput<'_>], rho12: f64) -> Option<
             for la in 0..n_lines {
                 for lb in 0..n_lines {
                     let pab = prec[la][lb];
-                    c -= 0.5 * pab * d_cur[la] * d_cur[lb];
                     for u in 0..k {
                         let mu_a = m_cur[la * k + u];
                         if mu_a == 0.0 {
@@ -1972,7 +2048,6 @@ fn conditional_linear_block(lines: &[LineBlockInput<'_>], rho12: f64) -> Option<
             let mu = line.spec.alpha_center[i] + line.nl.log_elr;
             a[idx * dim + idx] += inv_var_a;
             b[idx] += mu * inv_var_a;
-            c -= 0.5 * mu * mu * inv_var_a;
         }
         if !line.spec.is_monograph() {
             let inv_var_b = 1.0 / (pr.smooth_beta_sd * pr.smooth_beta_sd);
@@ -1983,18 +2058,16 @@ fn conditional_linear_block(lines: &[LineBlockInput<'_>], rho12: f64) -> Option<
         }
     }
 
-    let chol = cholesky_lower(&a, dim).ok()?;
-    let mut y = vec![0.0; dim];
-    solve_lower_into(&chol, dim, &b, &mut y);
+    let chol = cholesky_lower(a, dim).ok()?;
+    let y = m_cur;
+    solve_lower_into(&chol, dim, b, y);
     let half_log_det: f64 = (0..dim).map(|i| chol[i * dim + i].ln()).sum();
-    let quad: f64 = y.iter().map(|v| v * v).sum();
     let mut mean = vec![0.0; dim];
-    solve_upper_transpose_into(&chol, dim, &y, &mut mean);
-    // `c + ½ bᵀA⁻¹b` cancels catastrophically (both terms ~ Σ y²/σ²), so the
-    // minimised quadratic is re-evaluated from residuals at the conditional mean.
-    let _ = (c, quad);
+    solve_upper_transpose_into(&chol, dim, y, &mut mean);
+    // Evaluate residuals at the conditional mean to avoid cancellation.
     let mut q_min = 0.0;
-    let mut r_prev = vec![0.0; n_lines * n];
+    let r_prev = d_prev;
+    r_prev.fill(0.0);
     let mut r_cur = [0.0; 2];
     for i in 0..n {
         for j in 0..(n - i) {
@@ -2039,15 +2112,45 @@ fn conditional_linear_block(lines: &[LineBlockInput<'_>], rho12: f64) -> Option<
     })
 }
 
-/// Weighted mean and standard deviation.
-fn weighted_mean_sd(weights: &[f64], values: &[f64]) -> (f64, f64) {
-    let mean: f64 = weights.iter().zip(values).map(|(w, v)| w * v).sum();
-    let var: f64 = weights
+// Zero-weight draws still consume the same RNG stream, but their
+// projected losses cannot affect the posterior.
+fn projected_ultimate(log_loss: f64, weight: f64) -> Result<f64, ReservingError> {
+    if weight == 0.0 {
+        return Ok(0.0);
+    }
+    let loss = log_loss.exp();
+    if !loss.is_finite() || loss == 0.0 {
+        return Err(ReservingError::NotFinite);
+    }
+    Ok(loss)
+}
+
+/// Scale extreme losses before squaring. Ignore rejected draws entirely.
+fn weighted_mean_sd(
+    weights: &[f64],
+    values: impl Iterator<Item = f64> + Clone,
+) -> Result<(f64, f64), ReservingError> {
+    let active = weights
         .iter()
+        .copied()
         .zip(values)
-        .map(|(w, v)| w * (v - mean).powi(2))
-        .sum();
-    (mean, var.max(0.0).sqrt())
+        .filter(|&(w, _)| w != 0.0);
+    let largest = active.clone().map(|(_, v)| v.abs()).fold(0.0_f64, f64::max);
+    // Allow differences as large as twice the maximum, and as small as
+    // one ulp at that magnitude, before squaring in the original units.
+    let safe = f64::MIN_POSITIVE.sqrt() / f64::EPSILON..=f64::MAX.sqrt() / 2.0;
+    let scale = if largest > 0.0 && !safe.contains(&largest) {
+        largest
+    } else {
+        1.0
+    };
+    let mean: f64 = active.clone().map(|(w, v)| w * (v / scale)).sum();
+    let var: f64 = active.map(|(w, v)| w * (v / scale - mean).powi(2)).sum();
+    let result = (mean * scale, var.sqrt() * scale);
+    if !result.0.is_finite() || !result.1.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
+    Ok(result)
 }
 
 /// Fit Meyers' Leveled Chain Ladder (LCL) or Correlated Chain Ladder (CCL)
@@ -2142,7 +2245,7 @@ fn meyers_laplace_snis_internal(
         Some((nl, blk))
     };
     let mut rng = DeterministicRng::from_seed(options.seed);
-    let sample = adaptive_importance_sample(
+    let mut sample = adaptive_importance_sample(
         |theta: &[f64]| block_for(theta).map_or(f64::NEG_INFINITY, |(_, b)| b.log_marginal),
         &theta_map,
         &cov_nl,
@@ -2152,17 +2255,19 @@ fn meyers_laplace_snis_internal(
     let p_nl = nl_idx.len();
     let m_draws = sample.weights.len();
 
-    let mut draw_rhos = Vec::with_capacity(m_draws);
-    let mut draw_totals = Vec::with_capacity(m_draws);
-    let mut draw_origins: Vec<Vec<f64>> = (0..n).map(|_| Vec::with_capacity(m_draws)).collect();
+    let mut draw_rhos = try_sample_buffer(m_draws)?;
+    let mut draw_totals = try_sample_buffer(m_draws)?;
+    // There are at least n nonlinear coordinates (one per sigma). After
+    // decoding each draw, reuse its row for the n origin reserves.
+    debug_assert!(p_nl >= n);
     let mut prev_resid = vec![0.0; n];
     let mut weights = sample.weights;
     let mut gamma = vec![0.0; lin];
 
-    for r in 0..m_draws {
-        let theta = &sample.draws[r * p_nl..(r + 1) * p_nl];
+    let mut z = vec![0.; lin];
+    for (r, theta) in sample.draws.chunks_exact_mut(p_nl).enumerate() {
         let params = block_for(theta).and_then(|(nl, blk)| {
-            blk.sample_into(&mut rng, &mut gamma);
+            blk.sample_into(&mut rng, &mut z, &mut gamma);
             spec.params_from_linear(&gamma, nl)
         });
         let Some(params) = params else {
@@ -2170,9 +2275,7 @@ fn meyers_laplace_snis_internal(
             weights[r] = 0.0;
             draw_rhos.push(0.0);
             draw_totals.push(0.0);
-            for slot in &mut draw_origins {
-                slot.push(0.0);
-            }
+            theta[..n].fill(0.0);
             continue;
         };
         let rho = params.rho;
@@ -2203,10 +2306,10 @@ fn meyers_laplace_snis_internal(
             let r_i = if i == 0 {
                 0.0
             } else {
-                let ult = y_last.clamp(-40.0, 40.0).exp();
+                let ult = projected_ultimate(y_last, weights[r])?;
                 ult - cumulative.get(i, n - 1 - i)
             };
-            draw_origins[i].push(r_i);
+            theta[i] = r_i;
             tot_r += r_i;
         }
         draw_totals.push(tot_r);
@@ -2214,12 +2317,14 @@ fn meyers_laplace_snis_internal(
     let (actual_ess, min_ess) =
         normalize_and_gate_post_rejection(&mut weights, options, sample.laplace_fallback)?;
 
-    let (rho_posterior_mean, _) = weighted_mean_sd(&weights, &draw_rhos);
-    let (total_mean_reserve, total_sd_reserve) = weighted_mean_sd(&weights, &draw_totals);
+    let (rho_posterior_mean, _) = weighted_mean_sd(&weights, draw_rhos.iter().copied())?;
+    let (total_mean_reserve, total_sd_reserve) =
+        weighted_mean_sd(&weights, draw_totals.iter().copied())?;
     let mut origin_mean_reserves = vec![0.0; n];
     let mut origin_sd_reserves = vec![0.0; n];
     for i in 0..n {
-        let (m_i, s_i) = weighted_mean_sd(&weights, &draw_origins[i]);
+        let origin = sample.draws.chunks_exact(p_nl).map(|row| row[i]);
+        let (m_i, s_i) = weighted_mean_sd(&weights, origin)?;
         origin_mean_reserves[i] = m_i;
         origin_sd_reserves[i] = s_i;
     }
@@ -2502,16 +2607,17 @@ pub fn meyers_bivariate_ccl(
     let p_nl = nl_idx.len();
     let m = sample.weights.len();
     let mut weights = sample.weights;
-    let mut draw_rhos = Vec::with_capacity(m);
-    let mut port_totals = Vec::with_capacity(m);
+    let mut draw_rhos = try_sample_buffer(m)?;
+    let mut port_totals = try_sample_buffer(m)?;
     let mut prev1 = vec![0.0; n];
     let mut prev2 = vec![0.0; n];
     let mut gamma = vec![0.0; 2 * lin];
+    let mut z = vec![0.; 2 * lin];
 
     for r in 0..m {
         let theta = &sample.draws[r * p_nl..(r + 1) * p_nl];
         let drawn = joint_block(theta).and_then(|(nl1, nl2, rho12, blk)| {
-            blk.sample_into(&mut rng, &mut gamma);
+            blk.sample_into(&mut rng, &mut z, &mut gamma);
             let u1 = spec1.params_from_linear(&gamma[0..lin], nl1)?;
             let u2 = spec2.params_from_linear(&gamma[lin..], nl2)?;
             Some((u1, u2, rho12))
@@ -2559,8 +2665,8 @@ pub fn meyers_bivariate_ccl(
                 }
             }
             if i > 0 {
-                let res1 = y1_last.clamp(-40.0, 40.0).exp() - line1.get(i, n - 1 - i);
-                let res2 = y2_last.clamp(-40.0, 40.0).exp() - line2.get(i, n - 1 - i);
+                let res1 = projected_ultimate(y1_last, weights[r])? - line1.get(i, n - 1 - i);
+                let res2 = projected_ultimate(y2_last, weights[r])? - line2.get(i, n - 1 - i);
                 tot += res1 + res2;
             }
         }
@@ -2571,8 +2677,9 @@ pub fn meyers_bivariate_ccl(
     let (joint_ess, _) =
         normalize_and_gate_post_rejection(&mut weights, options, sample.laplace_fallback)?;
 
-    let (cross_line_rho, _) = weighted_mean_sd(&weights, &draw_rhos);
-    let (portfolio_mean_reserve, portfolio_sd_reserve) = weighted_mean_sd(&weights, &port_totals);
+    let (cross_line_rho, _) = weighted_mean_sd(&weights, draw_rhos.iter().copied())?;
+    let (portfolio_mean_reserve, portfolio_sd_reserve) =
+        weighted_mean_sd(&weights, port_totals.iter().copied())?;
 
     Ok(BivariateCclResult {
         ess: joint_ess,
@@ -2591,6 +2698,63 @@ pub fn meyers_bivariate_ccl(
 mod tests {
     use super::*;
     use crate::datasets::genins;
+
+    #[test]
+    fn posterior_draws_preserve_large_and_small_finite_ultimates() {
+        for log_loss in [-460., -41., 41., 460.] {
+            assert_eq!(projected_ultimate(log_loss, 1.), Ok(log_loss.exp()));
+        }
+        for log_loss in [1000., -1000., f64::NAN] {
+            assert_eq!(
+                projected_ultimate(log_loss, 1.),
+                Err(ReservingError::NotFinite)
+            );
+            assert_eq!(projected_ultimate(log_loss, 0.), Ok(0.));
+        }
+    }
+
+    #[test]
+    fn nonfinite_gradients_cannot_signal_convergence() {
+        let fg = |_: &[f64]| (1., vec![f64::NAN]);
+        assert!(!lbfgs_maximize(fg, vec![0.], 1, 1e-9).2);
+        assert!(!newton_polish(fg, vec![0.], 1., true, 1).2);
+    }
+
+    #[test]
+    fn exhausted_armijo_search_keeps_the_accepted_state() {
+        // Even the shortest proposal ascends less than the Armijo threshold.
+        let fg = |x: &[f64]| {
+            let slope = (-x[0] / 1e-15).exp();
+            (1e-15 * (1.0 - slope), vec![slope])
+        };
+        let (x, f, converged) = lbfgs_maximize(fg, vec![0.0], 3, 1e-9);
+        assert!(!converged);
+        assert_eq!((x[0], f), (0., 0.));
+    }
+
+    #[test]
+    fn meyers_prior_proxy_preserves_subunit_ultimates() {
+        let t = crate::types::Triangle::from_rows(&[
+            vec![0.125, 0.25, 0.5],
+            vec![0.125, 0.25],
+            vec![0.125],
+        ])
+        .unwrap();
+        let d = prepare_log_triangle_and_init(&t.view(), &MeyersOptions::default()).unwrap();
+        for v in d.init[..3].iter().chain(&d.spec.alpha_center) {
+            assert!((v.exp() - 0.5).abs() < 1e-14);
+        }
+    }
+
+    #[test]
+    fn weighted_spread_survives_extreme_units_and_rejected_draws() {
+        for scale in [1e-200, 1e200] {
+            let (mean, sd) =
+                weighted_mean_sd(&[0.5, 0., 0.5], [scale, f64::MAX, -scale].into_iter()).unwrap();
+            assert_eq!(mean, 0.);
+            assert!((sd / scale - 1.).abs() < 1e-14);
+        }
+    }
 
     #[test]
     fn meyers_ccl_at_zero_rho_matches_lcl_log_posterior() {

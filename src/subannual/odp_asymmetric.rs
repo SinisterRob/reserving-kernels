@@ -15,8 +15,8 @@ use crate::deterministic::ldf::{cdfs_from_ldfs, volume_weighted_ldfs_observed_co
 use crate::error::ReservingError;
 use crate::linalg::invert_spd;
 use crate::stochastic::bootstrap_odp::{
-    DeterministicRng, FastIndexSampler, OdpBootstrapOptions, OdpCellResidual, ProcessDistribution,
-    ResidualAdjustment,
+    DeterministicRng, FastIndexSampler, OdpBootstrapOptions, OdpCellResidual, ResidualAdjustment,
+    sample_positive_process, try_sample_buffer, try_sample_buffers,
 };
 use crate::subannual::grid::{AsymmetricAgeGrid, CalendarDiagonalMap, calendar_diagonal_index};
 use crate::subannual::reserving::validate_asymmetric_cumulative;
@@ -405,10 +405,8 @@ pub fn asymmetric_odp_bootstrap(
 
     let mut rng = DeterministicRng::from_seed(options.seed);
     let sampler = FastIndexSampler::new(pool.len());
-    let mut simulated_totals = Vec::with_capacity(options.iterations);
-    let mut simulated_by_origin: Vec<Vec<f64>> = (0..n_o)
-        .map(|_| Vec::with_capacity(options.iterations))
-        .collect();
+    let mut simulated_totals = try_sample_buffer(options.iterations)?;
+    let mut simulated_by_origin = try_sample_buffers(n_o, options.iterations)?;
     let mut failed_iterations = 0usize;
 
     let mut cell_deltas = vec![0.0; total_obs_cells];
@@ -511,12 +509,18 @@ pub fn asymmetric_odp_bootstrap(
             } else {
                 (-prev_cum * neg_factors[d], -prev_cum * pos_factors[d])
             };
-            if !pos_mu.is_finite() || !neg_mu.is_finite() || !(pos_mu * inv_phi).is_finite() {
+            if !pos_mu.is_finite() || !neg_mu.is_finite() {
                 valid_iter = false;
                 break;
             }
             let pos_draw = if pos_mu > 0.0 {
-                sample_process_fast(pos_mu, phi, inv_phi, options.process_distribution, &mut rng)
+                sample_positive_process(
+                    pos_mu,
+                    phi,
+                    inv_phi,
+                    options.process_distribution,
+                    &mut rng,
+                )
             } else {
                 0.0
             };
@@ -548,7 +552,7 @@ pub fn asymmetric_odp_bootstrap(
         ));
     }
 
-    let mut summary_buf = Vec::with_capacity(simulated_totals.len());
+    let mut summary_buf = try_sample_buffer(simulated_totals.len())?;
     let summary = summarize_with_scratch(&simulated_totals, &mut summary_buf, true)?;
     let mut origin_summaries = Vec::with_capacity(n_o);
     for vals in &simulated_by_origin {
@@ -566,22 +570,4 @@ pub fn asymmetric_odp_bootstrap(
         failed_iterations,
         residual_pool_mean_before_centering: pool_mean,
     })
-}
-
-#[inline]
-fn sample_process_fast(
-    mu: f64,
-    phi: f64,
-    inv_phi: f64,
-    dist: ProcessDistribution,
-    rng: &mut DeterministicRng,
-) -> f64 {
-    if mu <= 0.0 || phi <= 0.0 {
-        return mu;
-    }
-    match dist {
-        ProcessDistribution::None => mu,
-        ProcessDistribution::Gamma => rng.sample_gamma(mu * inv_phi, phi),
-        ProcessDistribution::OverDispersedPoisson => phi * rng.sample_poisson(mu * inv_phi),
-    }
 }

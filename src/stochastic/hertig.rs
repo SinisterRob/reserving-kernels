@@ -88,6 +88,16 @@ pub struct HertigResult {
     pub total_cv: f64,
 }
 
+// A finite ultimate can have a development factor outside the f64 range.
+fn project(latest: f64, log_factor: f64) -> f64 {
+    let factor = log_factor.exp();
+    if factor.is_normal() {
+        latest * factor
+    } else {
+        (latest.ln() + log_factor).exp()
+    }
+}
+
 impl HertigResult {
     /// Closed-form (plug-in) reserve quantile at probability `p` in `(0, 1)` for origin `origin`.
     pub fn origin_reserve_quantile(&self, origin: usize, p: f64) -> Result<f64, ReservingError> {
@@ -109,7 +119,10 @@ impl HertigResult {
             ));
         }
         let z = inv_normal_cdf(p);
-        let ult_q = self.latest[origin] * (self.log_mean[origin] + z * log_var.sqrt()).exp();
+        let ult_q = project(
+            self.latest[origin],
+            self.log_mean[origin] + z * log_var.sqrt(),
+        );
         let res_q = ult_q - self.latest[origin];
         if !res_q.is_finite() {
             return Err(ReservingError::NotFinite);
@@ -195,7 +208,7 @@ pub fn analyze(
                     "Hertig log-normal model requires strictly positive cumulative cells",
                 ));
             }
-            logs.push((c1 / c0).ln());
+            logs.push(super::log_ratio(c1, c0));
         }
         let m = logs.len();
         n_obs[k] = m;
@@ -252,7 +265,7 @@ pub fn analyze(
         }
         log_mean[i] = m_i;
         log_variance[i] = v_i;
-        let u_i = latest[i] * (m_i + 0.5 * v_i).exp();
+        let u_i = project(latest[i], m_i + 0.5 * v_i);
         let var_i = u_i * u_i * v_i.exp_m1();
         let skew_i = if v_i > 0.0 {
             (v_i.exp() + 2.0) * v_i.exp_m1().sqrt()

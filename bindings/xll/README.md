@@ -55,7 +55,7 @@ If Excel blocks a downloaded XLL, verify it against the release checksum before 
 | `=RK.CLARK_MLE(A1:D4, [curve])` | Ultimate, reserve, proc/param/total SE (+ total) | Clark (2003) MLE (`loglogistic` or `weibull`) |
 | `=RK.MACK_BF(A1:D4, F1:F4, G1:G4, [prior_corr])` | Ultimate, reserve, proc/est/total SE (+ total) | Mack (2008) analytical stochastic BF |
 | `=RK.PAID_INCURRED_CHAIN(A1:D4, F1:I4)` | Ultimate, reserve, SE, incurred weight (+ total) | Merz & Wüthrich (2010) Paid-Incurred Chain |
-| `=RK.HERTIG(A1:D4)` | Ultimate, reserve, SE, skewness (+ total) | Hertig (1985) closed-form log-normal reserving |
+| `=RK.HERTIG(A1:D4)` | Ultimate, reserve, SE, origin skewness (portfolio CV in the total row) | Hertig (1985) closed-form log-normal reserving |
 | `=RK.BAYESIAN_ODP(A1:D4)` | Reserve, SE (+ total row) | Bayesian ODP Laplace approximation |
 | `=RK.GLM(A1:D4, [family], [power])` | Ultimate, reserve, proc/param/total SE (+ total) | `family`: `odp` (default), `gamma`, `tweedie`, `lognormal` |
 | `=RK.KALMAN(A1:D4)` | Ultimate, reserve, SE (+ total row) | State-space Kalman filter reserving |
@@ -99,3 +99,9 @@ If Excel blocks a downloaded XLL, verify it against the release checksum before 
 | `=RK.AGGREGATE_LOSS(lambda, sev_mean, sev_cv, [alpha])` | Mean, SD, p50, VaR, TVaR | Compound Poisson–Lognormal FFT aggregate loss |
 
 Use a square or ragged/rectangular cumulative triangle of up to 512×512 with the oldest origin first, development ages left to right, and blank cells to the right of each row's observed prefix (no interior gaps). Optional tail arguments accept either a numeric factor `>= 1.0` (default `1.0`) or a parametric curve name (`"bondy"`, `"gbondy"`, `"exp"`, `"invpower"`, `"weibull"`). Invalid layouts or input types return `#VALUE!`. Numeric validation failures return `#NUM!`.
+
+Use actual blank cells after the last observation in each row. `RK.CHAIN_LADDER`, `RK.MACK` and `RK.BROSIUS` support varying row lengths. `RK.DIAGNOSTICS` counts every observed cell and leaves unavailable calendar statistics blank.
+
+The standard Clark, GLM, Bayesian ODP, bootstrap, Mack BF, Merz–Wüthrich, Hertig, Kalman, PTF, Murphy, incremental additive, separation, credibility and Mack test formulas require a square staircase. The first row must be complete and each successive row must have one fewer observation. Both input ranges must follow this rule for Munich, paid-incurred chain, case outstanding and ALAE ratios. `RK.ASYMMETRIC_CL` and `RK.CLARK_EXACT_AGE` require the counts implied by the supplied ages. An incompatible model layout returns `#NUM!`.
+
+`RK.CLARK_MLE`, `RK.CLARK_EXACT_AGE`, `RK.GLM` and `RK.BAYESIAN_ODP` also return `#NUM!` if the fit does not converge. The corresponding Rust results expose `converged` for inspecting the last iterate.

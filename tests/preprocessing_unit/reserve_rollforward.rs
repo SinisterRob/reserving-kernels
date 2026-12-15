@@ -7,6 +7,25 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 #[test]
+fn reserve_change_overflow_is_rejected_at_every_level() {
+    let large = f64::MAX;
+    assert_eq!(
+        rollforward(0.0, large, large, 0.0),
+        Err(ReservingError::NotFinite)
+    );
+    assert_eq!(
+        rollforward_by_origin(&[0.0], &[large], &[large], &[0.0]),
+        Err(ReservingError::NotFinite)
+    );
+    let row = rollforward(0.0, large / 2.0, large / 2.0, 0.0).unwrap();
+    assert_eq!(row.change_in_reserve, large);
+    assert_eq!(
+        aggregate_rollforward(&[row.clone(), row]),
+        Err(ReservingError::NotFinite)
+    );
+}
+
+#[test]
 fn scalar_rollforward_balances() {
     let row = rollforward(1000.0, 1100.0, 600.0, 700.0).expect("rollforward");
 

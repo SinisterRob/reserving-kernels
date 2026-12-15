@@ -74,5 +74,5 @@ pub fn age_to_age(t: &TriangleView<'_>, i: usize, j: usize) -> f64 {
 pub fn link_count(n: usize, j: usize) -> usize {
     // Need i + j + 1 ≤ n - 1, so i ≤ n - j - 2, giving n - j - 1 observations
     // for j = 0..n-2.
-    if j + 2 > n { 0 } else { n - j - 1 }
+    n.saturating_sub(1).saturating_sub(j)
 }

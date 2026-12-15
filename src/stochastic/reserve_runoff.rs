@@ -54,8 +54,10 @@ use crate::error::ReservingError;
 use crate::preprocessing::triangle::latest_diagonal;
 use crate::stochastic::bootstrap_odp::{
     BootstrapFailureTracker, DeterministicRng, FastIndexSampler, OdpBootstrapOptions,
-    OdpBootstrapScratch, OdpNumerics, build_adjusted_residual_pool_with, fit_odp_with_numerics,
-    refit_pseudo_ldfs_from_pool, sample_process_increment_fast,
+    OdpBootstrapScratch, OdpNumerics, ProcessDistribution, build_adjusted_residual_pool_with,
+    fit_odp_with_numerics, prepend_signed_link, refit_pseudo_ldfs_from_pool,
+    sample_positive_process, sample_process_increment_fast, try_sample_buffer, try_sample_buffers,
+    validate_bootstrap_iterations,
 };
 use crate::stochastic::mack;
 use crate::types::TriangleView;
@@ -334,7 +336,8 @@ pub enum MackInnovation {
 /// Configuration for [`mack_one_year_runoff_with_options`].
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MackRunoffOptions {
-    /// Number of Monte Carlo scenarios.
+    /// Number of Monte Carlo scenarios, from 1 through
+    /// [`crate::stochastic::bootstrap_odp::MAX_BOOTSTRAP_ITERATIONS`].
     pub scenarios: usize,
     /// Deterministic PRNG seed.
     pub seed: u64,
@@ -647,9 +650,7 @@ pub fn mack_one_year_runoff_with_options(
     tail: f64,
     options: MackRunoffOptions,
 ) -> Result<OneYearRunoffResult, ReservingError> {
-    if options.scenarios == 0 {
-        return Err(ReservingError::InvalidIterations);
-    }
+    validate_bootstrap_iterations(options.scenarios)?;
     OdpNumerics {
         max_failed_fraction: options.max_failed_fraction,
         ..OdpNumerics::default()
@@ -713,19 +714,13 @@ pub fn mack_one_year_runoff_with_options(
         .collect();
 
     let mut rng = DeterministicRng::from_seed(options.seed);
-    let mut next_year_total_payments = Vec::with_capacity(options.scenarios);
-    let mut closing_total_reserves = Vec::with_capacity(options.scenarios);
-    let mut total_adverse_development = Vec::with_capacity(options.scenarios);
-    let mut lifetime_total_reserves = Vec::with_capacity(options.scenarios);
-    let mut next_year_origin_payments: Vec<Vec<f64>> = (0..n)
-        .map(|_| Vec::with_capacity(options.scenarios))
-        .collect();
-    let mut closing_origin_reserves: Vec<Vec<f64>> = (0..n)
-        .map(|_| Vec::with_capacity(options.scenarios))
-        .collect();
-    let mut origin_adverse_development: Vec<Vec<f64>> = (0..n)
-        .map(|_| Vec::with_capacity(options.scenarios))
-        .collect();
+    let mut next_year_total_payments = try_sample_buffer(options.scenarios)?;
+    let mut closing_total_reserves = try_sample_buffer(options.scenarios)?;
+    let mut total_adverse_development = try_sample_buffer(options.scenarios)?;
+    let mut lifetime_total_reserves = try_sample_buffer(options.scenarios)?;
+    let mut next_year_origin_payments = try_sample_buffers(n, options.scenarios)?;
+    let mut closing_origin_reserves = try_sample_buffers(n, options.scenarios)?;
+    let mut origin_adverse_development = try_sample_buffers(n, options.scenarios)?;
 
     let mut pseudo_ldfs = vec![1.0; m];
     let mut next_cum_diag = vec![0.0; n];
@@ -888,6 +883,10 @@ pub fn mack_one_year_runoff_with_options(
 /// (positive = adverse, i.e., `-CDR`), and lifetime reserves `R_life` on the
 /// same observed origin-period cohort.
 ///
+/// For lifetime draws, future increases and releases both contribute process
+/// variance, even when the net remaining payment is zero. A separate seeded
+/// stream supplies the offsetting amounts to preserve year-one draw order.
+///
 /// Failed scenarios are dropped and counted in
 /// [`OneYearRunoffResult::failed_iterations`]; more than
 /// [`OdpNumerics::default`]'s `max_failed_fraction` (1%) is an error. Use
@@ -908,9 +907,7 @@ pub fn odp_one_year_runoff_with_numerics(
     numerics: OdpNumerics,
 ) -> Result<OneYearRunoffResult, ReservingError> {
     numerics.validate()?;
-    if options.iterations == 0 {
-        return Err(ReservingError::InvalidIterations);
-    }
+    validate_bootstrap_iterations(options.iterations)?;
     validate_tail(tail)?;
 
     let fit = fit_odp_with_numerics(triangle, tail, options.monotonicity_policy, numerics)?;
@@ -933,25 +930,19 @@ pub fn odp_one_year_runoff_with_numerics(
         ChainLadderRollForward::from_triangle(triangle, tail, fit.origin_reserves.clone())?;
 
     let mut rng = DeterministicRng::from_seed(options.seed);
+    let mut offset_rng = lifetime_offset_rng(options.seed);
     let mut sampler = FastIndexSampler::new(pool.len());
     let mut scratch = OdpBootstrapScratch::for_fit(&fit);
     let inv_phi = scratch.inv_phi;
 
-    let mut next_year_total_payments = Vec::with_capacity(options.iterations);
-    let mut closing_total_reserves = Vec::with_capacity(options.iterations);
-    let mut total_adverse_development = Vec::with_capacity(options.iterations);
-    let mut lifetime_total_reserves = Vec::with_capacity(options.iterations);
-    let mut next_year_origin_payments: Vec<Vec<f64>> = (0..n)
-        .map(|_| Vec::with_capacity(options.iterations))
-        .collect();
-    let mut closing_origin_reserves: Vec<Vec<f64>> = (0..n)
-        .map(|_| Vec::with_capacity(options.iterations))
-        .collect();
-    let mut origin_adverse_development: Vec<Vec<f64>> = (0..n)
-        .map(|_| Vec::with_capacity(options.iterations))
-        .collect();
+    let mut next_year_total_payments = try_sample_buffer(options.iterations)?;
+    let mut closing_total_reserves = try_sample_buffer(options.iterations)?;
+    let mut total_adverse_development = try_sample_buffer(options.iterations)?;
+    let mut lifetime_total_reserves = try_sample_buffer(options.iterations)?;
+    let mut next_year_origin_payments = try_sample_buffers(n, options.iterations)?;
+    let mut closing_origin_reserves = try_sample_buffers(n, options.iterations)?;
+    let mut origin_adverse_development = try_sample_buffers(n, options.iterations)?;
 
-    let mut pseudo_cdfs = vec![tail; n];
     let mut next_cum_diag = vec![0.0; n];
     let mut ext_ldfs = vec![1.0; m];
     let mut ext_cdfs = vec![tail; n];
@@ -959,8 +950,6 @@ pub fn odp_one_year_runoff_with_numerics(
     let mut step_closing = vec![0.0; n];
     let mut step_adverse = vec![0.0; n];
     let mut failures = BootstrapFailureTracker::default();
-
-    let r_life_origin0_mu = roll_forward.obs_diag[0] * (tail - 1.0);
 
     for trial_idx in 0..options.iterations {
         // 1. Resample ODP residuals and refit pseudo-LDFs.
@@ -973,12 +962,6 @@ pub fn odp_one_year_runoff_with_numerics(
                     .unwrap_or("pseudo-triangle LDF became non-positive or non-finite"),
             );
             continue;
-        }
-
-        // Compound pseudo-CDFs for lifetime remaining-reserve simulation.
-        pseudo_cdfs[m] = tail;
-        for k in (0..m).rev() {
-            pseudo_cdfs[k] = scratch.pseudo_ldfs[k] * pseudo_cdfs[k + 1];
         }
 
         // 2. Simulate next calendar diagonal incremental payments with ODP process variance.
@@ -1026,35 +1009,17 @@ pub fn odp_one_year_runoff_with_numerics(
             continue;
         };
 
-        // 4. Simulate remaining future payments beyond the next diagonal on the
-        //    same ODP scenario path (exact additive Gamma/ODP family property).
-        let mut tot_life_reserve = sample_process_increment_fast(
-            r_life_origin0_mu,
+        // 4. Continue the same scenario beyond the simulated diagonal.
+        let tot_life_reserve = sample_lifetime_reserve(
+            &roll_forward,
+            &step_payments,
+            &scratch.pseudo_ldfs,
             fit.dispersion,
-            inv_phi,
             options.process_distribution,
             &mut rng,
+            &mut offset_rng,
         );
-        let mut valid_life = tot_life_reserve.is_finite();
-        for i in 1..n {
-            let k = m - i;
-            let c_prev = roll_forward.obs_diag[i];
-            let rem_mu = (c_prev * scratch.pseudo_ldfs[k]) * (pseudo_cdfs[k + 1] - 1.0);
-            let rem_inc = sample_process_increment_fast(
-                rem_mu,
-                fit.dispersion,
-                inv_phi,
-                options.process_distribution,
-                &mut rng,
-            );
-            let r_life_i = step_payments[i] + rem_inc;
-            if !r_life_i.is_finite() {
-                valid_life = false;
-                break;
-            }
-            tot_life_reserve += r_life_i;
-        }
-        if !valid_life || !tot_life_reserve.is_finite() {
+        if !tot_life_reserve.is_finite() {
             failures.record(trial_idx, "simulated lifetime reserve became non-finite");
             continue;
         }
@@ -1084,6 +1049,58 @@ pub fn odp_one_year_runoff_with_numerics(
     )
 }
 
+fn lifetime_offset_rng(seed: u64) -> DeterministicRng {
+    DeterministicRng::from_seed(seed ^ u64::from_le_bytes(*b"odp-life"))
+}
+
+fn sample_lifetime_reserve(
+    opening: &ChainLadderRollForward,
+    payments: &[f64],
+    ldfs: &[f64],
+    phi: f64,
+    distribution: ProcessDistribution,
+    rng: &mut DeterministicRng,
+    offset_rng: &mut DeterministicRng,
+) -> f64 {
+    let inv_phi = if phi > 0.0 { 1.0 / phi } else { 0.0 };
+    let mut cdf = opening.opening_tail;
+    let (mut positive, mut negative) = (cdf - 1.0, 0.0_f64);
+    let mut total = sample_process_increment_fast(
+        opening.obs_diag[0] * (cdf - 1.0),
+        phi,
+        inv_phi,
+        distribution,
+        rng,
+    );
+    for i in 1..opening.n_origins {
+        let f = ldfs[opening.n_origins - 1 - i];
+        let expected_next = opening.obs_diag[i] * f;
+        let net = sample_process_increment_fast(
+            expected_next * (cdf - 1.0),
+            phi,
+            inv_phi,
+            distribution,
+            rng,
+        );
+        // For gross means P and N, the net draw covers |P-N|. Add independent
+        // opposite draws of min(P,N) each. Additivity within each sign gives
+        // variance phi*(P+N) while preserving the existing net draw stream.
+        let paired = positive.min(negative);
+        let remaining = if paired > 0.0 && phi > 0.0 && distribution != ProcessDistribution::None {
+            let magnitude = expected_next * paired;
+            let up = sample_positive_process(magnitude, phi, inv_phi, distribution, offset_rng);
+            let down = sample_positive_process(magnitude, phi, inv_phi, distribution, offset_rng);
+            net + (up - down)
+        } else {
+            net
+        };
+        total += payments[i] + remaining;
+        (positive, negative) = prepend_signed_link(positive, negative, f);
+        cdf *= f;
+    }
+    total
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finalize_runoff_result(
     roll_forward: ChainLadderRollForward,
@@ -1104,7 +1121,7 @@ fn finalize_runoff_result(
     }
 
     let n = roll_forward.n_origins;
-    let mut scratch_buf = Vec::with_capacity(total_adverse_development.len());
+    let mut scratch_buf = try_sample_buffer(total_adverse_development.len())?;
     let adverse_development_summary =
         summarize_with_scratch(&total_adverse_development, &mut scratch_buf, true)?;
     let mut origin_adverse_development_summaries = Vec::with_capacity(n);
@@ -1144,3 +1161,69 @@ fn finalize_runoff_result(
 // ===========================================================================
 // Unit Tests
 // ===========================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Triangle;
+
+    #[test]
+    fn offsetting_future_payments_retain_process_variance() {
+        let tri = Triangle::from_rows(&[
+            &[0.0, 0.0, 0.0, 0.0][..],
+            &[0.0, 0.0, 0.0],
+            &[0.0, 0.0],
+            &[40.0],
+        ])
+        .unwrap();
+        // Last origin stays at 40 in year one, then moves to 80 and back to 40.
+        // With a 25% tail, a final +10 also enters the positive component.
+        let phi = 2.0_f64;
+        let count = 8192;
+        for (tail, mean, mass) in [(1.0, 0.0, 80.0), (1.25, 10.0, 90.0)] {
+            let opening =
+                ChainLadderRollForward::from_triangle(&tri.view(), tail, vec![0.0; 4]).unwrap();
+            let variance = phi * mass;
+            for seed in [17, 5041, 42069] {
+                for (dist, multiplier) in [
+                    (ProcessDistribution::Gamma, 6.0),
+                    (ProcessDistribution::OverDispersedPoisson, 1.0),
+                ] {
+                    let mut rng = DeterministicRng::from_seed(seed);
+                    let mut offset_rng = lifetime_offset_rng(seed);
+                    let mut sum = 0.0;
+                    let mut squares = 0.0;
+                    for _ in 0..count {
+                        let draw = sample_lifetime_reserve(
+                            &opening,
+                            &[0.0; 4],
+                            &[1.0, 2.0, 0.5],
+                            phi,
+                            dist,
+                            &mut rng,
+                            &mut offset_rng,
+                        );
+                        sum += draw;
+                        squares += (draw - mean).powi(2);
+                    }
+                    // When the net mean is zero the primary generator must
+                    // still be at the first word for the next scenario.
+                    if mean == 0.0 {
+                        assert_eq!(rng.next_u64(), DeterministicRng::from_seed(seed).next_u64());
+                    }
+                    // Six standard errors, using the fourth cumulant of the
+                    // signed Gamma or scaled Poisson sum for the squared error.
+                    let n = f64::from(count);
+                    let fourth = multiplier * mass * phi.powi(3);
+                    let se = ((fourth + 2.0 * variance.powi(2)) / n).sqrt();
+                    assert!((sum / n - mean).abs() < 6.0 * (variance / n).sqrt());
+                    assert!(
+                        (squares / n - variance).abs() < 6.0 * se,
+                        "{dist:?} seed {seed}, mean squared error {}",
+                        squares / n
+                    );
+                }
+            }
+        }
+    }
+}

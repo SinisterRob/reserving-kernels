@@ -26,6 +26,31 @@ fn latest_diagonal_holdout_removes_recent_cells() {
 }
 
 #[test]
+fn invalid_targets_are_unscorable_and_cannot_reuse_training_cells() {
+    let mut holdout = holdout_latest_diagonal(&triangle_4x4().view());
+    holdout.held_out[0].dev = usize::MAX;
+    holdout.held_out[1].dev = 0;
+    let score = fit_predict_score(&holdout, CandidateSelector::VolumeWeighted, 1.0);
+    assert_eq!(score.n_held_out, 0);
+    assert!(score.predictions.iter().all(|v| v.is_nan()));
+}
+
+#[test]
+fn backtest_errors_are_scale_equivariant_at_extreme_magnitudes() {
+    for scale in [1e-200, 1e200, 1e308] {
+        let mut holdout = holdout_latest_diagonal(&triangle_4x4().view());
+        for cell in &mut holdout.held_out {
+            cell.actual = scale;
+        }
+        let score = fit_predict_score(&holdout, CandidateSelector::Manual(vec![0.0; 3]), 1.0);
+        assert_eq!(score.n_held_out, 2);
+        assert_eq!(score.rmse, scale);
+        assert_eq!(score.mean_error, -scale);
+        assert_eq!(score.mape, 1.0);
+    }
+}
+
+#[test]
 fn fit_predict_score_returns_numeric_metrics() {
     let tri = triangle_4x4();
     let holdout = holdout_latest_diagonal(&tri.view());

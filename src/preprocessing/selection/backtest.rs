@@ -283,10 +283,12 @@ fn predict_holdout_cells(training: &Triangle, ldfs: &[f64], held_out: &[HoldoutC
     held_out
         .iter()
         .map(|cell| {
-            // Latest training cell in the row at or before the target age.
+            // A mutated target may be outside the view or already in training.
             let available = counts.get(cell.origin).copied().unwrap_or(0);
-            let upto = available.min(cell.dev + 1);
-            let Some(latest_dev) = (0..upto)
+            if cell.dev >= training.n_devs() || cell.dev < available {
+                return f64::NAN;
+            }
+            let Some(latest_dev) = (0..available)
                 .rev()
                 .find(|&dev| training.get(cell.origin, dev).is_finite())
             else {
@@ -327,6 +329,7 @@ pub fn fit_predict_score(
     let predictions = predict_holdout_cells(training, &ldfs, &holdout.held_out);
 
     let mut abs_pct_sum = 0.0;
+    let mut scale = 0.0;
     let mut sq_sum = 0.0;
     let mut err_sum = 0.0;
     let mut count = 0usize;
@@ -341,8 +344,20 @@ pub fn fit_predict_score(
             abs_pct_sum += (error / cell.actual).abs();
             mape_count += 1;
         }
-        sq_sum += error * error;
-        err_sum += error;
+        // Keep both sums in units of the largest absolute error seen so far.
+        // Squaring a currency amount directly can overflow or underflow even
+        // when both the mean error and RMSE are representable.
+        if error.abs() > scale {
+            let ratio = scale / error.abs();
+            sq_sum *= ratio * ratio;
+            err_sum *= ratio;
+            scale = error.abs();
+        }
+        if scale > 0.0 {
+            let normalized = error / scale;
+            sq_sum += normalized * normalized;
+            err_sum += normalized;
+        }
         count += 1;
     }
 
@@ -355,12 +370,12 @@ pub fn fit_predict_score(
             f64::NAN
         },
         rmse: if count > 0 {
-            (sq_sum / count as f64).sqrt()
+            scale * (sq_sum / count as f64).sqrt()
         } else {
             f64::NAN
         },
         mean_error: if count > 0 {
-            err_sum / count as f64
+            scale * (err_sum / count as f64)
         } else {
             f64::NAN
         },

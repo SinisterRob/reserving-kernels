@@ -239,6 +239,54 @@ fn synchronized_bootstrap_preserves_positive_dependence_on_comonotonic_lines() {
 }
 
 #[test]
+fn synchronized_parameter_draws_preserve_scale_covariance_and_tail_allocations() {
+    use reserving_kernels::capital::capital_allocation::euler_tvar_allocation;
+    use reserving_kernels::stochastic::bootstrap_odp::ProcessDistribution;
+
+    let base = reserving_kernels::datasets::genins();
+    let scaled = Triangle::try_new(10, 10, base.data().iter().map(|x| x * 4.0).collect()).unwrap();
+    for seed in [17, 5041, 42069] {
+        // With shared coordinates and no process draws the second line must
+        // be four times the first for every trial, including the tail.
+        let options = OdpBootstrapOptions::shapland(1024, seed)
+            .with_process_distribution(ProcessDistribution::None);
+        let result =
+            synchronized_odp_bootstrap(&[base.view(), scaled.view()], &[1.05, 1.05], options)
+                .unwrap();
+        assert_eq!(result.failed_iterations, 0);
+        let a = &result.line_totals[0];
+        let b = &result.line_totals[1];
+        let n = a.len() as f64;
+        let mean = a.iter().sum::<f64>() / n;
+        let mut variance = 0.0;
+        let mut covariance = 0.0;
+        for (i, (&x, &y)) in a.iter().zip(b).enumerate() {
+            assert!((y - 4.0 * x).abs() < 1e-6);
+            assert_eq!(result.aggregate_totals[i], x + y);
+            variance += (x - mean).powi(2);
+            covariance += (x - mean) * (y - 4.0 * mean);
+        }
+        assert!((covariance / variance - 4.0).abs() < 1e-12);
+        let aggregate_variance = (17.0 * variance + 2.0 * covariance) / (n - 1.0);
+        assert!(
+            (result.aggregate_summary.std_dev.powi(2) / aggregate_variance - 1.0).abs() < 1e-12
+        );
+
+        // Independently average the worst 5.12 observations at 99.5%.
+        let mut worst = a.clone();
+        worst.sort_unstable_by(|x, y| y.total_cmp(x));
+        let tail = (worst[..5].iter().sum::<f64>() + 0.12 * worst[5]) / 5.12;
+        let allocation = euler_tvar_allocation(&[a, b], 0.995).unwrap();
+        assert!((allocation.portfolio_risk_measure / tail - 5.0).abs() < 1e-12);
+        assert!((allocation.allocated_total[0] / tail - 1.0).abs() < 1e-12);
+        assert!((allocation.allocated_total[1] / tail - 4.0).abs() < 1e-12);
+        assert!(
+            (allocation.allocated_capital.iter().sum::<f64>() / (tail - mean) - 5.0).abs() < 1e-12
+        );
+    }
+}
+
+#[test]
 fn synchronized_bootstrap_applies_joint_failure_limit() {
     let volatile = Triangle::try_from_upper_rows(&[
         &[10.0, 40.0, 50.0, 51.0, 100.0],
@@ -290,4 +338,149 @@ fn synchronized_bootstrap_applies_joint_failure_limit() {
         .unwrap();
     assert_eq!(aligned.failed_iterations, 0);
     assert_eq!(aligned.aggregate_totals.len(), 100);
+}
+
+#[test]
+fn stressed_nonproportional_tail_contributions_match_empirical_rank_intervals() {
+    let a = reserving_kernels::datasets::genins();
+    // Different origin mix and tail. Keep the same observed coordinates.
+    let mut b = a.data().to_vec();
+    for (i, row) in b.as_chunks_mut::<10>().0.iter_mut().enumerate() {
+        for value in row {
+            *value *= 0.55 + 0.08 * i as f64;
+        }
+    }
+    let b = Triangle::try_new(10, 10, b).unwrap();
+    let sync = synchronized_odp_bootstrap(
+        &[a.view(), b.view()],
+        &[1., 1.03],
+        OdpBootstrapOptions::shapland(512, 1729),
+    )
+    .unwrap();
+    let columns = [&sync.line_totals[0][..], &sync.line_totals[1][..]];
+    let check = |x: &[f64], y: &[f64], portfolio: &[f64], alpha: f64| {
+        let n = portfolio.len() as f64;
+        let mass = (1. - alpha) * n;
+        let mut expected = [0.; 2];
+        let weights = tvar_scenario_weights(portfolio, alpha).unwrap();
+        for (r, &total) in portfolio.iter().enumerate() {
+            assert_eq!(total, x[r] + y[r]);
+            // Integrate each equal-loss rank interval over the upper tail.
+            // This uses only pairwise comparisons, independent of sorting.
+            let above = portfolio.iter().filter(|&&v| v > total).count() as f64;
+            let tied = portfolio.iter().filter(|&&v| v == total).count() as f64;
+            let weight = (mass - above).clamp(0., tied) / (mass * tied);
+            assert!((weights[r] - weight).abs() < 1e-12);
+            expected[0] += weight * x[r];
+            expected[1] += weight * y[r];
+        }
+        let result = euler_tvar_allocation(&[x, y], alpha).unwrap();
+        for (k, line) in [x, y].iter().enumerate() {
+            let mean = line.iter().sum::<f64>() / n;
+            assert!((result.allocated_total[k] - expected[k]).abs() < 1e-6);
+            assert!((result.allocated_capital[k] - (expected[k] - mean)).abs() < 1e-6);
+        }
+        assert!((result.portfolio_risk_measure - expected.iter().sum::<f64>()).abs() < 1e-6);
+    };
+    check(columns[0], columns[1], &sync.aggregate_totals, 0.995);
+    // Rounding creates ties between distinct trial compositions.
+    for rho in [-0.75, 0., 0.95] {
+        let stress = iman_conover(
+            &columns,
+            &[1., rho, rho, 1.],
+            CorrelationType::LatentGaussian,
+            143,
+        )
+        .unwrap();
+        let rounded = |k: usize| {
+            stress.reordered_columns[k]
+                .iter()
+                .map(|v| (v / 1e6).round())
+                .collect::<Vec<_>>()
+        };
+        let (x, y) = (rounded(0), rounded(1));
+        let totals = x.iter().zip(&y).map(|(a, b)| a + b).collect::<Vec<_>>();
+        let cutoff = totals
+            .iter()
+            .enumerate()
+            .filter(|&(i, t)| {
+                totals
+                    .iter()
+                    .enumerate()
+                    .any(|(j, u)| t == u && x[i] != x[j])
+            })
+            .map(|(_, t)| *t)
+            .max_by(f64::total_cmp)
+            .unwrap();
+        let above = totals.iter().filter(|&&t| t > cutoff).count();
+        let alpha = 1. - (above as f64 + 0.5) / totals.len() as f64;
+        check(&x, &y, &totals, alpha);
+        check(&x, &y, &totals, 0.995);
+    }
+}
+
+#[test]
+fn one_year_reserve_and_premium_risk_share_scenario_ranks() {
+    // Reserve losses are adverse development. Premium losses are a separate
+    // synthetic year's claims less fixed earned premium. Both can be negative.
+    let cdr = reserving_kernels::datasets::genins()
+        .bootstrap_odp()
+        .iterations(512)
+        .seed(1729)
+        .shapland()
+        .run_cdr()
+        .unwrap();
+    let reserve: Vec<_> = cdr
+        .simulated_total_cdr
+        .iter()
+        .map(|v| (-v / 100_000.).round())
+        .collect();
+    let premium: Vec<_> = (0..reserve.len())
+        .map(|i| {
+            let claims = [48., 66., 76., 81., 102., 130., 185.][i % 7];
+            claims - 90.
+        })
+        .collect();
+    for rho in [-0.7, 0., 0.8] {
+        let reordered = iman_conover(
+            &[&reserve, &premium],
+            &[1., rho, rho, 1.],
+            CorrelationType::LatentGaussian,
+            89,
+        )
+        .unwrap();
+        let lines = [
+            &reordered.reordered_columns[0][..],
+            &reordered.reordered_columns[1][..],
+        ];
+        let totals: Vec<_> = lines[0].iter().zip(lines[1]).map(|(a, b)| a + b).collect();
+        let n = totals.len() as f64;
+        for (lo, hi) in [(0.995, 1.), (0.923, 0.986)] {
+            // Integrate a fractional quantile band over each tie group by
+            // counting ranks, independently of the library's ordering code.
+            let mut expected = [0.; 2];
+            for (i, &loss) in totals.iter().enumerate() {
+                let left = totals.iter().filter(|&&v| v < loss).count() as f64;
+                let tied = totals.iter().filter(|&&v| v == loss).count() as f64;
+                let overlap = ((left + tied).min(hi * n) - left.max(lo * n)).max(0.);
+                for k in 0..2 {
+                    expected[k] += lines[k][i] * overlap / (tied * n * (hi - lo));
+                }
+            }
+            let result = if hi == 1. {
+                euler_tvar_allocation(&lines, lo)
+            } else {
+                euler_rvar_allocation(&lines, lo, hi)
+            }
+            .unwrap();
+            for k in 0..2 {
+                let mean = lines[k].iter().sum::<f64>() / n;
+                assert!((result.allocated_total[k] - expected[k]).abs() < 1e-9);
+                assert!((result.allocated_capital[k] + mean - expected[k]).abs() < 1e-9);
+            }
+            let aggregate = expected.iter().sum::<f64>();
+            assert!((result.portfolio_risk_measure - aggregate).abs() < 1e-9);
+            assert!((rvar(&totals, lo, hi).unwrap() - aggregate).abs() < 1e-9);
+        }
+    }
 }

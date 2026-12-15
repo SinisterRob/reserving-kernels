@@ -217,7 +217,8 @@ impl OdpNumerics {
         tracker: BootstrapFailureTracker,
         attempted: usize,
     ) -> Result<(), ReservingError> {
-        if attempted > 0 && tracker.failed as f64 > self.max_failed_fraction * attempted as f64 {
+        // Compare rates directly. For example, 0.29 * 100 rounds below 29.
+        if attempted > 0 && tracker.failed as f64 / attempted as f64 > self.max_failed_fraction {
             return Err(ReservingError::BootstrapFailureRateExceeded {
                 failed: tracker.failed,
                 attempted,
@@ -308,11 +309,11 @@ impl OdpBootstrapOptions {
 /// [`bootstrap`], [`bootstrap_summary`], [`bootstrap_odp_cdr`],
 /// [`bootstrap_odp_cdr_with_numerics`]).
 ///
-/// Each iteration stores `n_origins + 1` (`n_origins + 3` for the CDR
-/// bootstrap) `f64` values, so `100_000_000` iterations of a `10 × 10`
-/// triangle already need roughly 9 GB. Larger requests return
-/// [`ReservingError::InvalidIterations`] instead of aborting on a capacity
-/// overflow or out-of-memory condition.
+/// Full results store `n_origins + 1` (`n_origins + 3` for CDR) doubles per
+/// trial. [`bootstrap`] and [`bootstrap_summary`] store one total per trial.
+/// Exact quantiles require an additional temporary buffer of successful draws.
+/// One-year runoff uses the same limit and stores `3 * n_origins + 4` doubles
+/// per trial. Size requests to the available memory even below the limit.
 pub const MAX_BOOTSTRAP_ITERATIONS: usize = 100_000_000;
 
 /// Validate a bootstrap iteration count against `1..=MAX_BOOTSTRAP_ITERATIONS`.
@@ -731,6 +732,17 @@ struct OdpSolvedDiagnostics {
     analytic_total_prediction_error: f64,
 }
 
+/// Both component variances are already checked, but their sum can overflow
+/// even when the prediction error is representable. Preserve normal rounding.
+fn prediction_error(process_var: f64, parameter_var: f64) -> f64 {
+    let total = process_var + parameter_var;
+    if total.is_finite() {
+        total.sqrt()
+    } else {
+        process_var.sqrt().hypot(parameter_var.sqrt())
+    }
+}
+
 /// Exact `O(n^2)` time, `O(n)` auxiliary-space solver for full strictly-positive
 /// right triangles (`μ_{i,j} = α_i · β_j > 0` for all `i + j < n`).
 ///
@@ -875,7 +887,7 @@ fn try_solve_odp_tridiagonal(
         let proc_var = raw_proc_var.max(0.0);
         analytic_origin_process_se[origin] = proc_var.sqrt();
         analytic_origin_param_se[origin] = param_var.sqrt();
-        analytic_origin_prediction_error[origin] = (proc_var + param_var).sqrt();
+        analytic_origin_prediction_error[origin] = prediction_error(proc_var, param_var);
     }
 
     let total_quad = factor.total_param_quad_general(&inv_alpha, &pre_tail, &alpha, &beta);
@@ -905,7 +917,7 @@ fn try_solve_odp_tridiagonal(
         analytic_origin_prediction_error,
         analytic_total_process_se: total_proc_var.sqrt(),
         analytic_total_param_se: total_param_var.sqrt(),
-        analytic_total_prediction_error: (total_proc_var + total_param_var).sqrt(),
+        analytic_total_prediction_error: prediction_error(total_proc_var, total_param_var),
     })
 }
 
@@ -1096,7 +1108,7 @@ fn solve_odp_general(
         let proc_var = raw_proc_var.max(0.0);
         analytic_origin_process_se[origin] = proc_var.sqrt();
         analytic_origin_param_se[origin] = param_var.sqrt();
-        analytic_origin_prediction_error[origin] = (proc_var + param_var).sqrt();
+        analytic_origin_prediction_error[origin] = prediction_error(proc_var, param_var);
     }
 
     let total_reserve: f64 = origin_reserves.iter().sum();
@@ -1126,7 +1138,7 @@ fn solve_odp_general(
         analytic_origin_prediction_error,
         analytic_total_process_se: total_proc_var.sqrt(),
         analytic_total_param_se: total_param_var.sqrt(),
-        analytic_total_prediction_error: (total_proc_var + total_param_var).sqrt(),
+        analytic_total_prediction_error: prediction_error(total_proc_var, total_param_var),
     })
 }
 
@@ -1614,20 +1626,36 @@ fn refit_pseudo_ldfs_from_slice(
     accumulate_cell_deltas_and_refit(scratch)
 }
 
+// The underlying Gamma and Poisson samplers return zero for invalid parameters.
+// Recover a representable ratio when just the reciprocal overflowed.
 #[inline]
-fn sample_positive_process(
+fn process_shape(mag: f64, phi: f64, inv_phi: f64) -> f64 {
+    let shape = mag * inv_phi;
+    if shape.is_finite() && shape > 0.0 {
+        shape
+    } else {
+        mag / phi
+    }
+}
+
+#[inline]
+pub(crate) fn sample_positive_process(
     mag: f64,
     phi: f64,
     inv_phi: f64,
     dist: ProcessDistribution,
     rng: &mut DeterministicRng,
 ) -> f64 {
-    if !(phi > 0.0) || !(mag > 0.0) || !mag.is_finite() {
+    if !(phi > 0.0) || !(mag > 0.0) || !mag.is_finite() || dist == ProcessDistribution::None {
         return mag;
     }
+    let shape = process_shape(mag, phi, inv_phi);
+    if !shape.is_finite() || shape <= 0.0 {
+        return f64::NAN;
+    }
     match dist {
-        ProcessDistribution::Gamma => rng.sample_gamma(mag * inv_phi, phi),
-        ProcessDistribution::OverDispersedPoisson => phi * rng.sample_poisson(mag * inv_phi),
+        ProcessDistribution::Gamma => rng.sample_gamma(shape, phi),
+        ProcessDistribution::OverDispersedPoisson => phi * rng.sample_poisson(shape),
         ProcessDistribution::None => mag,
     }
 }
@@ -1646,13 +1674,19 @@ pub(crate) fn sample_process_increment_fast(
     // Per Shapland (2016) §3.5.3, preserve process variance on negative pseudo-
     // incremental expectations by reflecting the draw: -Sample(|mu|, phi).
     let sign = if future_mu < 0.0 { -1.0 } else { 1.0 };
-    let mag = future_mu.abs();
-    let draw = match dist {
-        ProcessDistribution::Gamma => rng.sample_gamma(mag * inv_phi, phi),
-        ProcessDistribution::OverDispersedPoisson => phi * rng.sample_poisson(mag * inv_phi),
-        ProcessDistribution::None => mag,
-    };
-    sign * draw
+    sign * sample_positive_process(future_mu.abs(), phi, inv_phi, dist, rng)
+}
+
+/// Prepend one positive development link to a suffix of expected increments.
+/// Both components are nonnegative magnitudes per unit of current cumulative.
+#[inline]
+pub(crate) fn prepend_signed_link(positive: f64, negative: f64, link: f64) -> (f64, f64) {
+    let step = link - 1.0;
+    if step >= 0.0 {
+        (step + link * positive, link * negative)
+    } else {
+        (link * positive, (-step) + link * negative)
+    }
 }
 
 /// Project per-origin reserves and sample exact process variance in `O(n)`.
@@ -1702,8 +1736,8 @@ fn project_origin_reserves(
                     let latest_i = scratch.latest_pseudo[origin];
                     let expected_res = latest_i * (cdf - 1.0);
                     let res_i = if expected_res > 0.0 && expected_res.is_finite() {
-                        let shape = expected_res * inv_phi;
-                        if !shape.is_finite() {
+                        let shape = process_shape(expected_res, phi, inv_phi);
+                        if !shape.is_finite() || shape <= 0.0 {
                             return None;
                         }
                         if shape >= 1.0 {
@@ -1712,8 +1746,8 @@ fn project_origin_reserves(
                             rng.sample_gamma(shape, phi)
                         }
                     } else if expected_res < 0.0 && expected_res.is_finite() {
-                        let shape = -expected_res * inv_phi;
-                        if !shape.is_finite() {
+                        let shape = process_shape(-expected_res, phi, inv_phi);
+                        if !shape.is_finite() || shape <= 0.0 {
                             return None;
                         }
                         -rng.sample_gamma(shape, phi)
@@ -1787,14 +1821,7 @@ fn project_origin_reserves(
 
     for origin in 1..n {
         let f = scratch.pseudo_ldfs[n - 1 - origin];
-        let step = f - 1.0;
-        if step >= 0.0 {
-            pos_factor = step + f * pos_factor;
-            neg_factor *= f;
-        } else {
-            pos_factor *= f;
-            neg_factor = (-step) + f * neg_factor;
-        }
+        (pos_factor, neg_factor) = prepend_signed_link(pos_factor, neg_factor, f);
 
         let latest_i = scratch.latest_pseudo[origin];
         if !latest_i.is_finite() {
@@ -1805,6 +1832,9 @@ fn project_origin_reserves(
         } else {
             (-latest_i * neg_factor, -latest_i * pos_factor)
         };
+        if !pos_mu.is_finite() || !neg_mu.is_finite() {
+            return None;
+        }
         let pos_draw = if pos_mu > 0.0 {
             sample_positive_process(pos_mu, phi, inv_phi, process_distribution, rng)
         } else {
@@ -1931,6 +1961,9 @@ fn run_odp_bootstrap_x4(
     let inv_phi = scratch.inv_phi;
     let tail = fit.tail;
     let tail_inc = tail - 1.0;
+    // Without a tail, fill the constant first origin once after all batches.
+    // A totals-only run supplies an empty output slice.
+    let skip_first = usize::from(tail_inc == 0.0);
     let bound = sampler.bound as u32;
     let threshold = sampler.threshold;
 
@@ -2226,8 +2259,8 @@ fn run_odp_bootstrap_x4(
                                 break;
                             }
                             r[j] = if er > 0.0 {
-                                let sh = shapes[j];
-                                if !sh.is_finite() {
+                                let sh = process_shape(er, phi, inv_phi);
+                                if !sh.is_finite() || sh <= 0.0 {
                                     batch_ok = false;
                                     break;
                                 }
@@ -2237,8 +2270,8 @@ fn run_odp_bootstrap_x4(
                                     rng.sample_gamma(sh, phi)
                                 }
                             } else if er < 0.0 {
-                                let sh = -er * inv_phi;
-                                if !sh.is_finite() {
+                                let sh = process_shape(-er, phi, inv_phi);
+                                if !sh.is_finite() || sh <= 0.0 {
                                     batch_ok = false;
                                     break;
                                 }
@@ -2267,18 +2300,12 @@ fn run_odp_bootstrap_x4(
                 & totals[3].is_finite()
             {
                 simulated_totals.extend_from_slice(&totals);
-                if tail_inc > 0.0 {
-                    for (origin_vec, r4) in simulated_by_origin.iter_mut().zip(origin_res.iter()) {
-                        origin_vec.extend_from_slice(r4);
-                    }
-                } else {
-                    // Origin 0 is identically 0.0 when tail == 1.0; filled once after the loop.
-                    for (origin_vec, r4) in simulated_by_origin[1..]
-                        .iter_mut()
-                        .zip(origin_res[1..].iter())
-                    {
-                        origin_vec.extend_from_slice(r4);
-                    }
+                for (origin_vec, r4) in simulated_by_origin
+                    .iter_mut()
+                    .zip(origin_res.iter())
+                    .skip(skip_first)
+                {
+                    origin_vec.extend_from_slice(r4);
                 }
                 continue;
             }
@@ -2310,20 +2337,12 @@ fn run_odp_bootstrap_x4(
                 scratch,
             ) {
                 simulated_totals.push(total);
-                if tail_inc > 0.0 {
-                    for (origin_vec, &r) in simulated_by_origin
-                        .iter_mut()
-                        .zip(scratch.origin_reserves.iter())
-                    {
-                        origin_vec.push(r);
-                    }
-                } else {
-                    for (origin_vec, &r) in simulated_by_origin[1..]
-                        .iter_mut()
-                        .zip(scratch.origin_reserves[1..].iter())
-                    {
-                        origin_vec.push(r);
-                    }
+                for (origin_vec, &r) in simulated_by_origin
+                    .iter_mut()
+                    .zip(scratch.origin_reserves.iter())
+                    .skip(skip_first)
+                {
+                    origin_vec.push(r);
                 }
             } else {
                 failures.record(trial_idx, "projected reserve became non-finite");
@@ -2331,8 +2350,10 @@ fn run_odp_bootstrap_x4(
         }
     }
 
-    if tail_inc <= 0.0 {
-        simulated_by_origin[0].resize(simulated_totals.len(), 0.0);
+    if tail_inc == 0.0
+        && let Some(first) = simulated_by_origin.first_mut()
+    {
+        first.resize(simulated_totals.len(), 0.0);
     }
 }
 
@@ -2381,6 +2402,37 @@ pub fn bootstrap_odp_with_numerics(
     options: OdpBootstrapOptions,
     numerics: OdpNumerics,
 ) -> Result<OdpBootstrapResult, ReservingError> {
+    let run = simulate_odp(triangle, tail, options, numerics, true)?;
+    Ok(OdpBootstrapResult {
+        base_total_reserve: run.totals.base_total_reserve,
+        fit: run.fit,
+        options,
+        simulated_totals: run.totals.simulated_totals,
+        simulated_by_origin: run.simulated_by_origin,
+        origin_summaries: run.origin_summaries,
+        summary: run.totals.summary,
+        failed_iterations: run.totals.failed_iterations,
+        residual_pool_mean_before_centering: run.pool_mean,
+    })
+}
+
+struct OdpSimulation {
+    totals: BootstrapResult,
+    fit: OdpFit,
+    pool_mean: f64,
+    simulated_by_origin: Vec<Vec<f64>>,
+    origin_summaries: Vec<BootstrapSummary>,
+}
+
+// Both output modes use the same resampling, projection and failure accounting.
+// Only the destination for per-origin draws changes.
+fn simulate_odp(
+    triangle: &TriangleView<'_>,
+    tail: f64,
+    options: OdpBootstrapOptions,
+    numerics: OdpNumerics,
+    retain_origins: bool,
+) -> Result<OdpSimulation, ReservingError> {
     validate_bootstrap_iterations(options.iterations)?;
 
     let fit = fit_odp_with_numerics(triangle, tail, options.monotonicity_policy, numerics)?;
@@ -2395,7 +2447,11 @@ pub fn bootstrap_odp_with_numerics(
     let mut sampler = FastIndexSampler::new(pool.len());
     let n = fit.n_origins;
     let mut simulated_totals = try_sample_buffer(options.iterations)?;
-    let mut simulated_by_origin = try_sample_buffers(n, options.iterations)?;
+    let mut simulated_by_origin = if retain_origins {
+        try_sample_buffers(n, options.iterations)?
+    } else {
+        Vec::new()
+    };
     let mut scratch = OdpBootstrapScratch::for_fit(&fit);
     let mut failures = BootstrapFailureTracker::default();
 
@@ -2463,30 +2519,31 @@ pub fn bootstrap_odp_with_numerics(
 
     // Reuse a single scratch buffer across portfolio + all n origin summaries
     // and skip redundant finiteness scans (every pushed value is verified finite).
-    let mut summary_buf = Vec::with_capacity(simulated_totals.len());
+    let mut summary_buf = try_sample_buffer(simulated_totals.len())?;
     let summary = summarize_with_scratch(&simulated_totals, &mut summary_buf, true)?;
-    let mut origin_summaries = Vec::with_capacity(n);
+    let mut origin_summaries = Vec::with_capacity(simulated_by_origin.len());
     for series in &simulated_by_origin {
         origin_summaries.push(summarize_with_scratch(series, &mut summary_buf, true)?);
     }
 
-    Ok(OdpBootstrapResult {
-        base_total_reserve: fit.total_reserve,
+    Ok(OdpSimulation {
+        totals: BootstrapResult {
+            base_total_reserve: fit.total_reserve,
+            simulated_totals,
+            summary,
+            failed_iterations,
+        },
         fit,
-        options,
-        simulated_totals,
+        pool_mean,
         simulated_by_origin,
         origin_summaries,
-        summary,
-        failed_iterations,
-        residual_pool_mean_before_centering: pool_mean,
     })
 }
 
 /// Run the ODP bootstrap returning portfolio totals only.
 ///
-/// Thin projection of [`bootstrap_odp`] with the same `options`: for a given
-/// seed the simulated totals are identical to
+/// Skips retaining and summarizing per-origin draws. For a given seed and
+/// options the simulated totals are identical to
 /// `bootstrap_odp(..).simulated_totals`, failures are counted in
 /// [`BootstrapResult::failed_iterations`], and `iterations == 0` or
 /// `iterations > MAX_BOOTSTRAP_ITERATIONS` returns
@@ -2496,16 +2553,11 @@ pub fn bootstrap(
     tail: f64,
     options: OdpBootstrapOptions,
 ) -> Result<BootstrapResult, ReservingError> {
-    let full = bootstrap_odp(triangle, tail, options)?;
-    Ok(BootstrapResult {
-        base_total_reserve: full.base_total_reserve,
-        simulated_totals: full.simulated_totals,
-        summary: full.summary,
-        failed_iterations: full.failed_iterations,
-    })
+    Ok(simulate_odp(triangle, tail, options, OdpNumerics::default(), false)?.totals)
 }
 
-/// Reserve-only convenience wrapper around [`bootstrap`].
+/// Summary of [`bootstrap`]. Uses linear memory in the trial count for
+/// exact quantiles and releases the simulated totals before returning.
 pub fn bootstrap_summary(
     triangle: &TriangleView<'_>,
     tail: f64,
@@ -2804,7 +2856,7 @@ pub fn bootstrap_odp_cdr_with_numerics(
         return Err(ReservingError::NotFinite);
     }
 
-    let mut summary_buf = Vec::with_capacity(simulated_total_cdr.len());
+    let mut summary_buf = try_sample_buffer(simulated_total_cdr.len())?;
     let summary = summarize_with_scratch(&simulated_total_cdr, &mut summary_buf, true)?;
     let mut origin_summaries = Vec::with_capacity(n);
     for series in &simulated_cdr_by_origin {
@@ -2829,6 +2881,76 @@ pub fn bootstrap_odp_cdr_with_numerics(
 mod tests {
     use super::*;
     use crate::datasets::genins;
+
+    #[test]
+    fn failure_rate_limit_includes_exact_boundary() {
+        let numerics = OdpNumerics {
+            max_failed_fraction: 0.29,
+            ..OdpNumerics::default()
+        };
+        let mut tracker = BootstrapFailureTracker::default();
+        for trial in 1..=29 {
+            tracker.record(trial, "invalid refit");
+        }
+        numerics.check_failures(tracker, 100).unwrap();
+        tracker.record(30, "another failure");
+        assert!(matches!(
+            numerics.check_failures(tracker, 100),
+            Err(ReservingError::BootstrapFailureRateExceeded {
+                failed: 30,
+                attempted: 100,
+                first_failing_trial: 1,
+                first_failure_reason: "invalid refit",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn invalid_process_shapes_cannot_become_zero_draws() {
+        // Even when the reciprocal overflows, a finite ratio is recoverable.
+        let tiny = 1e-310;
+        assert_eq!(process_shape(2.0 * tiny, tiny, 1.0 / tiny), 2.0);
+        let mut rng = DeterministicRng::from_seed(17);
+        for dist in [
+            ProcessDistribution::Gamma,
+            ProcessDistribution::OverDispersedPoisson,
+        ] {
+            for (mu, phi) in [(f64::MAX, 0.5), (-f64::MAX, 0.5), (f64::from_bits(1), 4.0)] {
+                assert!(
+                    !sample_process_increment_fast(mu, phi, 1.0 / phi, dist, &mut rng).is_finite()
+                );
+                assert!(
+                    !sample_positive_process(mu.abs(), phi, 1.0 / phi, dist, &mut rng).is_finite()
+                );
+                assert_eq!(
+                    sample_process_increment_fast(
+                        mu,
+                        phi,
+                        1.0 / phi,
+                        ProcessDistribution::None,
+                        &mut rng
+                    ),
+                    mu
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn totals_only_simulation_allocates_no_origin_series() {
+        let run = simulate_odp(
+            &genins().view(),
+            1.0,
+            OdpBootstrapOptions::shapland(101, 42),
+            OdpNumerics::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(run.totals.simulated_totals.len(), 101);
+        assert_eq!(run.simulated_by_origin.capacity(), 0);
+        assert_eq!(run.origin_summaries.capacity(), 0);
+    }
 
     #[test]
     fn odp_fit_tridiagonal_matches_general_solver_to_machine_precision() {

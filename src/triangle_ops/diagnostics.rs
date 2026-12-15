@@ -1,5 +1,6 @@
 //! Diagnostics facade and holdout backtesting builder on [`Triangle`].
 
+use crate::deterministic::averaging::{LinkPair, link_pairs_observed_counts};
 use crate::deterministic::ldf::{DevelopmentFactors, LdfSelectionMethod};
 use crate::deterministic::tail::Tail;
 use crate::diagnostics::{
@@ -49,9 +50,16 @@ impl<'a> TriangleDiagnosticsFacade<'a> {
         Self { triangle }
     }
 
+    fn pairs(self, j: usize) -> Vec<LinkPair> {
+        let t = self.triangle;
+        link_pairs_observed_counts(t.data(), t.n_origins(), t.n_devs(), t.observed_counts(), j)
+    }
+
     /// Structural triangle health: observed counts, missing cells, negative increments, and monotonicity flags.
     pub fn health(&self) -> TriangleDiagnostics {
-        triangle_diagnostics::analyze(&self.triangle.view())
+        triangle_diagnostics::analyze_with_lengths(&self.triangle.view(), |i| {
+            self.triangle.observed_counts()[i]
+        })
     }
 
     /// Leave-one-out link-ratio fragility diagnostics across all links for `method`.
@@ -59,7 +67,9 @@ impl<'a> TriangleDiagnosticsFacade<'a> {
         &self,
         method: LdfSelectionMethod,
     ) -> Result<Vec<LinkRatioDiagnostics>, ReservingError> {
-        link_ratio_diagnostics::diagnose_all(&self.triangle.view(), method)
+        link_ratio_diagnostics::diagnose_all_with_pairs(&self.triangle.view(), method, |j| {
+            self.pairs(j)
+        })
     }
 
     /// Mack (1994) Appendix G Spearman rank-correlation test for adjacent development factors.
@@ -69,12 +79,13 @@ impl<'a> TriangleDiagnosticsFacade<'a> {
 
     /// Mack (1994) Appendix H calendar-year diagonal binomial test.
     pub fn mack_calendar_year_test(&self) -> MackCalendarYearTest {
-        mack_tests::calendar_year_effect_test(&self.triangle.view())
+        self.try_mack_calendar_year_test()
+            .unwrap_or_else(|_| mack_tests::undefined_calendar_test())
     }
 
     /// Check the standard square geometry before running the Mack calendar-year test.
     pub fn try_mack_calendar_year_test(&self) -> Result<MackCalendarYearTest, ReservingError> {
-        mack_tests::try_calendar_year_effect_test(&self.triangle.view())
+        mack_tests::try_calendar_year_effect_test(&self.triangle.staircase_view()?)
     }
 
     /// Run the Mack calendar-year test using caller-supplied, row-major calendar period IDs.
@@ -95,20 +106,24 @@ impl<'a> TriangleDiagnosticsFacade<'a> {
     /// respecting `self.triangle.monotonicity()`.
     pub fn mack_variance_with_tail(&self, tail: f64) -> Result<MackDiagnostics, ReservingError> {
         mack_diagnostics::diagnose_with_policy(
-            &self.triangle.view(),
+            &self.triangle.staircase_view()?,
             tail,
             self.triangle.monotonicity(),
         )
     }
 
-    /// Actual-vs-expected standardized cell residual heatmap for `factors`.
+    /// Actual-vs-expected residuals for observed pairs, without standardization.
     pub fn actual_expected(&self, factors: &DevelopmentFactors) -> Vec<CellResidual> {
-        actual_expected::cell_residual_heatmap(&self.triangle.view(), &factors.ldfs, None)
+        actual_expected::heatmap_with_lengths(&self.triangle.view(), &factors.ldfs, None, |i| {
+            self.triangle.observed_counts()[i]
+        })
     }
 
     /// Calendar-diagonal residual trend diagnostics for `factors`.
     pub fn calendar_effect(&self, factors: &DevelopmentFactors) -> CalendarEffectDiagnostics {
-        calendar_effect::diagnose(&self.triangle.view(), &factors.ldfs)
+        calendar_effect::diagnose_with_pairs(&self.triangle.view(), &factors.ldfs, |j| {
+            self.pairs(j)
+        })
     }
 
     /// Cape Cod leave-one-out ELR stability and credibility diagnostics.
@@ -117,7 +132,7 @@ impl<'a> TriangleDiagnosticsFacade<'a> {
         factors: &DevelopmentFactors,
         premium: &[f64],
     ) -> Result<CapeCodDiagnostics, ReservingError> {
-        cape_cod_diagnostics::diagnose(&self.triangle.view(), factors, premium)
+        cape_cod_diagnostics::from_projection(self.triangle.cape_cod(factors, premium)?)
     }
 
     /// Reconcile this (paid) triangle against a paired `incurred` triangle under `tail`.
@@ -126,13 +141,11 @@ impl<'a> TriangleDiagnosticsFacade<'a> {
         incurred: &Triangle,
         tail: impl Into<Tail>,
     ) -> Result<PaidIncurredReconciliation, ReservingError> {
+        let paid = self.triangle.staircase_view()?;
+        let incurred = incurred.staircase_view()?;
         let paid_ldfs = self.triangle.ldfs(LdfSelectionMethod::VolumeWeighted)?;
         let resolved_tail = tail.into().resolve(&paid_ldfs.ldfs)?;
-        paid_incurred_reconciliation::reconcile_volume_weighted(
-            &self.triangle.view(),
-            &incurred.view(),
-            resolved_tail,
-        )
+        paid_incurred_reconciliation::reconcile_volume_weighted(&paid, &incurred, resolved_tail)
     }
 
     /// Case-reserve adequacy and decay diagnostics comparing this (paid) triangle
@@ -141,7 +154,10 @@ impl<'a> TriangleDiagnosticsFacade<'a> {
         &self,
         incurred: &Triangle,
     ) -> Result<CaseReserveDiagnostics, ReservingError> {
-        case_reserve_diagnostics::diagnose(&self.triangle.view(), &incurred.view())
+        case_reserve_diagnostics::diagnose(
+            &self.triangle.staircase_view()?,
+            &incurred.staircase_view()?,
+        )
     }
 
     /// One-shot diagnostic summary combining structural health, Mack (1994)

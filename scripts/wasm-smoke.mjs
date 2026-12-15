@@ -134,6 +134,10 @@ const mackTotalReserve = e.rk_mack_total_reserve(n);
 const mackSeByOrigin = Array.from(f64View(e.rk_se_ptr(), n));
 const mackSigmaSq = Array.from(f64View(e.rk_sig_ptr(), n - 1));
 assertClose(mackTotalReserve, clTotalReserve, 1e-9, "Mack vs CL total reserve");
+for (const size of [0, n - 1, n + 1, nMax + 1]) {
+  assert.ok(Number.isNaN(e.rk_mack_total_reserve(size)), "Mack result must match the fitted dimension");
+}
+assert.equal(e.rk_mack_total_reserve(n), mackTotalReserve);
 assertClose(mackSe, 3.408110, 1e-5, "Mack total SE");
 assertClose(mackSeByOrigin[0], 0.0, 1e-12, "Mack SE[0]");
 assert.ok(mackSeByOrigin.slice(1).every((v) => Number.isFinite(v) && v > 0), "Mack origin SEs positive");
@@ -142,6 +146,7 @@ assert.ok(mackSigmaSq.every((v) => Number.isFinite(v) && v >= 0), "Mack sigma_sq
 // 7. Invalid tail rejection
 assert.equal(e.rk_chain_ladder(n, 0.5), 0, "Invalid tail (< 1.0) should return 0");
 assert.ok(Number.isNaN(e.rk_mack(n, Number.NaN)), "NaN tail should return NaN");
+assert.ok(Number.isNaN(e.rk_mack_total_reserve(n)));
 
 // 8. Status convention: rk_ldf_* return the LDF count (0 is valid for n = 1)
 //    or -1 on invalid n; n > rk_n_max() is rejected, never truncated.
@@ -169,6 +174,49 @@ assert.equal(e.rk_brosius(nMax + 1, 1.0), 0, "rk_brosius rejects n > n_max");
 assert.ok(Number.isNaN(e.rk_cape_cod_elr(nMax + 1, 1.0)), "Cape Cod ELR rejects n > n_max");
 assert.ok(Number.isNaN(e.rk_cape_cod(nMax + 1, 1.0)), "Cape Cod rejects n > n_max");
 assert.ok(Number.isNaN(e.rk_mack(nMax + 1, 1.0)), "Mack rejects n > n_max");
+
+// 9. Finite inputs can still overflow when compounded or projected.
+assert.equal(e.rk_ldf_volume_weighted(n), n - 1);
+f64View(e.rk_ldf_ptr(), n - 1)[0] = Number.MAX_VALUE;
+assert.equal(e.rk_cdf_compute(n, 1.0), 0);
+assert.ok(Number.isNaN(f64View(e.rk_cdf_ptr(), 1)[0]));
+assert.equal(e.rk_chain_ladder(n, 1.0), 0);
+assert.ok(Number.isNaN(f64View(e.rk_res_ptr(), 1)[0]));
+assert.equal(e.rk_bf(n, 1.0), 0);
+assert.ok(Number.isNaN(e.rk_cape_cod(n, 1.0)));
+assert.equal(e.rk_brosius(n, Number.MAX_VALUE), 0);
+assert.equal(e.rk_ldf_volume_weighted(n), n - 1);
+assert.equal(e.rk_chain_ladder(n, 1.0), n);
+
+// 10. Shared Rust/XLL incurred fixture. WASM requires a full staircase.
+const incurred = fs.readFileSync(new URL("../tests/fixtures/incurred_release.csv", import.meta.url), "utf8")
+  .trim().split(/\r?\n/).map(row => row.split(",").map(v => v === "" ? Number.NaN : Number(v)));
+for (let i = 0; i < n; i++) {
+  f64View(e.rk_tri_ptr(), nMax * stride).set(incurred[i], i * stride);
+}
+const checkIncurred = () => {
+  assert.equal(e.rk_ldf_volume_weighted(n), 3);
+  assert.equal(e.rk_chain_ladder(n, 1.0), n);
+  const expected = [175, 175 * 1.25, 135 * 1.05 * 1.25, 80 * (435 / 310) * 1.05 * 1.25];
+  const actual = f64View(e.rk_ult_ptr(), n);
+  expected.forEach((v, i) => assertClose(actual[i], v, 1e-10, `incurred ultimate ${i}`));
+};
+checkIncurred();
+f64View(e.rk_tri_ptr(), nMax * stride)[2 * stride + 1] = Number.NaN;
+assert.equal(e.rk_ldf_volume_weighted(n), RK_STATUS_ERR);
+assert.equal(e.rk_chain_ladder(n, 1.0), 0);
+assert.ok(f64View(e.rk_ult_ptr(), n).every(Number.isNaN));
+f64View(e.rk_tri_ptr(), nMax * stride)[2 * stride + 1] = incurred[2][1];
+checkIncurred();
+
+// The exact ratio (2^53 + 4) / (2^53 + 2) rounds to the successor of 1.
+const big = 2 ** 53;
+const mixed = [[big, big + 2, big + 2, big + 2], [1, 1, 1], [1, 1], [1]];
+mixed.forEach((row, i) => f64View(e.rk_tri_ptr(), nMax * stride).set(row, i * stride));
+for (const select of [() => e.rk_ldf_volume_weighted(n), () => e.rk_ldf_volume_weighted_last_n(n, 3)]) {
+  assert.equal(select(), n - 1);
+  assert.equal(f64View(e.rk_ldf_ptr(), 1)[0], 1 + Number.EPSILON);
+}
 
 console.log(
   `WASM smoke test passed (${wasmPath}: ${bytes.length.toLocaleString()} bytes raw, ${gzipBytes.toLocaleString()} bytes gzip)`,

@@ -76,6 +76,9 @@ pub(crate) unsafe extern "system" fn rk_xll_asymmetric_cl(
         };
         let grid = asymmetric_age_grid(tri.n_origins(), tri.n_devs(), o_step, d_step, f_age, None)
             .map_err(|_| XLERR_NUM)?;
+        if tri.observed_counts() != grid.observed_counts {
+            return Err(XLERR_NUM);
+        }
         let proj = asymmetric_chain_ladder(tri.data(), &grid, ldf_m, tail, tri.monotonicity())
             .map_err(|_| XLERR_NUM)?;
         let total_cdf = if proj.total_latest > 0.0 {
@@ -202,6 +205,9 @@ pub(crate) unsafe extern "system" fn rk_xll_clark_exact_age(
         };
         let grid = asymmetric_age_grid(tri.n_origins(), tri.n_devs(), o_step, d_step, f_age, None)
             .map_err(|_| XLERR_NUM)?;
+        if tri.observed_counts() != grid.observed_counts {
+            return Err(XLERR_NUM);
+        }
         let res = clark_mle_exact_age(
             tri.data(),
             &grid.cell_ages_months,
@@ -212,6 +218,9 @@ pub(crate) unsafe extern "system" fn rk_xll_clark_exact_age(
             &opts,
         )
         .map_err(|_| XLERR_NUM)?;
+        if !res.converged {
+            return Err(XLERR_NUM);
+        }
         let total_ultimate: f64 = res.ultimates.iter().sum();
         let mut rows: Vec<_> = res
             .latest_ages

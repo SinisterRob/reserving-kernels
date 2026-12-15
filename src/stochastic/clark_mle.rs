@@ -292,8 +292,8 @@ pub struct ClarkMleResult {
 
 /// Relative gradient tolerance for [`ClarkMleResult::converged`]: the
 /// profile score w.r.t. `(ln omega, ln theta)` must be at most this multiple
-/// of the total observed losses `Σ_i C_{i, d_i}` (the log-likelihood and its
-/// gradient scale linearly with the losses).
+/// of the total observed losses `Σ_i C_{i, d_i}`. The gradient scales
+/// linearly with the losses.
 pub const CLARK_GRAD_RTOL: f64 = 1e-7;
 
 /// Search box of the optimizer in `(u, v) = (ln omega, ln theta)`.
@@ -419,6 +419,9 @@ pub fn fit_clark_ldf(
     let (j_inv, covariance, covariance_fallback) =
         invert_information(&info, &info_obs, n_params, options.covariance)?;
     let cov: Vec<f64> = j_inv.iter().map(|&v| sigma_sq * v).collect();
+    if !sigma_sq.is_finite() || cov.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
 
     let mut reserves = vec![0.0; n];
     let mut ultimates = vec![0.0; n];
@@ -459,6 +462,13 @@ pub fn fit_clark_ldf(
     } else {
         0.0
     };
+    if !total_reserve.is_finite()
+        || !total_se_aggregate.is_finite()
+        || !total_cv.is_finite()
+        || total_se.iter().chain(&ultimates).any(|x| !x.is_finite())
+    {
+        return Err(ReservingError::NotFinite);
+    }
     let implied_cdfs = g_vals.iter().map(|&g| g_max / g).collect();
 
     Ok(ClarkMleResult {
@@ -573,6 +583,9 @@ pub fn fit_clark_cape_cod(
     let (j_inv, covariance, covariance_fallback) =
         invert_information(&info, &info_obs, 3, options.covariance)?;
     let cov: Vec<f64> = j_inv.iter().map(|&v| sigma_sq * v).collect();
+    if !sigma_sq.is_finite() || cov.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
 
     let mut reserves = vec![0.0; n];
     let mut ultimates = vec![0.0; n];
@@ -613,6 +626,13 @@ pub fn fit_clark_cape_cod(
     } else {
         0.0
     };
+    if !total_reserve.is_finite()
+        || !total_se_aggregate.is_finite()
+        || !total_cv.is_finite()
+        || total_se.iter().chain(&ultimates).any(|x| !x.is_finite())
+    {
+        return Err(ReservingError::NotFinite);
+    }
     let implied_cdfs = g_vals.iter().map(|&g| g_max / g).collect();
 
     Ok(ClarkMleResult {
@@ -1078,7 +1098,7 @@ fn optimize_growth_params(
     premium: Option<&[f64]>,
     curve: GrowthCurve,
 ) -> Result<GrowthFit, ReservingError> {
-    // The log-likelihood and its gradient scale linearly with the losses.
+    // The profile gradient and Hessian scale linearly with the losses.
     let grad_scale = if prep.sum_latest.is_finite() && prep.sum_latest.abs() > 0.0 {
         prep.sum_latest.abs()
     } else {
@@ -1116,15 +1136,12 @@ fn optimize_growth_params(
 
     let mut u = best_u;
     let mut v = best_v;
-    let mut cur_ll = best_ll;
-    let mut cur_grad = [0.0; 2];
 
     for _iter in 0..80 {
         let Some((ll, grad)) = profile_ll_and_grad(u, v, prep, premium, curve, &mut ws) else {
             break;
         };
-        cur_ll = ll;
-        cur_grad = grad;
+        let cur_ll = ll;
 
         let grad_norm = grad[0].abs().max(grad[1].abs());
         if grad_norm <= stop_tol {
@@ -1138,10 +1155,16 @@ fn optimize_growth_params(
         let g_vp = profile_ll_and_grad(u, v + h, prep, premium, curve, &mut ws).map(|x| x.1);
         let g_vm = profile_ll_and_grad(u, v - h, prep, premium, curve, &mut ws).map(|x| x.1);
 
+        // Solve the two-dimensional system per unit of observed loss.
+        // Absolute determinant and damping thresholds otherwise depend on currency.
+        let grad = grad.map(|g| g / grad_scale);
         let step = if let (Some(gup), Some(gum), Some(gvp), Some(gvm)) = (g_up, g_um, g_vp, g_vm) {
-            let h00 = (gup[0] - gum[0]) / (2.0 * h);
-            let h01 = f64::midpoint((gvp[0] - gvm[0]) / (2.0 * h), (gup[1] - gum[1]) / (2.0 * h));
-            let h11 = (gvp[1] - gvm[1]) / (2.0 * h);
+            let h00 = (gup[0] - gum[0]) / (2.0 * h) / grad_scale;
+            let h01 = f64::midpoint(
+                (gvp[0] - gvm[0]) / (2.0 * h) / grad_scale,
+                (gup[1] - gum[1]) / (2.0 * h) / grad_scale,
+            );
+            let h11 = (gvp[1] - gvm[1]) / (2.0 * h) / grad_scale;
             let mut chosen = None;
             let mut damp = 0.0_f64;
             for _ in 0..12 {
@@ -1158,17 +1181,17 @@ fn optimize_growth_params(
                     }
                 }
                 damp = if damp == 0.0 {
-                    (h00.abs() + h11.abs()).max(1.0) * 1e-3
+                    (h00.abs() + h11.abs()).max(1e-8) * 1e-3
                 } else {
                     damp * 10.0
                 };
             }
             chosen.unwrap_or_else(|| {
-                let norm = grad[0].hypot(grad[1]).max(1.0);
+                let norm = grad[0].hypot(grad[1]).max(1e-8);
                 [0.1 * grad[0] / norm, 0.1 * grad[1] / norm]
             })
         } else {
-            let norm = grad[0].hypot(grad[1]).max(1.0);
+            let norm = grad[0].hypot(grad[1]).max(1e-8);
             [0.05 * grad[0] / norm, 0.05 * grad[1] / norm]
         };
 
@@ -1180,11 +1203,10 @@ fn optimize_growth_params(
             let nu = u + alpha * step[0];
             let nv = v + alpha * step[1];
             if let Some(nll) = profile_ll_only(nu, nv, prep, premium, curve, &mut ws)
-                && nll >= cur_ll - 1e-12
+                && nll >= cur_ll
             {
                 u = nu;
                 v = nv;
-                cur_ll = nll;
                 accepted = true;
                 break;
             }
@@ -1197,10 +1219,11 @@ fn optimize_growth_params(
             let nv = v + cap * step[1];
             if let Some((nll, ngrad)) = profile_ll_and_grad(nu, nv, prep, premium, curve, &mut ws) {
                 let next_gnorm = ngrad[0].abs().max(ngrad[1].abs());
-                if next_gnorm < grad_norm {
+                if next_gnorm < grad_norm
+                    && nll >= cur_ll - 32.0 * f64::EPSILON * cur_ll.abs().max(grad_scale)
+                {
                     u = nu;
                     v = nv;
-                    cur_ll = nll;
                     continue;
                 }
             }
@@ -1208,10 +1231,9 @@ fn optimize_growth_params(
         }
     }
 
-    if let Some((ll, grad)) = profile_ll_and_grad(u, v, prep, premium, curve, &mut ws) {
-        cur_ll = ll;
-        cur_grad = grad;
-    }
+    // Never report a previous point's gradient for the returned parameters.
+    let (cur_ll, cur_grad) = profile_ll_and_grad(u, v, prep, premium, curve, &mut ws)
+        .ok_or(ReservingError::NotFinite)?;
 
     let omega = u.exp();
     let theta = v.exp();

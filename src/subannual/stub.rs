@@ -32,6 +32,16 @@ pub struct StubExtrapolationResult {
     pub exponent: f64,
 }
 
+// A fractional power may fit even if the intermediate ratio does not.
+fn ratio_power(a: f64, b: f64, exponent: f64) -> f64 {
+    let ratio = a / b;
+    if ratio.is_normal() {
+        ratio.powf(exponent)
+    } else {
+        ((a.ln() - b.ln()) * exponent).exp()
+    }
+}
+
 /// Bloom (2015) **"Plus 12"** pre-12-month stub extrapolation.
 ///
 /// Shifts the development age axis by `+12` months before applying power-law
@@ -62,9 +72,8 @@ pub fn stub_plus12(
     }
 
     let s = stub_age_months.min(12.0);
-    let f12_24 = cdf_12 / cdf_24;
     let exponent = (24.0 / (s + 12.0)).ln() / (36.0_f64 / 24.0_f64).ln();
-    let stub_to_12_ldf = f12_24.powf(exponent);
+    let stub_to_12_ldf = ratio_power(cdf_12, cdf_24, exponent);
     let stub_cdf = cdf_12 * stub_to_12_ldf;
     let pct_reported = 1.0 / stub_cdf;
     if !stub_to_12_ldf.is_finite()
@@ -124,7 +133,13 @@ pub fn stub_power_ratio(
     let s = stub_age_months.min(12.0);
     let exponent = (12.0 - s) / 12.0;
     let base_factor = ldf_12_24 * (ldf_12_24 / ldf_24_36);
-    let stub_to_12_ldf = base_factor.powf(exponent);
+    let stub_to_12_ldf = if base_factor.is_normal() {
+        base_factor.powf(exponent)
+    } else {
+        // Apply the fractional power before materializing an out-of-range or subnormal base.
+        let log_base_factor = 2.0 * ldf_12_24.ln() - ldf_24_36.ln();
+        (exponent * log_base_factor).exp()
+    };
     let stub_cdf = cdf_12 * stub_to_12_ldf;
     let pct_reported = 1.0 / stub_cdf;
     if !stub_to_12_ldf.is_finite()
@@ -174,9 +189,13 @@ pub fn stub_natural_log(
     }
 
     let s = stub_age_months.min(12.0);
-    let f12_24 = cdf_12 / cdf_24;
-    let exponent = (12.0 / s).ln() / 2.0_f64.ln();
-    let stub_to_12_ldf = f12_24.powf(exponent);
+    let age_ratio = 12.0 / s;
+    let exponent = if age_ratio.is_finite() {
+        age_ratio.ln()
+    } else {
+        12.0_f64.ln() - s.ln()
+    } / 2.0_f64.ln();
+    let stub_to_12_ldf = ratio_power(cdf_12, cdf_24, exponent);
     let stub_cdf = cdf_12 * stub_to_12_ldf;
     let pct_reported = 1.0 / stub_cdf;
     if !stub_to_12_ldf.is_finite()

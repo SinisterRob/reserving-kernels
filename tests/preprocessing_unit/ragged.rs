@@ -71,3 +71,12 @@ fn square_counts_match_square_selectors() {
     median_observed_counts(&cum, 4, 4, &counts, &mut out);
     assert_eq!(out.to_vec(), ldf::median(&view));
 }
+
+#[test]
+fn impossible_shapes_fill_nan_even_when_dimension_product_overflows() {
+    let mut out = [0.];
+    simple_average_observed_counts(&[], usize::MAX, 2, &[], None, &mut out);
+    assert!(out[0].is_nan());
+    median_observed_counts(&[1., 2.], 1, 2, &[3], &mut out);
+    assert!(out[0].is_nan());
+}

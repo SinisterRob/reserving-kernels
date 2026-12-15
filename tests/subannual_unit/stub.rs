@@ -19,6 +19,17 @@ fn stub_methods_match_cdf12_at_12_months() {
 }
 
 #[test]
+fn power_ratio_retains_representable_results_for_extreme_base_factors() {
+    // At six months with a second annual factor of one, sqrt(first^2) equals first.
+    for first in [1e200, 1e-200, 1e-160] {
+        let result = stub_power_ratio(6.0, 2.0, first, 1.0).unwrap();
+        assert!((result.stub_to_12_ldf / first - 1.0).abs() < 5e-13);
+        assert!((result.stub_cdf / (2.0 * first) - 1.0).abs() < 5e-13);
+        assert!((result.pct_reported * (2.0 * first) - 1.0).abs() < 5e-13);
+    }
+}
+
+#[test]
 fn natural_log_is_more_conservative_than_plus12() {
     let cdf_12 = 2.40;
     let cdf_24 = 1.50;
@@ -44,4 +55,18 @@ fn stub_exposure_scale_separates_exposure_and_reporting() {
 
     let roundtrip = decompose_combined_stub_cdf(1_000.0, 4.0, 6.0, 12.0).unwrap();
     assert!((roundtrip.pure_reporting_cdf - 2.0).abs() < 1e-12);
+}
+
+#[test]
+fn fractional_stub_powers_survive_extreme_annual_ratios() {
+    for (a, b) in [(1e100, 1e-250), (1e-100, 1e250)] {
+        for fit in [stub_plus12(11., a, b), stub_natural_log(11., a, b)] {
+            let result = fit.unwrap();
+            let expected = ((a.ln() - b.ln()) * result.exponent).exp();
+            assert!((result.stub_to_12_ldf / expected - 1.).abs() < 1e-12);
+        }
+    }
+    let tiny = stub_natural_log(f64::from_bits(1), 1., 1.).unwrap();
+    assert!(tiny.exponent.is_finite());
+    assert_eq!(tiny.stub_cdf, 1.);
 }

@@ -166,6 +166,66 @@ fn assert_origin_draws_sum_to_total(res: &OdpBootstrapResult) {
 }
 
 #[test]
+fn totals_and_summary_match_full_draws_across_simulation_paths() {
+    let genins = reserving_kernels::datasets::genins();
+    let flat = genins_edit(|d, n| d[n - 1] = d[n - 2]);
+    let exact = Triangle::try_new(
+        3,
+        3,
+        vec![
+            10.0,
+            20.0,
+            40.0,
+            20.0,
+            40.0,
+            f64::NAN,
+            30.0,
+            f64::NAN,
+            f64::NAN,
+        ],
+    )
+    .unwrap();
+    let heap = synthetic_triangle(20);
+    let large = synthetic_triangle(46);
+    for (tri, options) in [
+        (&genins, OdpBootstrapOptions::england_verrall(3, 7)),
+        (&genins, OdpBootstrapOptions::shapland(4, 8)),
+        (&genins, OdpBootstrapOptions::england_verrall(101, 42)),
+        (
+            &genins,
+            OdpBootstrapOptions::england_verrall(37, 1)
+                .with_process_distribution(ProcessDistribution::OverDispersedPoisson),
+        ),
+        (
+            &genins,
+            OdpBootstrapOptions::shapland(17, 9)
+                .with_process_distribution(ProcessDistribution::None),
+        ),
+        (&flat, OdpBootstrapOptions::shapland(33, 3)),
+        (&exact, OdpBootstrapOptions::england_verrall(16, 0)),
+        (&heap, OdpBootstrapOptions::shapland(42, 11)),
+        (&large, OdpBootstrapOptions::england_verrall(7, 5)),
+    ] {
+        for tail in [1.0, 1.05] {
+            let full = bootstrap_odp(&tri.view(), tail, options).unwrap();
+            let compact = bootstrap(&tri.view(), tail, options).unwrap();
+            assert_eq!(compact.base_total_reserve, full.base_total_reserve);
+            assert_eq!(compact.failed_iterations, full.failed_iterations);
+            assert_eq!(compact.simulated_totals.len(), full.simulated_totals.len());
+            for (a, b) in compact.simulated_totals.iter().zip(&full.simulated_totals) {
+                assert_eq!(a.to_bits(), b.to_bits());
+            }
+            assert_eq!(compact.summary, full.summary);
+            assert_eq!(
+                bootstrap_summary(&tri.view(), tail, options).unwrap(),
+                full.summary
+            );
+            assert_origin_draws_sum_to_total(&full);
+        }
+    }
+}
+
+#[test]
 fn bootstrap_rejects_iteration_counts_above_the_cap_without_allocating() {
     let tri = reserving_kernels::datasets::genins();
     assert_eq!(MAX_BOOTSTRAP_ITERATIONS, 100_000_000);
@@ -193,6 +253,21 @@ fn bootstrap_rejects_iteration_counts_above_the_cap_without_allocating() {
             .unwrap_err(),
         ReservingError::InvalidIterations
     );
+}
+
+#[test]
+fn odp_prediction_error_handles_overflow_in_sum_of_finite_variances() {
+    let scaled = genins_edit(|data, _| {
+        for value in data {
+            *value *= 4.65e147;
+        }
+    });
+    let fit = fit_odp(&scaled.view(), 1.0, MonotonicityPolicy::Strict).unwrap();
+    let expected = fit
+        .analytic_total_process_se
+        .hypot(fit.analytic_total_param_se);
+    assert!(expected.is_finite());
+    assert!((fit.analytic_total_prediction_error / expected - 1.0).abs() < 1e-12);
 }
 
 #[test]

@@ -457,6 +457,25 @@ fn wasm_status_codes_distinguish_errors_and_reject_oversized_n() {
     assert_eq!(rk_ldf_volume_weighted(4), 3);
     assert_eq!(rk_chain_ladder(4, 1.0), 4);
 
+    // A finite link can overflow when compounded with later links.
+    // SAFETY: Writing the first element of the static LDF buffer.
+    unsafe { *rk_ldf_ptr() = f64::MAX };
+    assert_eq!(rk_cdf_compute(4, 1.0), 0);
+    assert_eq!(rk_chain_ladder(4, 1.0), 0);
+    assert_eq!(rk_bf(4, 1.0), 0);
+    assert!(rk_cape_cod_elr(4, 1.0).is_nan());
+    assert!(rk_cape_cod(4, 1.0).is_nan());
+    // SAFETY: Reading the first element of each static result buffer.
+    unsafe {
+        assert!((*rk_ult_ptr()).is_nan());
+        assert!((*reserving_kernels::wasm_exports::rk_cdf_ptr()).is_nan());
+    }
+    // Even a representable CDF can overflow the projected loss.
+    // SAFETY: Writing the first element of the static LDF buffer.
+    unsafe { *rk_ldf_ptr() = 1e307 };
+    assert_eq!(rk_cdf_compute(4, 1.0), 4);
+    assert_eq!(rk_chain_ladder(4, 1.0), 0);
+
     // A corrupted LDF buffer is rejected by the exports that read it.
     // SAFETY: Writing the first element of the static LDF buffer.
     unsafe { *rk_ldf_ptr() = f64::NAN };

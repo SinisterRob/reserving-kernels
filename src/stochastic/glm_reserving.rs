@@ -53,6 +53,7 @@
 //!   deviance-monotone step-halving (reusing stored Householder reflectors across
 //!   iterations for constant-weight Gamma).
 
+use crate::deterministic::ldf::volume_weighted_ldfs;
 use crate::error::ReservingError;
 use crate::linalg::{
     QrWorkspace, qr_cov_and_leverages_from_factored, qr_factorize_unit_cm_store_reflectors,
@@ -324,13 +325,6 @@ pub fn fit_glm(
     options: &GlmOptions,
 ) -> Result<GlmReservingResult, ReservingError> {
     let strict = options.monotonicity_policy == MonotonicityPolicy::Strict;
-    let is_cross = matches!(options.design, GlmDesign::CrossClassified);
-    let is_odp_family = match options.family {
-        GlmFamily::Odp => true,
-        GlmFamily::Tweedie { power } => (power - 1.0).abs() < 1e-12,
-        _ => false,
-    };
-
     // Shape checks precede any `n`-sized allocation.
     if triangle.n_origins.checked_mul(triangle.n_devs) != Some(triangle.data.len()) {
         return Err(ReservingError::ShapeMismatch);
@@ -340,19 +334,7 @@ pub fn fit_glm(
     }
     let n = triangle.n_origins;
     let mut latest_buf = SmallBuf::<16>::zeroed(n);
-    let mut col_sum_buf = SmallBuf::<16>::zeroed(if is_cross && is_odp_family { n } else { 0 });
-
-    // Single-pass triangle validation + latest diagonal + column cumulative sums (for ODP fast path).
-    validate_triangle_single_pass_into(
-        triangle,
-        strict,
-        latest_buf.as_mut_slice(),
-        if is_cross && is_odp_family {
-            Some(col_sum_buf.as_mut_slice())
-        } else {
-            None
-        },
-    )?;
+    validate_triangle_single_pass_into(triangle, strict, latest_buf.as_mut_slice())?;
     if n < 3 {
         return Err(ReservingError::InvalidParameter(
             "GLM reserving requires at least a 3x3 triangle",
@@ -386,17 +368,21 @@ pub fn fit_glm(
 
     let scale_exp = glm_scale_exponent(triangle);
     if scale_exp == 0 {
-        return fit_glm_dispatch(
-            triangle,
-            options,
-            latest_buf.as_slice(),
-            col_sum_buf.as_slice(),
-        );
+        return fit_glm_dispatch(triangle, options, latest_buf.as_slice())?.checked();
     }
-
-    // Exact power-of-two rescaling (no rounding barring over/underflow).
+    // Preserve the distinction between observed positives and structural
+    // zeros. Only the upper triangle is data, the other entries are padding.
     let inv_s = pow2(-scale_exp);
-    let scaled: Vec<f64> = triangle.data.iter().map(|&v| v * inv_s).collect();
+    let mut scaled = triangle.data.to_vec();
+    for (i, row) in scaled.chunks_exact_mut(n).enumerate() {
+        for v in &mut row[..n - i] {
+            let y = *v * inv_s;
+            if !y.is_finite() || (y == 0.0 && *v != 0.0) {
+                return Err(ReservingError::NotFinite);
+            }
+            *v = y;
+        }
+    }
     let scaled_view = TriangleView {
         n_origins: n,
         n_devs: n,
@@ -405,17 +391,9 @@ pub fn fit_glm(
     for v in latest_buf.as_mut_slice() {
         *v *= inv_s;
     }
-    for v in col_sum_buf.as_mut_slice() {
-        *v *= inv_s;
-    }
-    let mut res = fit_glm_dispatch(
-        &scaled_view,
-        options,
-        latest_buf.as_slice(),
-        col_sum_buf.as_slice(),
-    )?;
+    let mut res = fit_glm_dispatch(&scaled_view, options, latest_buf.as_slice())?;
     res.rescale(scale_exp);
-    Ok(res)
+    res.checked()
 }
 
 /// Largest |exponent| used by the internal power-of-two scale normalisation.
@@ -458,6 +436,39 @@ fn glm_scale_exponent(t: &TriangleView<'_>) -> i32 {
 }
 
 impl GlmReservingResult {
+    // A normalized fit can overflow when projected losses or uncertainty
+    // estimates are converted back to the original currency units.
+    fn checked(self) -> Result<Self, ReservingError> {
+        let scalars = [
+            self.deviance,
+            self.pearson_chi_sq,
+            self.pearson_dispersion,
+            self.deviance_dispersion,
+            self.total_reserve,
+            self.total_process_se,
+            self.total_parameter_se,
+            self.total_prediction_error,
+            self.total_cv,
+        ];
+        let fields = [
+            scalars.as_slice(),
+            &self.coefficients,
+            &self.coefficient_se,
+            &self.coefficient_covariance,
+            &self.leverages,
+            &self.fitted_incremental,
+            &self.reserves,
+            &self.ultimates,
+            &self.process_se,
+            &self.parameter_se,
+            &self.prediction_error,
+        ];
+        if fields.into_iter().flatten().any(|v| !v.is_finite()) {
+            return Err(ReservingError::NotFinite);
+        }
+        Ok(self)
+    }
+
     /// Back-transform a fit on `y / 2^k` to the original scale `y`.
     fn rescale(&mut self, k: i32) {
         let s = pow2(k);
@@ -500,7 +511,6 @@ fn fit_glm_dispatch(
     triangle: &TriangleView<'_>,
     options: &GlmOptions,
     latest: &[f64],
-    col_sum: &[f64],
 ) -> Result<GlmReservingResult, ReservingError> {
     let is_cross = matches!(options.design, GlmDesign::CrossClassified);
     let is_odp_family = match options.family {
@@ -510,7 +520,7 @@ fn fit_glm_dispatch(
     };
     if is_cross {
         if is_odp_family {
-            if let Some(res) = try_fit_cross_classified_odp(triangle, options, latest, col_sum) {
+            if let Some(res) = try_fit_cross_classified_odp(triangle, options, latest) {
                 return Ok(res);
             }
         } else if options.family == GlmFamily::LogNormal {
@@ -526,14 +536,12 @@ fn fit_glm_dispatch(
 }
 
 /// Single-pass triangle validation preserving exact error precedence
-/// (`NotFinite`/`Negative` → `NonMonotoneCumulative`), writing `latest` and
-/// optional `col_sum` in-place. The caller has already checked
+/// (`NotFinite`/`Negative` → `NonMonotoneCumulative`), writing `latest` in place. The caller has already checked
 /// `ShapeMismatch` → `NotSquare`.
 fn validate_triangle_single_pass_into(
     t: &TriangleView<'_>,
     strict: bool,
     latest_out: &mut [f64],
-    mut col_sum_out: Option<&mut [f64]>,
 ) -> Result<(), ReservingError> {
     let n = t.n_origins;
     let mut first_non_monotone: Option<ReservingError> = None;
@@ -558,9 +566,6 @@ fn validate_triangle_single_pass_into(
                     previous: prev,
                     value: v,
                 });
-            }
-            if let Some(slot) = col_sum_out.as_deref_mut().and_then(|cs| cs.get_mut(j)) {
-                *slot += v;
             }
             prev = v;
         }
@@ -671,7 +676,6 @@ fn try_fit_cross_classified_odp(
     triangle: &TriangleView<'_>,
     options: &GlmOptions,
     latest: &[f64],
-    col_sum: &[f64],
 ) -> Option<GlmReservingResult> {
     // Clamp guard thresholds matching `eta.clamp(-eta_clamp, eta_clamp)` with
     // a one-unit margin (exp(-(c - 1)), exp(c - 1)); outside them fall back to IRLS.
@@ -684,17 +688,14 @@ fn try_fit_cross_classified_odp(
     let n_obs = n * (n + 1) / 2;
     let dof = n_obs - q;
 
-    // Validate latest > 0 and compute volume-weighted LDFs in O(n) from `col_sum` & `latest`.
+    // Sum only paired origins on the normalized triangle. Subtracting
+    // the unpaired latest from a whole column can lose the denominator.
     let mut cdf_buf = SmallBuf::<16>::zeroed(n);
     let cdf = cdf_buf.as_mut_slice();
+    volume_weighted_ldfs(triangle.data, n, n, &mut cdf[..m]);
     cdf[m] = 1.0;
     for k in (0..m).rev() {
-        let den = col_sum[k] - latest[m - k];
-        let num = col_sum[k + 1];
-        if !(den > 0.0) || !den.is_finite() || !(num > 0.0) || !num.is_finite() {
-            return None;
-        }
-        let ldf = num / den;
+        let ldf = cdf[k];
         if !(ldf > 1.0) || !ldf.is_finite() {
             return None;
         }
@@ -807,6 +808,11 @@ fn try_fit_cross_classified_odp(
                 cum_row[j] - cum_row[j - 1]
             };
 
+            // Approximating the variance near p = 1 does not extend
+            // the ODP negative-increment policy to powers above one.
+            if y < 0.0 {
+                validate_observed_increment(y, options.family, options.monotonicity_policy).ok()?;
+            }
             let mu = ui * pi[j];
             let inv_pj = factor.inv_beta(j);
             let inv_mu = inv_ui * inv_pj;
@@ -3215,7 +3221,7 @@ mod tests {
 
     fn test_latest(view: &TriangleView<'_>, strict: bool) -> Vec<f64> {
         let mut latest = vec![0.0; view.n_origins];
-        validate_triangle_single_pass_into(view, strict, &mut latest, None).unwrap();
+        validate_triangle_single_pass_into(view, strict, &mut latest).unwrap();
         latest
     }
 

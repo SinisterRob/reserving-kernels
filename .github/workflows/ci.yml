@@ -68,6 +68,20 @@ jobs:
       - name: Example smoke test
         shell: bash
         run: cargo run --example export_exhibit > /dev/null
+      - name: Validate the Rust parity export and comparison checks
+        if: runner.os == 'Linux'
+        run: python3 scripts/test_verify_parity.py
+      - name: Reconcile one-year capital exports
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --example one_year_reserve_capital
+          example=target/debug/examples/one_year_reserve_capital
+          "$example" > "$RUNNER_TEMP/portfolio.json"
+          "$example" --csv > "$RUNNER_TEMP/cash_flows.csv"
+          "$example" 0.0 > "$RUNNER_TEMP/independent.json"
+          "$example" 0.85 > "$RUNNER_TEMP/high.json"
+          python3 scripts/verify-one-year-capital.py "$RUNNER_TEMP/portfolio.json" \
+            "$RUNNER_TEMP/cash_flows.csv" "$RUNNER_TEMP/independent.json" "$RUNNER_TEMP/high.json"
 
   msrv:
     name: MSRV (1.97)
@@ -134,10 +148,10 @@ jobs:
           workspaces: bindings/xll
       - run: cargo fmt --manifest-path bindings/xll/Cargo.toml -- --check
       - run: cargo clippy --manifest-path bindings/xll/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path bindings/xll/Cargo.toml
+      - run: cargo test --locked --manifest-path bindings/xll/Cargo.toml
       - name: Build Excel add-in
         run: |
-          cargo build --manifest-path bindings/xll/Cargo.toml --release
+          cargo build --locked --manifest-path bindings/xll/Cargo.toml --release
           Copy-Item bindings/xll/target/release/reserving_kernels_xll.dll reserving-kernels-windows-x64.xll
       - uses: actions/upload-artifact@v7
         with:
@@ -165,6 +179,10 @@ jobs:
           for js in scripts/*.mjs scripts/*.js; do
             node --check "$js"
           done
+      - name: Test release checks and retention policy
+        run: |
+          python3 scripts/release.py verify
+          python3 scripts/test_release.py
       - name: Verify README version matches Cargo.toml
         run: |
           python3 - <<'PY'
@@ -191,7 +209,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Verify crate packaging
-        run: cargo package
+        run: cargo package --locked
       - name: Check release benchmarks compile
         run: cargo check --benches --release
 

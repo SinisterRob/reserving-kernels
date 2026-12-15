@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-15
+
+### Upgrade guidance
+- Recheck projections that used irregular observation schedules or extreme loss scales. Previously ignored observations, stricter validation and corrected variances can affect reserves and uncertainty estimates.
+- Check fit status and worksheet errors when recalculating models. Some seeded stochastic results also change. Keep the previous inputs and seeds for comparison.
+
+### Added
+- Use `Triangle::staircase_view()` to verify that a raw square solver can use all observations. The existing `view()` method still returns raw dimensions and data.
+- Compare eight R and five Python estimates with the current Rust build using `scripts/verify_parity.py`. Export fixture cells, results and Clark fit diagnostics as JSON.
+
+### Fixed
+- Use compensated sums for volume-weighted development in raw, owned, masked, Mack, diagnostic and WASM calculations. When large and small origins occur together, selected factors and downstream estimates can change in the last few digits.
+- Reject row widths larger than the development grid. Ragged selectors return NaN on overflowing dimensions.
+- Preserve finite fractional powers for extreme stub development ratios. Flag exact-age Clark fits near the shape limits as unconverged.
+- Limit publication to matching tag pushes. Manual Release runs verify and build only. Stable releases retire strictly older versions after verifying the new assets or active crate, and reject a stale tag if a newer stable version is already live.
+- The ODP GLM uses paired origins for link ratios even when the newest origin dominates the column. GLMs reject non-finite results in the original currency units. Tweedie powers just above one reject negative increments consistently.
+- Owned staircase-only fits reject irregular observation counts across single, paired and synchronized inputs. Check for `NotSquare` and `ShapeMismatch` when migrating. Rerun any fit that previously ignored payments below the anti-diagonal.
+- Health, residuals, link ratios, calendar effects and Cape Cod diagnostics follow the owned triangle's observed prefixes. Supply calendar periods for the Mack calendar test on irregular data.
+- Clark and exact-age Clark use loss-relative optimization steps and convergence checks. PTF preserves model selection scores and uncertainty when all precision weights are rescaled.
+- Kalman updates preserve small observation variance with diffuse priors. Mack BF retains late-period uncertainty and rejects non-finite totals. Hertig and paid-incurred calculations handle extreme log links. The mature paid-incurred ultimate equals observed incurred exactly.
+- Bayesian ODP and Meyers projections preserve representable losses outside the previous log range of −40 to 40. Meyers prior centers also preserve amounts below one. Recompute affected fits, including seeded simulations.
+- An exhausted Meyers optimizer line search keeps the last accepted state. Non-finite gradients no longer signal convergence. Weighted spreads handle extreme units and ignore zero-weight draws.
+- WASM returns NaN for a Mack total requested at a different dimension. Excel distinguishes numeric NaN from a blank, checks observed rows against subannual grids, preserves small tails and cash flow fractions, and truncates UTF-16 strings at character boundaries.
+- Excel `RK.CLARK_MLE`, `RK.CLARK_EXACT_AGE`, `RK.GLM` and `RK.BAYESIAN_ODP` return `#NUM!` for unconverged fits. The Rust results retain their convergence flags and diagnostics.
+- Mack and ODP one-year runoff reject scenario counts outside 1 through 100,000,000 before allocating. Bootstrap failure rates exactly equal to the configured maximum are accepted.
+- ODP process sampling rejects unrepresentable Gamma and Poisson parameters. Analytic prediction errors stay finite when adding two finite variances would overflow.
+- Correct lifetime ODP runoff variance when future increases and releases offset. Seeded lifetime results can change for these paths. Year-one simulation uses the original draw stream.
+- Triangle accessors now reject coordinates that would alias another row. Right-triangle geometry handles extreme indices without wrapping.
+- Validated development factors reject unrepresentable cumulative factors and maturity percentages. WASM projection errors clear the affected outputs.
+- Reject overflowing reserve movements, interim BF and Cape Cod results, and invalid subannual grid dimensions. Weighted stub ages remain finite for large exposure weights.
+- Repair the independent R and Python comparisons for GLM totals, Mack variance selection and Clark projections.
+- Skip invalid or already observed backtest targets and scale signed and squared prediction errors before aggregation.
+
+### Changed
+- Meyers importance sampling pools draws in place and reuses the nonlinear parameter storage for per-origin predictions. Bayesian ODP reuses a converged fixed-prior fit.
+- `bootstrap` and `bootstrap_summary` skip retaining and summarizing per-origin simulations. `bootstrap_odp` continues to provide the full origin distributions.
+- Accumulate volume-weighted development factors in row order, scanning each rectangular observation prefix once.
+- Refresh the Serde lockfiles for Rust and Excel and the development dependency on serde_json. Reconcile one-year capital exports in Linux CI.
+
 ## [0.7.3] - 2026-12-04
 
 ### Changed

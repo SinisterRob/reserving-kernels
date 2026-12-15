@@ -109,14 +109,18 @@ fn build_one(
     new_ultimate: f64,
     old_latest: f64,
     new_latest: f64,
-) -> ReserveRollForward {
+) -> Result<ReserveRollForward, ReservingError> {
     let paid_or_reported_activity = new_latest - old_latest;
     let change_in_ultimate = new_ultimate - old_ultimate;
     let old_reserve = old_ultimate - old_latest;
     let new_reserve = new_ultimate - new_latest;
     let change_in_reserve = new_reserve - old_reserve;
 
-    ReserveRollForward {
+    // The two reserves can have opposite signs even with nonnegative inputs.
+    if !change_in_reserve.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
+    Ok(ReserveRollForward {
         old_ultimate,
         new_ultimate,
         old_latest,
@@ -126,7 +130,7 @@ fn build_one(
         old_reserve,
         new_reserve,
         change_in_reserve,
-    }
+    })
 }
 
 /// Build one reserve roll-forward decomposition from scalar inputs.
@@ -140,12 +144,7 @@ pub fn rollforward(
     validate_scalar(new_ultimate)?;
     validate_scalar(old_latest)?;
     validate_scalar(new_latest)?;
-    Ok(build_one(
-        old_ultimate,
-        new_ultimate,
-        old_latest,
-        new_latest,
-    ))
+    build_one(old_ultimate, new_ultimate, old_latest, new_latest)
 }
 
 /// Build reserve roll-forwards by origin from vector inputs.
@@ -161,7 +160,7 @@ pub fn rollforward_by_origin(
     validate_nonnegative_finite_vector(old_latest, n)?;
     validate_nonnegative_finite_vector(new_latest, n)?;
 
-    Ok((0..n)
+    (0..n)
         .map(|index| {
             build_one(
                 old_ultimate[index],
@@ -170,7 +169,7 @@ pub fn rollforward_by_origin(
                 new_latest[index],
             )
         })
-        .collect())
+        .collect()
 }
 
 /// Aggregate many origin-level roll-forwards into one total movement row.
@@ -200,10 +199,5 @@ pub fn aggregate_rollforward(
         return Err(ReservingError::NotFinite);
     }
 
-    Ok(build_one(
-        old_ultimate,
-        new_ultimate,
-        old_latest,
-        new_latest,
-    ))
+    build_one(old_ultimate, new_ultimate, old_latest, new_latest)
 }

@@ -40,6 +40,8 @@ fn right_triangle_observed_geometry() {
     assert!(is_observed_right_triangle(4, 0, 5, 5));
     assert!(!is_observed_right_triangle(1, 4, 5, 5));
     assert!(!is_observed_right_triangle(4, 1, 5, 5));
+    assert!(!is_observed_right_triangle(2, 0, 2, 5));
+    assert!(!is_observed_right_triangle(1, usize::MAX, 5, 5));
 }
 
 #[test]

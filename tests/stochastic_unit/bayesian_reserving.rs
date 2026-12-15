@@ -420,3 +420,38 @@ fn bayesian_odp_dispersion_is_consistent_with_reported_covariance() {
             <= 1e-12 * r.process_variance.abs()
     );
 }
+
+#[test]
+fn bayesian_odp_keeps_large_representable_means() {
+    let tri = genins();
+    let scale = 1e14;
+    let large = Triangle::try_new(10, 10, tri.data().iter().map(|v| v * scale).collect()).unwrap();
+    let mut options = BayesianOdpOptions {
+        prior_sd: 1e4,
+        ..Default::default()
+    };
+    // Translate the prior with the ten origin levels, leaving development alone.
+    let base = bayesian_odp_laplace(&tri.view(), &options).unwrap();
+    let mut prior = vec![0.; 19];
+    prior[..10].fill(scale.ln());
+    options.prior_mean = Some(prior);
+    let fit = bayesian_odp_laplace(&large.view(), &options).unwrap();
+    assert!(fit.converged);
+    assert!((fit.total_reserve / scale / base.total_reserve - 1.).abs() < 1e-8);
+    assert!((fit.prediction_error / scale / base.prediction_error - 1.).abs() < 1e-8);
+}
+
+#[test]
+fn bayesian_odp_rejects_unrepresentable_precision() {
+    let tri = genins();
+    for prior_sd in [1e-200, 1e200] {
+        let options = BayesianOdpOptions {
+            prior_sd,
+            ..Default::default()
+        };
+        assert!(matches!(
+            bayesian_odp_laplace(&tri.view(), &options),
+            Err(ReservingError::NotFinite)
+        ));
+    }
+}

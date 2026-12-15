@@ -31,6 +31,9 @@ pub fn elr(t: &TriangleView<'_>, ldf: &[f64], tail: f64, premium: &[f64]) -> f64
         return f64::NAN;
     }
     let cdf = cdf_from_ldf(ldf, tail);
+    if crate::validate::validate_cdfs(&cdf, "CDF").is_err() {
+        return f64::NAN;
+    }
     let pct = pct_reported(&cdf);
     let latest = latest_diagonal(t);
     let mut num = 0.0;
@@ -41,7 +44,8 @@ pub fn elr(t: &TriangleView<'_>, ldf: &[f64], tail: f64, premium: &[f64]) -> f64
         den += premium[i] * pct[age];
     }
     if den.is_finite() && den > 0.0 && num.is_finite() {
-        num / den
+        let ratio = num / den;
+        if ratio.is_finite() { ratio } else { f64::NAN }
     } else {
         f64::NAN
     }

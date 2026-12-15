@@ -72,16 +72,15 @@ fn method_selector(
 }
 
 fn diagnose_with(
-    t: &TriangleView<'_>,
+    pairs: &[LinkPair],
     dev_age: usize,
     select: impl Fn(&[LinkPair]) -> f64,
 ) -> LinkRatioDiagnostics {
-    let pairs = averaging::link_pairs(t, dev_age);
-    let ratios = averaging::ratios(&pairs);
-    let simple_average = averaging::simple_average(&pairs);
-    let volume_weighted = averaging::volume_weighted(&pairs);
-    let median = averaging::median(&pairs);
-    let selected_factor = select(&pairs);
+    let ratios = averaging::ratios(pairs);
+    let simple_average = averaging::simple_average(pairs);
+    let volume_weighted = averaging::volume_weighted(pairs);
+    let median = averaging::median(pairs);
+    let selected_factor = select(pairs);
     let min = ratios
         .iter()
         .copied()
@@ -92,7 +91,7 @@ fn diagnose_with(
         .copied()
         .max_by(f64::total_cmp)
         .unwrap_or(f64::NAN);
-    let std_dev = averaging::ratio_sample_std_dev(&pairs, simple_average);
+    let std_dev = averaging::ratio_sample_std_dev(pairs, simple_average);
     let coeff_var = if simple_average.abs() > 0.0 {
         std_dev / simple_average.abs()
     } else {
@@ -148,7 +147,11 @@ pub fn diagnose_link(
     method: LdfSelectionMethod,
 ) -> Result<LinkRatioDiagnostics, ReservingError> {
     let select = method_selector(method)?;
-    Ok(diagnose_with(t, dev_age, select))
+    Ok(diagnose_with(
+        &averaging::link_pairs(t, dev_age),
+        dev_age,
+        select,
+    ))
 }
 
 /// Diagnose one development-age link against an explicit caller-selected factor.
@@ -160,7 +163,9 @@ pub fn diagnose_link_selected(
     dev_age: usize,
     selected_factor: f64,
 ) -> LinkRatioDiagnostics {
-    diagnose_with(t, dev_age, |_| selected_factor)
+    diagnose_with(&averaging::link_pairs(t, dev_age), dev_age, |_| {
+        selected_factor
+    })
 }
 
 /// Diagnose all development-age links for a computed selection method.
@@ -171,12 +176,20 @@ pub fn diagnose_all(
     t: &TriangleView<'_>,
     method: LdfSelectionMethod,
 ) -> Result<Vec<LinkRatioDiagnostics>, ReservingError> {
+    diagnose_all_with_pairs(t, method, |j| averaging::link_pairs(t, j))
+}
+
+pub(crate) fn diagnose_all_with_pairs(
+    t: &TriangleView<'_>,
+    method: LdfSelectionMethod,
+    pairs: impl Fn(usize) -> Vec<LinkPair>,
+) -> Result<Vec<LinkRatioDiagnostics>, ReservingError> {
     let select = method_selector(method)?;
     if !t.is_well_formed() {
         return Err(ReservingError::ShapeMismatch);
     }
     Ok((0..crate::deterministic::averaging::n_links(t))
-        .map(|dev_age| diagnose_with(t, dev_age, &select))
+        .map(|dev_age| diagnose_with(&pairs(dev_age), dev_age, &select))
         .collect())
 }
 

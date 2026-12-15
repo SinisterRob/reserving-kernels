@@ -116,9 +116,26 @@ Ratios compare a compiled Rust kernel against end-to-end R and Python calls and 
 
 ## Verification & Determinism
 
-Kernels are verified against published actuarial datasets—Mack (1993) RAA, Taylor & Ashe / England & Verrall GenIns, Friedland US Industry Auto, Quarg & Mack (2004), England–Verrall–Wüthrich (2019), and Robbin (2018)—and exact mathematical identities (Merz–Wüthrich run-off summing to Mack ultimate MSEP, Panjer vs. FFT agreement, and Euler / Myers–Read full-allocation conservation). All parity checks live in [`tests/source_benchmarks.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/tests/source_benchmarks.rs).
+Kernels are verified against published actuarial datasets—Mack (1993) RAA, Taylor & Ashe / England & Verrall GenIns, Friedland US Industry Auto, Quarg & Mack (2004), England–Verrall–Wüthrich (2019), and Robbin (2018)—and exact mathematical identities (Merz–Wüthrich run-off summing to Mack ultimate MSEP, Panjer vs. FFT agreement, and Euler / Myers–Read full-allocation conservation). Published fixture tests live in [`tests/source_benchmarks.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/tests/source_benchmarks.rs).
 
 Triangles use row-major `f64` grids with `NaN` for unobserved lower-triangle cells and explicit monotonicity policies (accepting negative development in incurred or reinsurance data by default). Fixed-seed PRNG streams produce bit-identical runs on the same target and platform; cross-platform results may differ in the last few ULPs where transcendental functions call the platform `libm`.
+
+### Choosing a triangle layout
+
+Use `Triangle::from_rows` or `Triangle::from_flat` to retain the observed prefix in each row. A square matrix can still have an irregular schedule. For example, four rows of lengths `4, 4, 2, 1` include a second observation at the final development age.
+
+| Input | Methods |
+| --- | --- |
+| Varying prefix lengths, including rectangles | Chain ladder, BF, Benktander, Cape Cod, fixed-tail Mack, Brosius, backtesting, health, link ratios, actual vs. expected, calendar residuals and Cape Cod diagnostics |
+| Square staircase with lengths `n, n-1, …, 1` | Generalized Cape Cod, Murphy, incremental additive, exhibits, Mack BF, Mack variance diagnostics, Merz–Wüthrich, ODP fits and bootstraps, GLM, Bayesian ODP, Clark, PTF, Hertig and Kalman |
+| Matching staircases on every input | Munich chain ladder, paid-incurred chain, paid-incurred reconciliation, case reserve diagnostics and synchronized bootstrap |
+| Explicit observation schedule | Exact-age Clark and asymmetric models use the supplied counts and age grid. Use `mack_calendar_year_test_with_periods` for nonstandard calendar periods. |
+
+These layout rules are separate from each method's data requirements. In particular, enough observed pairs must be available to estimate the requested factors. An incompatible staircase method returns `NotSquare` for a rectangle or `ShapeMismatch` for irregular square rows. The diagnostic summary omits unsupported Mack variance estimates and leaves the automatic calendar test undefined.
+
+A raw `TriangleView` carries dimensions and values only. Its square staircase solvers treat cells beyond the anti-diagonal as padding. Use `triangle.staircase_view()?` before calling one of those kernels directly. The check does not alter the data.
+
+Check `converged` before using a fitted model. For Meyers estimates also inspect `ess`, `min_ess` and `laplace_fallback`. The sampler retains all rounds for exact weighted prediction. Its main draw buffer uses `8 × n_samples × (adaptation_rounds + 1) × nonlinear_parameters` bytes at full capacity. Leave room for weights, working matrices and model outputs.
 
 ## Running the Tests
 
@@ -128,6 +145,47 @@ cargo test --doc --all-features
 cargo run --example mack_raa
 cargo bench --bench kernels
 ```
+
+### Live cross-language checks
+
+Run the comparison from a source checkout with R ChainLadder 0.2.21 and
+jsonlite. To restore the 82 pinned R packages into a separate library,
+start with R 4.6.2 and renv 1.3.1 installed. Use an empty directory for
+the restore. The Python command uses the pinned Linux environment.
+
+```bash
+mkdir -p target/parity-r
+Rscript --vanilla -e 'renv::restore(library="target/parity-r", lockfile="scripts/parity-renv.lock", prompt=FALSE)'
+R_LIBS_USER="$PWD/target/parity-r" uv run --no-project --python 3.12 \
+  --with-requirements scripts/parity-requirements.txt python scripts/verify_parity.py --output parity.json
+```
+
+If both environments are already active, run `python3 scripts/verify_parity.py` directly.
+
+The script builds `parity_reference` with the Cargo lockfile and runs both
+external fits in fresh processes. It checks every RAA and GenIns cell, the
+observation masks and 13 estimates against the current Rust output. Missing
+models, unexpected versions or metrics, and deviations beyond the per-metric
+tolerances fail the run. The optional JSON report records each comparison
+and the Clark parameters in years. The checker evaluates a common profile
+log likelihood at those parameters. Python's Clark fitter omits optimizer
+status. The two standalone scripts still check their fixed references and
+support `--skip-timings`.
+
+### Choosing simulation output
+
+Use `stochastic::bootstrap_odp::bootstrap` for trial totals and exact summary
+statistics, or `bootstrap_summary` for just the summary. Both use one total
+per trial and temporary space for exact quantiles. Use `bootstrap_odp` when
+you also need the fitted model and per-origin draws. The three functions
+share the same seeded simulation and failure accounting.
+
+Mack and ODP one-year runoff retain four portfolio series and three series
+per origin. Allow eight bytes per sample per series plus working memory.
+The limit of 100 million trials still permits requests larger than available
+memory. Lifetime ODP draws include process variance for offsetting increases
+and releases beyond year one. Recompute cached lifetime distributions when
+upgrading.
 
 Additional worked examples (`export_exhibit`, `odp_bootstrap_capital`, `multivariate_pic`, `ragged_subannual`) can be run with `cargo run --example <name>`.
 
@@ -142,6 +200,8 @@ rustup target add wasm32-unknown-unknown
 cargo rustc --release --target wasm32-unknown-unknown --features wasm --lib --crate-type cdylib
 node scripts/wasm-smoke.mjs
 ```
+
+Call `rk_mack_total_reserve(n)` with the same dimension as the last successful `rk_mack(n, tail)`. A failed fit clears the total. A dimension mismatch returns `NaN` and leaves the stored result available for the correct dimension.
 
 A 64-bit Windows Excel XLL add-in (`bindings/xll`) exposes 51 dynamic-array `RK.*` formulas across seven modules (triangle transforms, deterministic reserving, stochastic/Bayesian models, diagnostics/backtesting, subannual valuation, capital allocation, and excess layer pricing). See [`bindings/xll/README.md`](https://github.com/SinisterRob/reserving-kernels/blob/main/bindings/xll/README.md) or [GitHub Releases](https://github.com/SinisterRob/reserving-kernels/releases) for installation instructions and the complete formula reference.
 

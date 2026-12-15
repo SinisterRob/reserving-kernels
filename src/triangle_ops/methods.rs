@@ -278,7 +278,7 @@ impl Triangle {
 
         validate_positive_finite_slice(&ldfs, "LDF")?;
         let cdfs = cdf_from_ldf(&ldfs, 1.0);
-        validate_positive_finite_slice(&cdfs, "CDF")?;
+        crate::validate::validate_cdfs(&cdfs, "CDF")?;
         Ok(DevelopmentFactors {
             ldfs,
             cdfs,
@@ -647,7 +647,7 @@ impl Triangle {
         premium: &[f64],
         decay: f64,
     ) -> Result<GeneralizedCapeCodProjection, ReservingError> {
-        GeneralizedCapeCodEngine::project(&self.view(), factors, premium, decay)
+        GeneralizedCapeCodEngine::project(&self.staircase_view()?, factors, premium, decay)
     }
 
     /// Run Mack (1993) distribution-free Chain Ladder with `tail = 1.0`.
@@ -692,7 +692,7 @@ impl Triangle {
 
     /// Fit the Over-Dispersed Poisson GLM (`fit_odp`) with `tail = 1.0` and `self.monotonicity()`.
     pub fn fit_odp(&self) -> Result<OdpFit, ReservingError> {
-        fit_odp(&self.view(), 1.0, self.monotonicity())
+        fit_odp(&self.staircase_view()?, 1.0, self.monotonicity())
     }
 
     /// Configure and run an ODP residual bootstrap simulation via [`OdpBootstrapBuilder`].
@@ -714,7 +714,7 @@ impl Triangle {
         tail: f64,
     ) -> Result<ExhibitBundle, ReservingError> {
         build_exhibit_bundle_with_policy(
-            &self.view(),
+            &self.staircase_view()?,
             premium,
             expected_ultimate,
             tail,
@@ -722,14 +722,14 @@ impl Triangle {
         )
     }
 
-    /// Fit a reserving GLM (`Odp`, `Gamma`, `Tweedie`, or `LogNormal`) via Householder QR IRLS.
+    /// Fit a GLM to a square triangle with observed row lengths `n, n-1, …, 1`.
     pub fn glm(&self, options: &GlmOptions) -> Result<GlmReservingResult, ReservingError> {
-        glm_reserving::fit_glm(&self.view(), options)
+        glm_reserving::fit_glm(&self.staircase_view()?, options)
     }
 
     /// Fit Clark (2003) LDF parametric growth-curve MLE.
     pub fn clark_ldf(&self, options: &ClarkOptions) -> Result<ClarkMleResult, ReservingError> {
-        clark_mle::fit_clark_ldf(&self.view(), options)
+        clark_mle::fit_clark_ldf(&self.staircase_view()?, options)
     }
 
     /// Fit Clark (2003) Cape Cod parametric growth-curve MLE.
@@ -738,37 +738,37 @@ impl Triangle {
         premium: &[f64],
         options: &ClarkOptions,
     ) -> Result<ClarkMleResult, ReservingError> {
-        clark_mle::fit_clark_cape_cod(&self.view(), premium, options)
+        clark_mle::fit_clark_cape_cod(&self.staircase_view()?, premium, options)
     }
 
     /// Fit Barnett & Zehnwirth (2000) Probabilistic Trend Family log-linear regression.
     pub fn ptf(&self, options: &PtfOptions) -> Result<PtfResult, ReservingError> {
-        ptf_regression::fit_ptf(&self.view(), options)
+        ptf_regression::fit_ptf(&self.staircase_view()?, options)
     }
 
     /// Run Murphy (1994) least-squares regression reserving with default options.
     pub fn murphy(&self) -> Result<MurphyResult, ReservingError> {
-        murphy::analyze(&self.view(), MurphyOptions::default())
+        self.murphy_with(MurphyOptions::default())
     }
 
     /// Run Murphy (1994) least-squares regression reserving with explicit [`MurphyOptions`].
     pub fn murphy_with(&self, options: MurphyOptions) -> Result<MurphyResult, ReservingError> {
-        murphy::analyze(&self.view(), options)
+        murphy::analyze(&self.staircase_view()?, options)
     }
 
     /// Run Hertig (1985) lognormal chain-ladder reserving with default options.
     pub fn hertig(&self) -> Result<HertigResult, ReservingError> {
-        hertig::analyze(&self.view(), HertigOptions::default())
+        self.hertig_with(HertigOptions::default())
     }
 
     /// Run Hertig (1985) lognormal chain-ladder reserving with explicit [`HertigOptions`].
     pub fn hertig_with(&self, options: HertigOptions) -> Result<HertigResult, ReservingError> {
-        hertig::analyze(&self.view(), options)
+        hertig::analyze(&self.staircase_view()?, options)
     }
 
     /// Run De Jong & Zehnwirth (1983) Kalman state-space reserving with default options.
     pub fn kalman(&self) -> Result<KalmanReservingResult, ReservingError> {
-        kalman_reserving::analyze(&self.view(), KalmanReservingOptions::default())
+        self.kalman_with(KalmanReservingOptions::default())
     }
 
     /// Run De Jong & Zehnwirth (1983) Kalman state-space reserving with explicit [`KalmanReservingOptions`].
@@ -776,7 +776,7 @@ impl Triangle {
         &self,
         options: KalmanReservingOptions,
     ) -> Result<KalmanReservingResult, ReservingError> {
-        kalman_reserving::analyze(&self.view(), options)
+        kalman_reserving::analyze(&self.staircase_view()?, options)
     }
 
     /// Run Incremental Additive reserving using `exposures` and default options.
@@ -788,7 +788,7 @@ impl Triangle {
             policy: self.monotonicity(),
             ..IncrementalAdditiveOptions::default()
         };
-        incremental_additive::project_incremental_additive(&self.view(), exposures, &options)
+        self.incremental_additive_with(exposures, &options)
     }
 
     /// Run Incremental Additive reserving with explicit [`IncrementalAdditiveOptions`].
@@ -797,7 +797,11 @@ impl Triangle {
         exposures: &[f64],
         options: &IncrementalAdditiveOptions,
     ) -> Result<IncrementalAdditiveProjection, ReservingError> {
-        incremental_additive::project_incremental_additive(&self.view(), exposures, options)
+        incremental_additive::project_incremental_additive(
+            &self.staircase_view()?,
+            exposures,
+            options,
+        )
     }
 
     /// Run Mack (2008) stochastic Bornhuetter–Ferguson using the triangle's
@@ -822,20 +826,20 @@ impl Triangle {
         options: MackBfOptions,
     ) -> Result<MackBfResult, ReservingError> {
         let prior_ultimate = apriori.resolve(self.n_origins())?;
-        mack_bf::analyze_from_triangle(&self.view(), &prior_ultimate, prior_se, options)
+        mack_bf::analyze_from_triangle(&self.staircase_view()?, &prior_ultimate, prior_se, options)
     }
 
-    /// Run Bayesian ODP Laplace approximation reserving with default [`BayesianOdpOptions`].
+    /// Fit Bayesian ODP to a square staircase using default [`BayesianOdpOptions`].
     pub fn bayesian_odp(&self) -> Result<BayesianOdpResult, ReservingError> {
-        bayesian_odp_laplace(&self.view(), &BayesianOdpOptions::default())
+        self.bayesian_odp_with(&BayesianOdpOptions::default())
     }
 
-    /// Run Bayesian ODP Laplace approximation reserving with explicit [`BayesianOdpOptions`].
+    /// Fit Bayesian ODP to a square staircase using explicit [`BayesianOdpOptions`].
     pub fn bayesian_odp_with(
         &self,
         options: &BayesianOdpOptions,
     ) -> Result<BayesianOdpResult, ReservingError> {
-        bayesian_odp_laplace(&self.view(), options)
+        bayesian_odp_laplace(&self.staircase_view()?, options)
     }
 
     /// Run Merz & Wüthrich (2010) Paid–Incurred Chain (PIC) model with default [`PicOptions`].
@@ -843,7 +847,7 @@ impl Triangle {
         &self,
         incurred: &Triangle,
     ) -> Result<PaidIncurredChainResult, ReservingError> {
-        paid_incurred_chain::analyze(&self.view(), &incurred.view(), &PicOptions::default())
+        self.paid_incurred_chain_with(incurred, &PicOptions::default())
     }
 
     /// Run Merz & Wüthrich (2010) Paid–Incurred Chain (PIC) model with explicit [`PicOptions`].
@@ -852,7 +856,11 @@ impl Triangle {
         incurred: &Triangle,
         options: &PicOptions,
     ) -> Result<PaidIncurredChainResult, ReservingError> {
-        paid_incurred_chain::analyze(&self.view(), &incurred.view(), options)
+        paid_incurred_chain::analyze(
+            &self.staircase_view()?,
+            &incurred.staircase_view()?,
+            options,
+        )
     }
 
     /// Access triangle-level diagnostics (health, Mack Appendix G/H tests,
