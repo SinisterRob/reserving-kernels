@@ -218,7 +218,9 @@ pub fn cape_cod_elr_credibility_score(
     Ok(stability_score * concentration_score.clamp(0.0, 1.0))
 }
 
-fn from_projection(projection: CapeCodProjection) -> Result<CapeCodDiagnostics, ReservingError> {
+pub(crate) fn from_projection(
+    projection: CapeCodProjection,
+) -> Result<CapeCodDiagnostics, ReservingError> {
     let elr_by_origin = cape_cod_elr_by_origin(&projection.latest, &projection.used_premium)?;
     let leave_one_out_elr =
         cape_cod_elr_leave_one_out(&projection.latest, &projection.used_premium)?;

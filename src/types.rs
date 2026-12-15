@@ -443,14 +443,10 @@ impl Triangle {
 
     /// Cumulative value at origin `i`, development `j`. `NaN` if unobserved.
     ///
-    /// Never panics: an index outside the buffer also returns `NaN`.
+    /// Returns `NaN` if either coordinate is outside the triangle.
     #[inline]
     pub fn get(&self, i: usize, j: usize) -> f64 {
-        i.checked_mul(self.n_devs)
-            .and_then(|row| row.checked_add(j))
-            .and_then(|idx| self.data.get(idx))
-            .copied()
-            .unwrap_or(f64::NAN)
+        self.view().get(i, j)
     }
 
     /// Observed cumulative slice for origin `i` (length `observed_counts[i]`, excluding trailing `NaN`s).
@@ -491,7 +487,24 @@ impl Triangle {
         self.n_origins == 0 || self.n_devs == 0
     }
 
-    /// Borrow as a [`TriangleView`].
+    /// Borrow for a kernel that requires a square staircase.
+    ///
+    /// Returns [`ReservingError::NotSquare`] for a rectangle and
+    /// [`ReservingError::ShapeMismatch`] if observed lengths differ from
+    /// `n, n-1, …, 1`. This checks the schedule only, not cell values.
+    pub fn staircase_view(&self) -> Result<TriangleView<'_>, ReservingError> {
+        if self.n_origins != self.n_devs {
+            return Err(ReservingError::NotSquare);
+        }
+        if self.is_ragged() {
+            return Err(ReservingError::ShapeMismatch);
+        }
+        Ok(self.view())
+    }
+
+    /// Borrow the raw dimensions and values. A square [`TriangleView`] uses
+    /// staircase geometry. Use [`Self::staircase_view`] to check compatibility
+    /// before passing an owned triangle to a staircase-only kernel.
     #[inline]
     #[must_use]
     pub fn view(&self) -> TriangleView<'_> {
@@ -543,12 +556,7 @@ impl fmt::Display for TriangleView<'_> {
                 if j > 0 {
                     write!(f, "\t")?;
                 }
-                let v = i
-                    .checked_mul(self.n_devs)
-                    .and_then(|row| row.checked_add(j))
-                    .and_then(|idx| self.data.get(idx))
-                    .copied()
-                    .unwrap_or(f64::NAN);
+                let v = self.get(i, j);
                 if v.is_finite() {
                     write!(f, "{v:.2}")?;
                 } else {
@@ -563,9 +571,12 @@ impl fmt::Display for TriangleView<'_> {
 impl TriangleView<'_> {
     /// Cumulative value at origin `i`, development `j`. `NaN` if unobserved.
     ///
-    /// Never panics: an index outside the buffer also returns `NaN`.
+    /// Returns `NaN` outside the declared dimensions or backing buffer.
     #[inline]
     pub fn get(&self, i: usize, j: usize) -> f64 {
+        if i >= self.n_origins || j >= self.n_devs {
+            return f64::NAN;
+        }
         i.checked_mul(self.n_devs)
             .and_then(|row| row.checked_add(j))
             .and_then(|idx| self.data.get(idx))
@@ -596,7 +607,7 @@ impl TriangleView<'_> {
     pub fn is_scheduled_observed(&self, i: usize, j: usize) -> bool {
         if self.n_origins == self.n_devs {
             let n = self.n_origins;
-            i < n && j < n && i + j < n
+            i < n && j < n - i
         } else {
             j < self.observed_len(i)
         }
@@ -658,6 +669,30 @@ impl TriangleView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cell_coordinates_cannot_alias_another_row() {
+        let tri = Triangle::try_from_upper_rows(&[&[10.0, 12.0], &[30.0]]).unwrap();
+        assert_eq!(tri.get(1, 0), 30.0);
+        assert!(tri.get(0, 2).is_nan());
+        assert!(tri.view().get(0, 2).is_nan());
+        let short = TriangleView {
+            n_origins: 1,
+            n_devs: 2,
+            data: &[1.0, 2.0, 3.0],
+        };
+        assert!(short.get(1, 0).is_nan());
+    }
+
+    #[test]
+    fn scheduled_geometry_does_not_overflow() {
+        let huge = TriangleView {
+            n_origins: usize::MAX,
+            n_devs: usize::MAX,
+            data: &[],
+        };
+        assert!(!huge.is_scheduled_observed(usize::MAX - 1, 2));
+    }
 
     #[test]
     fn malformed_triangle_view_does_not_panic_on_display_or_is_valid_observed() {

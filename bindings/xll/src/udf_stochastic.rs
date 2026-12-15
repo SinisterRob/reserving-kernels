@@ -154,6 +154,9 @@ pub(crate) unsafe extern "system" fn rk_xll_clark_mle(
             _ => return Err(XLERR_VALUE),
         };
         let res = tri.clark_ldf(&opts).map_err(|_| XLERR_NUM)?;
+        if !res.converged {
+            return Err(XLERR_NUM);
+        }
         let total_ultimate: f64 = res.ultimates.iter().sum();
         let mut rows: Vec<_> = res
             .ultimates
@@ -256,7 +259,8 @@ pub(crate) unsafe extern "system" fn rk_xll_paid_incurred_chain(
     })
 }
 
-/// `RK.HERTIG(triangle)` -> `[ultimate, reserve, standard_error, skewness]` + total row.
+/// `RK.HERTIG(triangle)` -> `[ultimate, reserve, standard_error, skewness]`.
+/// The fourth column of the total row is the portfolio coefficient of variation.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "system" fn rk_xll_hertig(triangle: *const Xloper12) -> *mut Xloper12 {
     run_udf(|| {
@@ -291,6 +295,10 @@ pub(crate) unsafe extern "system" fn rk_xll_bayesian_odp(
         // SAFETY: Excel registers the argument as a borrowed XLOPER12 value (type Q).
         let tri = unsafe { excel::triangle(triangle)? };
         let res = tri.bayesian_odp().map_err(|_| XLERR_NUM)?;
+        // The worksheet has no convergence column for a partial fit.
+        if !res.converged {
+            return Err(XLERR_NUM);
+        }
         let mut rows: Vec<_> = res
             .origin_reserves
             .into_iter()
@@ -336,6 +344,9 @@ pub(crate) unsafe extern "system" fn rk_xll_glm(
             ..GlmOptions::default()
         };
         let res = tri.glm(&opts).map_err(|_| XLERR_NUM)?;
+        if !res.converged {
+            return Err(XLERR_NUM);
+        }
         let total_ultimate: f64 = res.ultimates.iter().sum();
         let mut rows: Vec<_> = res
             .ultimates

@@ -430,3 +430,169 @@ fn glm_validation_nits() {
         select_tweedie_power(&tri.view(), GlmDesign::CrossClassified, &[1.0, 1.5, 2.0]).unwrap();
     assert!(sel.candidates.iter().all(|c| c.eql_score.is_finite()));
 }
+
+#[test]
+fn odp_uses_only_paired_origins_even_when_the_newest_dominates() {
+    // The two paired link ratios are 300/200 and 200/150.
+    let tri = Triangle::from_rows(&[vec![100., 150., 200.], vec![100., 150.], vec![1e17]]).unwrap();
+    let fit = fit_glm(&tri.view(), &GlmOptions::odp()).unwrap();
+    assert!(fit.converged);
+    assert!(rel(fit.reserves[2], 1e17) < 1e-12, "{}", fit.reserves[2]);
+    assert!(rel(fit.reserves[1], 50.) < 1e-12);
+    assert!(rel(fit.fitted_incremental[1], 50.) < 1e-12);
+}
+
+#[test]
+fn rescaling_rejects_unrepresentable_ultimates() {
+    let x = f64::MAX / 8.0;
+    let tri =
+        Triangle::from_rows(&[vec![x, 2. * x, 4. * x], vec![x, 2. * x], vec![4. * x]]).unwrap();
+    for opts in [
+        GlmOptions::odp(),
+        GlmOptions::log_normal(),
+        GlmOptions::gamma(),
+    ] {
+        assert_eq!(
+            fit_glm(&tri.view(), &opts).unwrap_err(),
+            ReservingError::NotFinite
+        );
+    }
+}
+
+#[test]
+fn tweedie_just_above_one_rejects_releases_on_the_fast_path() {
+    let tri = reserving_kernels::datasets::raa();
+    let opts = |p| GlmOptions::tweedie(p).with_policy(MonotonicityPolicy::AllowNegativeIncrements);
+    assert!(fit_glm(&tri.view(), &opts(1.0)).is_ok());
+    assert_eq!(
+        fit_glm(&tri.view(), &opts(1.0_f64.next_up())).unwrap_err(),
+        ReservingError::Negative
+    );
+}
+
+#[test]
+fn dense_odp_information_reconciles_glm_and_bayesian_fits() {
+    // Six observations, five coefficients. Vary the newest origin by four
+    // orders of magnitude without changing either observed development link.
+    for newest in [7., 70_000.] {
+        let tri = Triangle::from_rows(&[vec![4., 6., 7.], vec![4., 8.], vec![newest]]).unwrap();
+        let glm = fit_glm(&tri.view(), &GlmOptions::odp()).unwrap();
+        let opts = BayesianOdpOptions {
+            prior_sd: 100.,
+            ..Default::default()
+        };
+        let bayes = bayesian_odp_laplace(&tri.view(), &opts).unwrap();
+        assert!(glm.converged && bayes.converged);
+        assert_eq!(glm.degrees_of_freedom, 1);
+        // Paired ratios are 14/8 and 7/6. The implied increment shares
+        // are (24, 18, 7)/49. They also determine all six observed means.
+        for (i, ultimate) in [7., 8. * 7. / 6., newest * 49. / 24.]
+            .into_iter()
+            .enumerate()
+        {
+            for (j, share) in [24., 18., 7.].into_iter().enumerate() {
+                assert!(rel(glm.fitted_incremental[3 * i + j], ultimate * share / 49.) < 1e-10);
+            }
+        }
+        for (beta, cov, phi, precision, reserve, variance) in [
+            (
+                &glm.coefficients,
+                &glm.coefficient_covariance,
+                glm.pearson_dispersion,
+                0.,
+                glm.total_reserve,
+                glm.total_parameter_se.powi(2),
+            ),
+            (
+                &bayes.theta_map,
+                &bayes.posterior_covariance,
+                bayes.dispersion,
+                opts.prior_sd.powi(-2),
+                bayes.total_reserve,
+                bayes.estimation_variance,
+            ),
+        ] {
+            let mut info = [[0.; 5]; 5];
+            let mut score = [0.; 5];
+            let mut jac = [0.; 5];
+            let mut projected = 0.;
+            let mut chi_sq = 0.;
+            for k in 0..5 {
+                info[k][k] = precision;
+                score[k] = -precision * beta[k];
+            }
+            for i in 0..3 {
+                let mut prev = 0.;
+                for j in 0..3 {
+                    // GLM uses intercept + origin contrasts. The Bayesian
+                    // parameterization uses a separate level per origin.
+                    let mut x = [0.; 5];
+                    if precision == 0. {
+                        x[0] = 1.;
+                    }
+                    x[i] = 1.;
+                    if j > 0 {
+                        x[2 + j] = 1.;
+                    }
+                    let mu = x.iter().zip(beta).map(|(a, b)| a * b).sum::<f64>().exp();
+                    if i + j < 3 {
+                        let y = tri.get(i, j) - prev;
+                        prev += y;
+                        chi_sq += (y - mu).powi(2) / mu;
+                        for a in 0..5 {
+                            score[a] += x[a] * (y - mu) / phi;
+                            for b in 0..5 {
+                                info[a][b] += x[a] * x[b] * mu / phi;
+                            }
+                        }
+                    } else {
+                        projected += mu;
+                        for k in 0..5 {
+                            jac[k] += x[k] * mu;
+                        }
+                    }
+                }
+            }
+            assert!(rel(projected, reserve) < 1e-10);
+            assert!(rel(chi_sq, phi) < 1e-8);
+            let mut projected_var = 0.;
+            for a in 0..5 {
+                assert!(score[a].abs() < 1e-8, "score {a} = {}", score[a]);
+                for b in 0..5 {
+                    let product = (0..5).map(|k| info[a][k] * cov[k * 5 + b]).sum::<f64>();
+                    let target = if a == b { 1. } else { 0. };
+                    assert!(
+                        (product - target).abs() < 1e-8,
+                        "information × covariance [{a},{b}] = {product}"
+                    );
+                    projected_var += jac[a] * jac[b] * cov[a * 5 + b];
+                }
+            }
+            assert!(rel(projected_var, variance) < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn owned_fits_reject_extra_observed_cells_instead_of_dropping_paid_loss() {
+    let tri = Triangle::from_rows(&[
+        vec![100., 160., 195., 205.],
+        vec![120., 190., 232., 245.],
+        vec![135., 218.],
+        vec![150.],
+    ])
+    .unwrap();
+    assert_eq!(tri.chain_ladder().unwrap().reserves[1], 0.);
+    assert!(matches!(
+        tri.glm(&GlmOptions::odp()),
+        Err(ReservingError::ShapeMismatch)
+    ));
+    assert!(matches!(
+        tri.bayesian_odp(),
+        Err(ReservingError::ShapeMismatch)
+    ));
+    assert!(matches!(
+        tri.bayesian_odp_with(&BayesianOdpOptions::default()),
+        Err(ReservingError::ShapeMismatch)
+    ));
+}

@@ -216,7 +216,7 @@ fn bench_simulation(c: &mut Criterion) {
     let genins = datasets::genins();
     let view = genins.view();
 
-    for iters in [1_000usize, 10_000usize] {
+    for iters in [1_000usize, 10_000usize, 100_000usize] {
         let opts = OdpBootstrapOptions::shapland(iters, BENCH_SEED);
         group.throughput(Throughput::Elements(iters as u64)); // per simulation
         group.bench_with_input(BenchmarkId::new("odp_genins", iters), &opts, |b, &o| {
@@ -224,6 +224,15 @@ fn bench_simulation(c: &mut Criterion) {
                 stochastic::bootstrap_odp::bootstrap_odp(black_box(&view), 1.0, o).expect("boot")
             });
         });
+        group.bench_with_input(
+            BenchmarkId::new("odp_totals_genins", iters),
+            &opts,
+            |b, &o| {
+                b.iter(|| {
+                    stochastic::bootstrap_odp::bootstrap(black_box(&view), 1.0, o).expect("totals")
+                });
+            },
+        );
     }
 
     let cdr_opts = OdpBootstrapOptions::shapland(1_000, BENCH_SEED);
@@ -581,6 +590,11 @@ fn bench_scaling_bootstrap(c: &mut Criterion) {
             b.iter(|| {
                 stochastic::bootstrap_odp::bootstrap_odp(black_box(v), 1.0, boot_opts)
                     .expect("boot")
+            });
+        });
+        group.bench_with_input(BenchmarkId::new("odp_totals_1000", n), &view, |b, v| {
+            b.iter(|| {
+                stochastic::bootstrap_odp::bootstrap(black_box(v), 1.0, boot_opts).expect("totals")
             });
         });
     }

@@ -135,14 +135,23 @@ pub fn cell_residual_heatmap(
     ldfs: &[f64],
     sigma_by_dev: Option<&[f64]>,
 ) -> Vec<CellResidual> {
+    heatmap_with_lengths(t, ldfs, sigma_by_dev, |i| t.observed_len(i))
+}
+
+pub(crate) fn heatmap_with_lengths(
+    t: &TriangleView<'_>,
+    ldfs: &[f64],
+    sigma_by_dev: Option<&[f64]>,
+    length: impl Fn(usize) -> usize,
+) -> Vec<CellResidual> {
     let mut out = Vec::new();
     for origin in 0..t.n_origins {
-        for dev in 1..t.n_devs {
-            if !scheduled_pair_observed(t, origin, dev) {
-                continue;
-            }
+        for dev in 1..length(origin) {
             let prev = t.get(origin, dev - 1);
             let actual = t.get(origin, dev);
+            if !prev.is_finite() || !actual.is_finite() {
+                continue;
+            }
             let ldf = ldfs.get(dev - 1).copied().unwrap_or(f64::NAN);
             let expected = if prev.is_finite() && ldf.is_finite() {
                 prev * ldf

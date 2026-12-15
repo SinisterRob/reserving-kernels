@@ -222,8 +222,17 @@ pub(crate) fn validate_development_factor_slices_with_policy(
         return Err(ReservingError::ShapeMismatch);
     }
     validate_tail_with_policy(tail, policy)?;
-    validate_positive_finite_slice(cdfs, zero_context)?;
+    validate_cdfs(cdfs, zero_context)?;
     validate_positive_finite_slice(ldfs, zero_context)?;
+    Ok(())
+}
+
+/// A cumulative factor must also have a representable maturity percentage.
+pub(crate) fn validate_cdfs(cdfs: &[f64], context: &'static str) -> Result<(), ReservingError> {
+    validate_positive_finite_slice(cdfs, context)?;
+    if cdfs.iter().any(|cdf| !cdf.recip().is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
     Ok(())
 }
 

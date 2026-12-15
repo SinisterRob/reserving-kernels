@@ -269,7 +269,7 @@ pub fn calendar_year_effect_test_with_periods(
     }))
 }
 
-fn undefined_calendar_test() -> MackCalendarYearTest {
+pub(crate) fn undefined_calendar_test() -> MackCalendarYearTest {
     MackCalendarYearTest {
         diagonals: Vec::new(),
         statistic_z: f64::NAN,

@@ -12,7 +12,9 @@ updates:
           - "*"
 
   - package-ecosystem: cargo
-    directory: "/"
+    directories:
+      - "/"
+      - "/bindings/xll"
     schedule:
       interval: weekly
     groups:

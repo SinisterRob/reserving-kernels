@@ -19,3 +19,14 @@ pub mod multivariate_mack;
 pub mod paid_incurred_chain;
 pub mod ptf_regression;
 pub mod reserve_runoff;
+
+/// Log of the ratio of two validated positive observations. Keep the direct
+/// ratio near one and switch to logs if the ratio itself loses range.
+fn log_ratio(next: f64, current: f64) -> f64 {
+    let ratio = next / current;
+    if ratio.is_normal() {
+        ratio.ln()
+    } else {
+        next.ln() - current.ln()
+    }
+}

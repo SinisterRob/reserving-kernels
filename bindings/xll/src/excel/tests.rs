@@ -740,3 +740,260 @@ fn empty_result_ranges_return_na_and_strings_respect_the_xloper12_limit() {
     // to `xlAutoFree12`, which releases the string buffer exactly once.
     unsafe { xlAutoFree12(ptr) };
 }
+
+#[test]
+fn auto_free_releases_standalone_and_table_strings() {
+    for text in ["", "𝄞"] {
+        let mut result = Xloper12::owned_string(text);
+        result.kind |= XL_BIT_DLL_FREE;
+        // SAFETY: Transfer this fresh result and its buffer exactly once.
+        unsafe { xlAutoFree12(Box::into_raw(Box::new(result))) };
+    }
+    let table = Xloper12::return_table(
+        1,
+        3,
+        vec![
+            XlCell::Str("".into()),
+            XlCell::Blank,
+            XlCell::Str("𝄞".into()),
+        ],
+    );
+    // SAFETY: Inspect the live result tag and transfer ownership exactly once.
+    unsafe {
+        assert_eq!((*table).kind(), XLTYPE_MULTI);
+        xlAutoFree12(table);
+    }
+}
+
+#[test]
+fn incurred_release_fixture_respects_ragged_observations_and_recovers_from_gaps() {
+    let mut cells: Vec<_> = include_str!("../../../../tests/fixtures/incurred_release.csv")
+        .lines()
+        .flat_map(|row| row.split(','))
+        .map(|s| {
+            if s.is_empty() {
+                Xloper12::nil()
+            } else {
+                Xloper12::number(s.parse().unwrap())
+            }
+        })
+        .collect();
+    let miss = missing();
+    for (latest, link) in [(135., 435. / 310.), (90., 300. / 220.)] {
+        let input = range_2d(&mut cells, 4, 4);
+        // SAFETY: The worksheet arguments and the backing cells are live for this call.
+        let result = unsafe { copy_matrix(rk_xll_chain_ladder(&input, &miss, &miss), 5, 2) };
+        let first = if latest == 90. { link } else { 1. };
+        let expected = [
+            175.,
+            175. * 1.25,
+            latest * first * 1.05 * 1.25,
+            80. * link * 1.05 * 1.25,
+        ];
+        for (i, want) in expected.into_iter().enumerate() {
+            assert_close(result[2 * i], want, 1e-10);
+        }
+        cells[9] = Xloper12::nil();
+        cells[1] = Xloper12::nil();
+        let input = range_2d(&mut cells, 4, 4);
+        // SAFETY: The new range borrows the live cells with an interior blank.
+        unsafe { assert_error(rk_xll_chain_ladder(&input, &miss, &miss), XLERR_VALUE) };
+        cells[1] = Xloper12::number(150.);
+    }
+}
+
+#[test]
+fn numeric_nan_is_not_an_excel_blank() {
+    let mut cells = sample();
+    cells[7] = Xloper12::number(f64::NAN);
+    let input = range_2d(&mut cells, 4, 4);
+    let miss = missing();
+    // SAFETY: The worksheet arguments and backing cells remain live.
+    unsafe { assert_error(rk_xll_chain_ladder(&input, &miss, &miss), XLERR_NUM) };
+}
+
+#[test]
+fn owned_strings_truncate_only_at_unicode_scalar_boundaries() {
+    let prefix = "x".repeat(XL_MAX_STRING_UNITS - 1);
+    let s = Xloper12::owned_string(&format!("{prefix}𝄞"));
+    let decoded = s.read_string();
+    // SAFETY: Transfer this fresh result's owned string once.
+    unsafe { free_result_string(&s) };
+    assert!(decoded.is_ok_and(|text| text == prefix));
+}
+
+#[test]
+fn worksheet_model_fits_do_not_discard_observed_cells() {
+    let mut cells = sample();
+    cells[7] = Xloper12::number(245.);
+    let input = range_2d(&mut cells, 4, 4);
+    let miss = missing();
+    let year = Xloper12::number(12.);
+    // SAFETY: The worksheet arguments and backing cells remain live.
+    unsafe {
+        assert_error(rk_xll_glm(&input, &miss, &miss), XLERR_NUM);
+        assert_error(rk_xll_bayesian_odp(&input), XLERR_NUM);
+        assert_error(
+            rk_xll_asymmetric_cl(&input, &year, &year, &year, &miss, &miss),
+            XLERR_NUM,
+        );
+        assert_error(
+            rk_xll_clark_exact_age(&input, &year, &year, &year, &miss),
+            XLERR_NUM,
+        );
+    }
+}
+
+#[test]
+fn worksheet_cashflows_respect_small_currency_units_and_tail_factors() {
+    let mut cells = sample();
+    let miss = missing();
+    let input = range_2d(&mut cells, 4, 4);
+    let tail = Xloper12::number(1.0 + 5e-13);
+    // SAFETY: The worksheet arguments and backing cells remain live.
+    let (base, with_tail, projected) = unsafe {
+        (
+            copy_matrix(rk_xll_cashflows(&input, &miss, &miss), 3, 3),
+            copy_matrix(rk_xll_cashflows(&input, &tail, &miss), 4, 3),
+            copy_matrix(rk_xll_project_triangle(&input, &tail, &miss), 4, 5),
+        )
+    };
+    assert!(with_tail[10] > 0. && projected[4] > projected[3]);
+    for cell in &mut cells {
+        if let Ok(v) = cell.read_number() {
+            *cell = Xloper12::number(v * 1e-16);
+        }
+    }
+    let input = range_2d(&mut cells, 4, 4);
+    // SAFETY: The new range borrows the live cells with rescaled values.
+    let small = unsafe { copy_matrix(rk_xll_cashflows(&input, &miss, &miss), 3, 3) };
+    for i in [2, 5, 8] {
+        assert_close(small[i], base[i], 1e-12);
+    }
+}
+
+#[test]
+fn worksheets_do_not_publish_unconverged_model_estimates() {
+    // One residual degree of freedom and a very large second increment.
+    let mut cells = [
+        Some(1.),
+        Some(2.),
+        Some(3.),
+        Some(1.),
+        Some(10_000_000_001.),
+        None,
+        Some(5.),
+        None,
+        None,
+    ]
+    .map(|v| v.map_or_else(Xloper12::nil, Xloper12::number));
+    let input = range_2d(&mut cells, 3, 3);
+    let mut family = counted_string("gamma");
+    let gamma = string_arg(&mut family);
+    let miss = missing();
+    // SAFETY: All operands and the UTF-16 family string remain live here.
+    unsafe {
+        let tri = triangle(&input).unwrap();
+        assert!(!tri.bayesian_odp().unwrap().converged);
+        assert!(
+            !tri.glm(&reserving_kernels::prelude::GlmOptions::gamma())
+                .unwrap()
+                .converged
+        );
+        assert_error(rk_xll_bayesian_odp(&input), XLERR_NUM);
+        assert_error(rk_xll_glm(&input, &gamma, &miss), XLERR_NUM);
+    }
+}
+
+#[test]
+fn worksheet_staircase_checks_cover_paired_inputs_and_recalculation() {
+    let mut regular = sample();
+    let mut extra = sample();
+    extra[7] = Xloper12::number(245.);
+    let regular = range_2d(&mut regular, 4, 4);
+    let extra = range_2d(&mut extra, 4, 4);
+    let mut values = [300., 320., 340., 360.].map(Xloper12::number);
+    let values = range_2d(&mut values, 4, 1);
+    let mut links = [1.6, 1.2, 1.1].map(Xloper12::number);
+    let links = range_2d(&mut links, 3, 1);
+    let miss = missing();
+    // SAFETY: All input ranges stay live and each result is freed once.
+    unsafe {
+        for (paid, inc) in [(&regular, &extra), (&extra, &regular)] {
+            assert_error(rk_xll_case_outstanding(paid, inc), XLERR_NUM);
+            assert_error(rk_xll_paid_incurred_chain(paid, inc), XLERR_NUM);
+            assert_error(rk_xll_alae_ratio(paid, inc, &values, &miss), XLERR_NUM);
+        }
+        assert_error(
+            rk_xll_credibility_cl(&extra, &links, &links, &miss),
+            XLERR_NUM,
+        );
+        assert_error(rk_xll_separation(&extra, &values, &miss), XLERR_NUM);
+        assert_error(rk_xll_mack_tests(&extra), XLERR_NUM);
+        let result = copy_matrix(rk_xll_chain_ladder(&extra, &miss, &miss), 5, 2);
+        assert_eq!(&result[2..4], &[245., 0.]);
+    }
+}
+
+#[test]
+fn clark_worksheets_refuse_unconverged_results_then_recover() {
+    use reserving_kernels::prelude::{ClarkExactAgeOptions, ClarkOptions, clark_mle_exact_age};
+    let mut bad = [
+        Some(100.),
+        Some(101.),
+        Some(102.),
+        Some(104.),
+        Some(2.),
+        Some(3.),
+        Some(8.),
+        None,
+        Some(10.),
+        Some(10.),
+        None,
+        None,
+        Some(3.),
+        None,
+        None,
+        None,
+    ]
+    .map(|x| x.map_or_else(Xloper12::nil, Xloper12::number));
+    let mut good = sample();
+    let bad = range_2d(&mut bad, 4, 4);
+    let good = range_2d(&mut good, 4, 4);
+    let miss = missing();
+    let year = Xloper12::number(12.);
+    // SAFETY: All input ranges stay live and each result is freed once.
+    unsafe {
+        let tri = triangle(&bad).unwrap();
+        let ages = [12., 24., 36., 48.].repeat(4);
+        let exact = clark_mle_exact_age(
+            tri.data(),
+            &ages,
+            4,
+            4,
+            tri.observed_counts(),
+            None,
+            &ClarkExactAgeOptions::default(),
+        )
+        .unwrap();
+        let regular = tri.clark_ldf(&ClarkOptions::default()).unwrap();
+        assert!(!regular.converged && !exact.converged);
+        assert!(regular.total_se_aggregate.is_finite() && exact.total_se_aggregate.is_finite());
+        for _ in 0..3 {
+            assert_error(rk_xll_clark_mle(&bad, &miss), XLERR_NUM);
+            assert_error(
+                rk_xll_clark_exact_age(&bad, &year, &year, &year, &miss),
+                XLERR_NUM,
+            );
+            assert!(copy_matrix(rk_xll_clark_mle(&good, &miss), 5, 5)[24] > 0.);
+            assert!(
+                copy_matrix(
+                    rk_xll_clark_exact_age(&good, &year, &year, &year, &miss),
+                    5,
+                    6
+                )[29]
+                    > 0.
+            );
+        }
+    }
+}

@@ -200,6 +200,65 @@ fn from_ldfs_and_with_tail_reject_cdf_overflow() {
 }
 
 #[test]
+fn rectangular_volume_uses_only_the_finite_prefix_and_preserves_origin_order() {
+    for (n_origins, n_devs) in [(3, 5), (7, 3), (2, 70), (5, 5)] {
+        let mut data = vec![9999.0; n_origins * n_devs];
+        let mut weights = vec![1.0; data.len()];
+        let mut widths = Vec::new();
+        for i in 0..n_origins {
+            let width = n_devs - i % n_devs;
+            widths.push(width);
+            for j in 0..width {
+                data[i * n_devs + j] = (10 + 3 * i + j) as f64;
+                weights[i * n_devs + j] = if i == 1 { 0.0 } else { (i + 1) as f64 };
+            }
+            if width < n_devs {
+                data[i * n_devs + width] = f64::NAN;
+            }
+        }
+        let view = TriangleView {
+            n_origins,
+            n_devs,
+            data: &data,
+        };
+        let plain = volume_weighted(&view);
+        let weighted = weighted_volume_ldfs(&view, &weights).unwrap();
+        for j in 0..n_devs - 1 {
+            let sum = |offset, masked| {
+                (0..n_origins)
+                    .filter(|&i| widths[i] > j + 1)
+                    .map(|i| {
+                        let k = i * n_devs + j;
+                        data[k + offset] * if masked { weights[k] } else { 1.0 }
+                    })
+                    .sum::<f64>()
+            };
+            assert_eq!(plain[j], sum(1, false) / sum(0, false));
+            assert_eq!(weighted[j], sum(1, true) / sum(0, true));
+        }
+    }
+}
+
+#[test]
+fn validated_factors_reject_underflow_and_non_finite_maturity() {
+    let policy = MonotonicityPolicy::AllowNegativeIncrements;
+    for ldfs in [vec![1e-200, 1e-200], vec![1e-310]] {
+        assert!(DevelopmentFactors::from_ldfs(ldfs.clone()).is_err());
+        assert!(DevelopmentFactorEngine::from_selected_ldfs(&ldfs, 1.0, policy).is_err());
+    }
+    let factors = DevelopmentFactors::from_ldfs(vec![1e-200]).unwrap();
+    assert!(factors.with_tail_and_policy(1e-200, policy).is_err());
+    let incurred = DevelopmentFactors::from_ldfs(vec![0.9])
+        .unwrap()
+        .with_tail_and_policy(0.97, policy)
+        .unwrap();
+    assert!(close(
+        incurred.maturity_percentages()[0],
+        1.0 / (0.9 * 0.97)
+    ));
+}
+
+#[test]
 fn l0_and_l1_kernels_guard_dimension_overflow_and_non_finite_sums() {
     assert!(!is_observed_right_triangle(usize::MAX, 1, 3));
     assert!(!is_observed_right_triangle(1, usize::MAX, 3));

@@ -518,6 +518,9 @@ fn wasm_c_abi_exports_roundtrip_and_clear_buffers_on_invalid_input() {
     }
     let se = rk_mack(4, 1.0);
     let total_res = rk_mack_total_reserve(4);
+    assert!(rk_mack_total_reserve(0).is_nan());
+    assert!(rk_mack_total_reserve(3).is_nan());
+    assert_eq!(rk_mack_total_reserve(4), total_res);
     assert!(se.is_finite() && se > 0.0);
     assert!(total_res.is_finite() && total_res > 0.0);
 
@@ -563,5 +566,35 @@ fn serde_deserialization_fuzz_never_panics_on_malformed_json() {
         {
             let _ = calendar_diagonal_index(&grid);
         }
+    }
+}
+
+#[test]
+fn incurred_release_fixture_uses_actual_observed_pairs() {
+    let mut data: Vec<f64> = include_str!("fixtures/incurred_release.csv")
+        .lines()
+        .flat_map(|row| row.split(','))
+        .map(|s| {
+            if s.is_empty() {
+                f64::NAN
+            } else {
+                s.parse().unwrap()
+            }
+        })
+        .collect();
+    for (latest, link) in [(135., 435. / 310.), (90., 300. / 220.)] {
+        let tri = Triangle::from_flat(4, 4, data.clone()).unwrap();
+        let projection = tri.chain_ladder().unwrap();
+        let cdf = if latest == 90. { link } else { 1. };
+        let expected = [
+            175.,
+            175. * 1.25,
+            latest * cdf * 1.05 * 1.25,
+            80. * link * 1.05 * 1.25,
+        ];
+        for (actual, want) in projection.ultimates.iter().zip(expected) {
+            assert!((actual - want).abs() < 1e-10);
+        }
+        data[9] = f64::NAN;
     }
 }

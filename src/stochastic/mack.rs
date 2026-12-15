@@ -39,7 +39,8 @@
 //! and every pair `0 ≤ i < j < n` gains cross-origin tail covariance
 //! `2 × Ĉ_{i,n−1} × Ĉ_{j,n−1} × se(f_tail)²`.
 
-use crate::deterministic::ldf::volume_weighted_ldfs_observed_counts;
+use crate::deterministic::averaging::LinkSums;
+use crate::deterministic::ldf::staircase_links;
 use crate::error::ReservingError;
 use crate::preprocessing::triangle::latest_diagonal;
 use crate::types::TriangleView;
@@ -121,9 +122,10 @@ fn sigma_sq_vec(t: &TriangleView<'_>, f: &[f64]) -> Vec<f64> {
         let mut acc = 0.0;
         let mut valid = 0usize;
         let mut invalid_zero = false;
-        for i in 0..nk {
-            let c_k = t.get(i, k);
-            let c_kp1 = t.get(i, k + 1);
+        // The caller checked the buffer shape and k + 1 is within each row.
+        for row in t.data.chunks_exact(t.n_devs).take(nk) {
+            let c_k = row[k];
+            let c_kp1 = row[k + 1];
             if c_k > 0.0 {
                 let ratio = c_kp1 / c_k;
                 acc += c_k * (ratio - f[k]).powi(2);
@@ -255,24 +257,8 @@ pub fn analyze_with_tail_spec_unchecked(t: &TriangleView<'_>, tail_spec: MackTai
 
     // Fused row-major pass for column sums S_k and numerator sums -> LDFs.
     let mut s_col = vec![0.0; m];
-    let mut num_col = vec![0.0; m];
-    let n_devs = t.n_devs;
-    for i in 0..m {
-        let row = &t.data[i * n_devs..i * n_devs + (n - i)];
-        let upper = n - 1 - i;
-        for k in 0..upper {
-            s_col[k] += row[k];
-            num_col[k] += row[k + 1];
-        }
-    }
     let mut ldf = vec![0.0; m];
-    for k in 0..m {
-        ldf[k] = if s_col[k] > 0.0 {
-            num_col[k] / s_col[k]
-        } else {
-            f64::NAN
-        };
-    }
+    staircase_links(t.data, n, t.n_devs, &mut ldf, |k, sum| s_col[k] = sum);
 
     let sigma_sq = sigma_sq_vec(t, &ldf);
 
@@ -473,32 +459,25 @@ fn analyze_observed_counts_impl(
     let n_origin = t.n_origins;
     let n_dev = t.n_devs;
     let mut ldf = vec![0.0; n_dev.saturating_sub(1)];
-    volume_weighted_ldfs_observed_counts(t.data, n_origin, n_dev, observed_counts, &mut ldf);
-    if !excluded.is_empty() {
-        for (age, factor) in ldf.iter_mut().enumerate() {
-            if !excluded.iter().any(|pair| pair.from_dev == age) {
-                continue;
+    let mut s_col = vec![0.0; ldf.len()];
+    // Zero starts have no weight. Exclusion removes the paired numerator
+    // as well, and requires two remaining positive starts on affected links.
+    for (age, factor) in ldf.iter_mut().enumerate() {
+        let mut sums = LinkSums::default();
+        let mut count = 0;
+        for (row, &width) in t.data.chunks_exact(n_dev).zip(observed_counts) {
+            if width > age + 1 && row[age] > 0.0 {
+                sums.add(row[age], row[age + 1]);
+                count += 1;
             }
-            let starts = observed_counts
-                .iter()
-                .enumerate()
-                .filter(|&(_, &count)| count > age + 1)
-                .map(|(i, _)| (t.get(i, age), t.get(i, age + 1)));
-            let (count, numerator, denominator) = starts
-                .filter(|&(start, _)| start > 0.0)
-                .fold((0, 0.0, 0.0), |(n, num, den), (start, end)| {
-                    (n + 1, num + end, den + start)
-                });
-            if count < 2 {
-                return Err(ReservingError::InvalidParameter(
-                    "Mack zero-to-positive exclusion requires two positive starts at the affected link",
-                ));
-            }
-            if !numerator.is_finite() || !denominator.is_finite() {
-                return Err(ReservingError::NotFinite);
-            }
-            *factor = numerator / denominator;
         }
+        if count < 2 && excluded.iter().any(|pair| pair.from_dev == age) {
+            return Err(ReservingError::InvalidParameter(
+                "Mack zero-to-positive exclusion requires two positive starts at the affected link",
+            ));
+        }
+        s_col[age] = sums.denominator();
+        *factor = sums.factor();
     }
     if ldf.iter().any(|value| !value.is_finite()) {
         return Err(ReservingError::DivideByZero("development denominator"));
@@ -507,17 +486,6 @@ fn analyze_observed_counts_impl(
     let sigma_sq = sigma_sq_vec_observed_counts(t, observed_counts, &ldf, !excluded.is_empty());
     if sigma_sq.iter().any(|value| !value.is_finite()) {
         return Err(ReservingError::NotFinite);
-    }
-
-    let mut s_col = vec![0.0; n_dev.saturating_sub(1)];
-    for k in 0..n_dev.saturating_sub(1) {
-        let mut acc = 0.0;
-        for (i, &count) in observed_counts.iter().enumerate() {
-            if count > k + 1 {
-                acc += t.get(i, k);
-            }
-        }
-        s_col[k] = acc;
     }
 
     let mut latest = vec![0.0; n_origin];
@@ -621,19 +589,22 @@ fn zero_to_positive_pairs<'a>(
     t: &'a TriangleView<'_>,
     observed_counts: impl Iterator<Item = usize> + 'a,
 ) -> impl Iterator<Item = MackExcludedPair> + 'a {
-    observed_counts
+    // All entry points validate the shape and observed widths first.
+    t.data
+        .chunks_exact(t.n_devs)
+        .zip(observed_counts)
         .enumerate()
-        .flat_map(move |(origin, count)| {
-            (0..count.saturating_sub(1)).filter_map(move |from_dev| {
-                let to_dev = from_dev + 1;
-                (t.get(origin, from_dev) == 0.0 && t.get(origin, to_dev) > 0.0).then_some(
-                    MackExcludedPair {
+        .flat_map(|(origin, (row, count))| {
+            row[..count]
+                .windows(2)
+                .enumerate()
+                .filter_map(move |(from_dev, pair)| {
+                    (pair[0] == 0.0 && pair[1] > 0.0).then_some(MackExcludedPair {
                         origin,
                         from_dev,
-                        to_dev,
-                    },
-                )
-            })
+                        to_dev: from_dev + 1,
+                    })
+                })
         })
 }
 
@@ -855,8 +826,7 @@ pub fn analyze_with_options(
 
     for k in 0..n_steps {
         let nk = n - 1 - k;
-        let mut num = 0.0;
-        let mut den = 0.0;
+        let mut sums = LinkSums::default();
         for i in 0..nk {
             let w = cell_w(i, k);
             if w <= 0.0 {
@@ -867,17 +837,21 @@ pub fn analyze_with_options(
             if !c0.is_finite() || !c1.is_finite() || c0 <= 0.0 {
                 continue;
             }
-            let c_pow = c0.powf(alpha);
-            num += w * c_pow * (c1 / c0);
-            den += w * c_pow;
+            if alpha == 1.0 {
+                sums.add(w * c0, w * c1);
+            } else {
+                let weight = w * c0.powf(alpha);
+                sums.add(weight, weight * (c1 / c0));
+            }
         }
-        if !den.is_finite() || !num.is_finite() {
+        let den = sums.denominator();
+        if !den.is_finite() || !sums.numerator().is_finite() {
             return Err(ReservingError::NotFinite);
         }
         if den <= 0.0 {
             return Err(ReservingError::DivideByZero("mack weighted denominator"));
         }
-        let fk = num / den;
+        let fk = sums.factor();
         if !fk.is_finite() || fk <= 0.0 {
             return Err(ReservingError::NotFinite);
         }

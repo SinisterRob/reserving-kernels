@@ -23,12 +23,12 @@
 //! Each LDF vector has length `n − 1`; the trailing tail factor (dev `n − 1`
 //! → ultimate) is supplied by the caller.
 
-use crate::deterministic::averaging;
+use crate::deterministic::averaging::{self, LinkSums, accumulate, corrected_ratio};
 use crate::error::ReservingError;
 use crate::types::TriangleView;
 use crate::validate::{
-    MonotonicityPolicy, validate_monotone_cumulative, validate_positive_finite_slice,
-    validate_tail_with_policy, validate_triangle,
+    MonotonicityPolicy, validate_cdfs, validate_monotone_cumulative,
+    validate_positive_finite_slice, validate_tail_with_policy, validate_triangle,
 };
 
 // ===========================================================================
@@ -86,9 +86,7 @@ impl DevelopmentFactors {
         }
         crate::validate::validate_positive_finite_slice(&ldfs, "LDF")?;
         let cdfs = cdf_from_ldf(&ldfs, 1.0);
-        if cdfs.iter().any(|cdf| !cdf.is_finite()) {
-            return Err(ReservingError::NotFinite);
-        }
+        validate_cdfs(&cdfs, "CDF")?;
         Ok(Self {
             ldfs,
             cdfs,
@@ -130,9 +128,7 @@ impl DevelopmentFactors {
     ) -> Result<Self, ReservingError> {
         let resolved_tail = tail.into().resolve_with_policy(&self.ldfs, policy)?;
         let cdfs = cdf_from_ldf(&self.ldfs, resolved_tail);
-        if cdfs.iter().any(|cdf| !cdf.is_finite()) {
-            return Err(ReservingError::NotFinite);
-        }
+        validate_cdfs(&cdfs, "CDF")?;
         self.tail = resolved_tail;
         self.cdfs = cdfs;
         Ok(self)
@@ -149,7 +145,7 @@ pub struct LinkRatioDiagnostic {
     pub numerator: f64,
     /// Sum of observed `C[i, j]`.
     pub denominator: f64,
-    /// Selected LDF, `numerator / denominator`.
+    /// Selected LDF. Includes rounding residuals from both sums.
     pub selected_ldf: f64,
     /// Number of origin rows included in the link.
     pub included_rows: usize,
@@ -180,22 +176,12 @@ pub fn volume_weighted_ldf(
     volume_weighted_link_diagnostic(cum, n_origin, n_dev, dev).map(|d| d.selected_ldf)
 }
 
-fn diagnostic_from_sums(
-    dev: usize,
-    numerator: f64,
-    denominator: f64,
-    included_rows: usize,
-) -> LinkRatioDiagnostic {
-    let selected_ldf = if denominator.is_finite() && denominator > 0.0 && numerator.is_finite() {
-        numerator / denominator
-    } else {
-        f64::NAN
-    };
+fn diagnostic_from_sums(dev: usize, sums: LinkSums, included_rows: usize) -> LinkRatioDiagnostic {
     LinkRatioDiagnostic {
         dev,
-        numerator,
-        denominator,
-        selected_ldf,
+        numerator: sums.numerator(),
+        denominator: sums.denominator(),
+        selected_ldf: sums.factor(),
         included_rows,
     }
 }
@@ -216,24 +202,12 @@ pub fn volume_weighted_link_diagnostic(
         return Err(ReservingError::ShapeMismatch);
     }
 
-    let mut numerator = 0.0;
-    let mut denominator = 0.0;
-    let mut included_rows = 0;
-
-    for i in 0..n_origin {
-        if is_observed_right_triangle(i, dev + 1, n_dev) {
-            denominator += cum[i * n_dev + dev];
-            numerator += cum[i * n_dev + dev + 1];
-            included_rows += 1;
-        }
+    let mut sums = LinkSums::default();
+    let included_rows = n_origin.min(n_dev - dev - 1);
+    for row in cum.chunks_exact(n_dev).take(included_rows) {
+        sums.add(row[dev], row[dev + 1]);
     }
-
-    Ok(diagnostic_from_sums(
-        dev,
-        numerator,
-        denominator,
-        included_rows,
-    ))
+    Ok(diagnostic_from_sums(dev, sums, included_rows))
 }
 
 /// Volume-weighted LDFs for all development links (row-major cache-friendly accumulation).
@@ -267,35 +241,47 @@ pub fn try_volume_weighted_ldfs(
         return Ok(());
     }
 
-    // Use a stack buffer for common triangle sizes (<= 64 links) to avoid heap allocation.
-    let mut stack_den = [0.0_f64; 64];
-    let mut heap_den;
-    let den: &mut [f64] = if m <= stack_den.len() {
-        &mut stack_den[..m]
-    } else {
-        heap_den = vec![0.0_f64; m];
-        &mut heap_den[..]
-    };
-    out.fill(0.0);
+    staircase_links(cum, n_origin, n_dev, out, |_, _| {});
+    Ok(())
+}
 
-    let max_rows = n_origin.min(m);
-    for i in 0..max_rows {
-        let upper = m - i;
-        let row = &cum[(i * n_dev)..=(i * n_dev + upper)];
-        for dev in 0..upper {
-            den[dev] += row[dev];
-            out[dev] += row[dev + 1];
+// Callers validate the shape. The unchecked Mack view can have a row stride
+// larger than the staircase width. Return its column sums in the same pass.
+pub(crate) fn staircase_links(
+    cum: &[f64],
+    n_origin: usize,
+    n_dev: usize,
+    out: &mut [f64],
+    mut denominator: impl FnMut(usize, f64),
+) {
+    const WIDTH: usize = 64;
+    let m = out.len();
+    // Adjacent links share a column. The numerator for j is the denominator
+    // for j+1 plus at most one more origin. Keep one overlap column per tile
+    // and append that origin last to preserve the single-link summation order.
+    for (block, links) in out.chunks_mut(WIDTH).enumerate() {
+        let start = block * WIDTH;
+        let mut sums = [0.; WIDTH + 1];
+        let mut errors = [0.; WIDTH + 1];
+        for (i, row) in cum.chunks_exact(n_dev).take(m - start).enumerate() {
+            let count = (links.len() + 1).min(m - start - i);
+            let cells = &row[start..start + count];
+            for j in 0..count {
+                accumulate(&mut sums[j], &mut errors[j], cells[j]);
+            }
+        }
+        for (j, link) in links.iter_mut().enumerate() {
+            let mut num = sums[j + 1];
+            let mut error = errors[j + 1];
+            let col = start + j + 1;
+            let extra = m - col;
+            if extra < n_origin {
+                accumulate(&mut num, &mut error, cum[extra * n_dev + col]);
+            }
+            *link = corrected_ratio(num, sums[j], error, errors[j]);
+            denominator(start + j, sums[j] + errors[j]);
         }
     }
-
-    for dev in 0..m {
-        out[dev] = if den[dev].is_finite() && den[dev] > 0.0 && out[dev].is_finite() {
-            out[dev] / den[dev]
-        } else {
-            f64::NAN
-        };
-    }
-    Ok(())
 }
 
 fn observed_counts_shape_ok(
@@ -304,7 +290,9 @@ fn observed_counts_shape_ok(
     n_dev: usize,
     observed_counts: &[usize],
 ) -> bool {
-    n_origin.checked_mul(n_dev) == Some(cum.len()) && observed_counts.len() == n_origin
+    n_origin.checked_mul(n_dev) == Some(cum.len())
+        && observed_counts.len() == n_origin
+        && observed_counts.iter().all(|&width| width <= n_dev)
 }
 
 /// Volume-weighted age-to-age LDF for arbitrary observed row widths.
@@ -337,19 +325,15 @@ pub fn volume_weighted_link_diagnostic_observed_counts(
     {
         return Err(ReservingError::ShapeMismatch);
     }
-    let pairs = averaging::link_pairs_observed_counts(cum, n_origin, n_dev, observed_counts, dev);
-    let mut numerator = 0.0;
-    let mut denominator = 0.0;
-    for pair in &pairs {
-        denominator += pair.current;
-        numerator += pair.next;
+    let mut sums = LinkSums::default();
+    let mut included_rows = 0;
+    for (row, &width) in cum.chunks_exact(n_dev).zip(observed_counts) {
+        if width > dev + 1 {
+            sums.add(row[dev], row[dev + 1]);
+            included_rows += 1;
+        }
     }
-    Ok(diagnostic_from_sums(
-        dev,
-        numerator,
-        denominator,
-        pairs.len(),
-    ))
+    Ok(diagnostic_from_sums(dev, sums, included_rows))
 }
 
 /// Volume-weighted LDFs for arbitrary observed row widths.
@@ -382,16 +366,30 @@ pub fn try_volume_weighted_ldfs_observed_counts(
     {
         return Err(ReservingError::ShapeMismatch);
     }
-    for (dev, slot) in out.iter_mut().enumerate() {
-        *slot = averaging::volume_weighted(&averaging::link_pairs_observed_counts(
-            cum,
-            n_origin,
-            n_dev,
-            observed_counts,
-            dev,
-        ));
-    }
+    volume_weighted_prefixes(cum, n_dev, observed_counts.iter().copied(), out);
     Ok(())
+}
+
+// Read each prefix once. Rectangular views discover its length by scanning
+// for padding, so recomputing it for every link would cost O(rows * cols²).
+fn volume_weighted_prefixes(
+    cum: &[f64],
+    n_dev: usize,
+    widths: impl Iterator<Item = usize>,
+    out: &mut [f64],
+) {
+    if out.is_empty() {
+        return;
+    }
+    let mut sums = vec![LinkSums::default(); out.len()];
+    for (row, width) in cum.chunks_exact(n_dev).zip(widths) {
+        for (sum, pair) in sums.iter_mut().zip(row[..width].windows(2)) {
+            sum.add(pair[0], pair[1]);
+        }
+    }
+    for (slot, sum) in out.iter_mut().zip(sums) {
+        *slot = sum.factor();
+    }
 }
 
 /// CDFs from selected LDFs using the convention:
@@ -467,46 +465,23 @@ fn per_link(t: &TriangleView<'_>, average: impl Fn(&[averaging::LinkPair]) -> f6
 /// (`n_origins != n_devs`) read each row's observed prefix and return
 /// `n_devs − 1` factors.
 pub fn volume_weighted(t: &TriangleView<'_>) -> Vec<f64> {
-    if t.n_origins != t.n_devs {
-        if !t.is_well_formed() {
-            return vec![f64::NAN; averaging::n_links(t)];
-        }
-        return per_link(t, averaging::volume_weighted);
-    }
-    let n = t.n_origins;
-    if n < 2 {
+    let m = averaging::n_links(t);
+    if m == 0 {
         return Vec::new();
     }
-    let m = n - 1;
-    if t.n_origins
-        .checked_mul(t.n_devs)
-        .is_none_or(|len| t.data.len() < len)
-    {
+    if !t.is_well_formed() {
         return vec![f64::NAN; m];
     }
     let mut out = vec![0.0; m];
-    let mut stack_den = [0.0_f64; 64];
-    let mut heap_den;
-    let den: &mut [f64] = if m <= stack_den.len() {
-        &mut stack_den[..m]
+    if t.n_origins == t.n_devs {
+        volume_weighted_ldfs(t.data, t.n_origins, t.n_devs, &mut out);
     } else {
-        heap_den = vec![0.0_f64; m];
-        &mut heap_den[..]
-    };
-    for i in 0..m {
-        let upper = m - i;
-        let row = &t.data[(i * t.n_devs)..=(i * t.n_devs + upper)];
-        for j in 0..upper {
-            den[j] += row[j];
-            out[j] += row[j + 1];
-        }
-    }
-    for j in 0..m {
-        out[j] = if den[j].is_finite() && den[j] > 0.0 && out[j].is_finite() {
-            out[j] / den[j]
-        } else {
-            f64::NAN
-        };
+        volume_weighted_prefixes(
+            t.data,
+            t.n_devs,
+            (0..t.n_origins).map(|i| t.observed_len(i)),
+            &mut out,
+        );
     }
     out
 }
@@ -594,7 +569,7 @@ pub fn weighted_volume_ldfs(
     let Some(expected) = t.n_origins.checked_mul(t.n_devs) else {
         return Err(ReservingError::ShapeMismatch);
     };
-    if t.data.len() != expected || weights.len() != expected {
+    if t.n_origins == 0 || t.data.len() != expected || weights.len() != expected {
         return Err(ReservingError::ShapeMismatch);
     }
     for &w in weights {
@@ -606,25 +581,27 @@ pub fn weighted_volume_ldfs(
         }
     }
     let m = t.n_devs.saturating_sub(1);
-    let mut out = vec![1.0; m];
-    for j in 0..m {
-        let mut num = 0.0;
-        let mut den = 0.0;
-        for i in 0..t.n_origins {
-            if !t.is_scheduled_observed(i, j + 1) {
-                continue;
-            }
+    if m == 0 {
+        return Ok(Vec::new());
+    }
+    let mut out = vec![0.0; m];
+    let mut sums = vec![LinkSums::default(); m];
+    for (i, row) in t.data.chunks_exact(t.n_devs).enumerate() {
+        for j in 0..t.observed_len(i).saturating_sub(1) {
             let w = weights[i * t.n_devs + j];
             if w <= 0.0 {
                 continue;
             }
-            let a = t.get(i, j);
-            let b = t.get(i, j + 1);
+            let a = row[j];
+            let b = row[j + 1];
             if a.is_finite() && b.is_finite() && a >= 0.0 {
-                num += w * b;
-                den += w * a;
+                sums[j].add(w * a, w * b);
             }
         }
+    }
+    for j in 0..m {
+        let num = sums[j].numerator();
+        let den = sums[j].denominator();
         if !den.is_finite() || !num.is_finite() {
             return Err(ReservingError::NotFinite);
         }
@@ -633,7 +610,7 @@ pub fn weighted_volume_ldfs(
                 "weighted development denominator",
             ));
         }
-        let ratio = num / den;
+        let ratio = sums[j].factor();
         if !ratio.is_finite() {
             return Err(ReservingError::NotFinite);
         }
@@ -755,9 +732,7 @@ impl DevelopmentFactorEngine {
 
         let mut cdfs = vec![0.0; n_devs];
         try_cdfs_from_ldfs(&ldfs, tail, &mut cdfs)?;
-        if cdfs.iter().any(|cdf| !cdf.is_finite()) {
-            return Err(ReservingError::NotFinite);
-        }
+        validate_cdfs(&cdfs, "CDF")?;
 
         Ok(DevelopmentFactors { ldfs, cdfs, tail })
     }

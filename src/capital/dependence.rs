@@ -30,7 +30,8 @@ use crate::linalg::solve_upper_transpose_into;
 use crate::stochastic::bootstrap_odp::{
     BootstrapFailureTracker, DeterministicRng, OdpBootstrapOptions, OdpBootstrapScratch, OdpFit,
     OdpNumerics, ProcessDistribution, ResidualAdjustment, build_adjusted_residual_pool_with,
-    cholesky_lower, fit_odp_with_numerics, run_odp_iteration_with_scratch,
+    cholesky_lower, fit_odp_with_numerics, run_odp_iteration_with_scratch, try_sample_buffer,
+    try_sample_buffers,
 };
 use crate::types::{Triangle, TriangleView};
 use crate::validate::MonotonicityPolicy;
@@ -444,7 +445,11 @@ impl<'a> SynchronizedBootstrap<'a> {
 
     /// Execute the synchronized multi-line ODP bootstrap.
     pub fn run(self) -> Result<SynchronizedBootstrapResult, ReservingError> {
-        let views: Vec<TriangleView<'_>> = self.triangles.iter().map(|t| t.view()).collect();
+        let views = self
+            .triangles
+            .iter()
+            .map(|t| t.staircase_view())
+            .collect::<Result<Vec<_>, _>>()?;
         let default_tails;
         let tails = if let Some(t) = self.tails {
             t
@@ -719,10 +724,8 @@ pub fn synchronized_odp_bootstrap_with_numerics(
     }
     let mut rng = DeterministicRng::from_seed(options.seed);
 
-    let mut line_totals: Vec<Vec<f64>> = (0..k)
-        .map(|_| Vec::with_capacity(options.iterations))
-        .collect();
-    let mut aggregate_totals = Vec::with_capacity(options.iterations);
+    let mut line_totals = try_sample_buffers(k, options.iterations)?;
+    let mut aggregate_totals = try_sample_buffer(options.iterations)?;
     let mut shared_indices = vec![0usize; n_obs];
     let mut line_residuals = vec![0.0; n_obs];
     let mut scratches: Vec<OdpBootstrapScratch> =
@@ -779,7 +782,7 @@ pub fn synchronized_odp_bootstrap_with_numerics(
         return Err(ReservingError::NotFinite);
     }
 
-    let mut summary_buf = Vec::with_capacity(aggregate_totals.len());
+    let mut summary_buf = try_sample_buffer(aggregate_totals.len())?;
     let mut line_summaries = Vec::with_capacity(k);
     for series in &line_totals {
         line_summaries.push(summarize_with_scratch(series, &mut summary_buf, true)?);

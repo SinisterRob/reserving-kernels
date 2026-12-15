@@ -9,11 +9,13 @@ Timings are informational only and include Python interpreter / pandas
 overhead.
 
 Usage:
-    python3 scripts/parity_python.py [--skip-timings]
+    python3 scripts/parity_python.py [--skip-timings] [--report PATH]
 """
 
 import argparse
+import json
 import math
+from pathlib import Path
 import re
 import statistics
 import sys
@@ -57,6 +59,7 @@ def check(failures: list[str], key: str, actual: float) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="chainladder-python parity & timing harness")
     parser.add_argument("--skip-timings", action="store_true", help="skip single-threaded timing benchmarks")
+    parser.add_argument("--report", type=Path, help="save fixtures and estimates for verify_parity.py")
     args = parser.parse_args()
 
     try:
@@ -77,20 +80,53 @@ def main() -> int:
     failures: list[str] = []
 
     print("=== Numerical Parity (casact/chainladder-python) ===")
-    mack_raa = cl.MackChainladder().fit(raa)
-    check(failures, "mack_raa_reserve", float(mack_raa.ibnr_.sum()))
-    check(failures, "mack_raa_se", float(mack_raa.total_mack_std_err_.values[0, 0, 0, -1]))
+    # The Rust reference uses Mack's minimum rule for the final variance.
+    # Python's default log-linear extrapolation gives a different total SE.
+    def fit_mack(triangle):
+        developed = cl.Development(sigma_interpolation="mack").fit_transform(triangle)
+        return cl.MackChainladder().fit(developed)
 
-    mack_gen = cl.MackChainladder().fit(genins)
-    check(failures, "mack_genins_reserve", float(mack_gen.ibnr_.sum()))
-    check(failures, "mack_genins_se", float(mack_gen.total_mack_std_err_.values[0, 0, 0, -1]))
-
+    mack_raa = fit_mack(raa)
+    mack_gen = fit_mack(genins)
     clark_gen = cl.ClarkLDF(growth="loglogistic").fit(genins)
-    check(failures, "clark_ll_genins_reserve", float(clark_gen.ibnr_.sum()))
+    # ClarkLDF fits a growth curve. Project the annual GenIns diagonal to
+    # infinite age using midpoint ages (months), oldest origin first.
+    ages = genins.development.to_numpy()[::-1] - 6.0
+    maturity = clark_gen.G_(ages).values.ravel()
+    latest = genins.latest_diagonal.values.ravel()
+    values = {
+        "mack_raa_reserve": float(mack_raa.ibnr_.sum()),
+        "mack_raa_se": mack_raa.total_mack_std_err_.values.item(),
+        "mack_genins_reserve": float(mack_gen.ibnr_.sum()),
+        "mack_genins_se": mack_gen.total_mack_std_err_.values.item(),
+        "clark_ll_genins_reserve": float((latest * (1 / maturity - 1)).sum()),
+    }
+    for key in REFERENCE:
+        check(failures, key, values[key])
+
+    if args.report:
+        def cells(triangle):
+            if triangle.shape != (1, 1, 10, 10):
+                raise ValueError(f"unexpected fixture dimensions {triangle.shape}")
+            return [[None if math.isnan(x) else float(x) for x in row]
+                    for row in triangle.values[0, 0]]
+
+        report = {
+            "version": cl.__version__,
+            "fixtures": {"raa": cells(raa), "genins": cells(genins)},
+            "values": values,
+            "clark": {
+                "omega": clark_gen.omega_.values.item(),
+                "theta_years": clark_gen.theta_.values.item() / 12.0,
+                # ClarkLDF retains the fitted parameters but drops scipy's status.
+                "converged": None,
+            },
+        }
+        args.report.write_text(json.dumps(report, allow_nan=False), encoding="utf-8")
 
     if not args.skip_timings:
         print("\n=== Median Single-Threaded Timings (include interpreter overhead) ===")
-        print(f"Mack Chain Ladder (RAA 10x10):   {bench_us(lambda: cl.MackChainladder().fit(raa), 20):.1f} us")
+        print(f"Mack Chain Ladder (RAA 10x10):   {bench_us(lambda: fit_mack(raa), 20):.1f} us")
         print(f"Clark Loglogistic MLE (GenIns):  {bench_us(lambda: cl.ClarkLDF(growth='loglogistic').fit(genins), 20):.1f} us")
         print(
             "ODP Bootstrap (GenIns, 1k sims): "

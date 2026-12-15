@@ -305,31 +305,32 @@ fn analyze_components_impl(
         let d_i = n - 1 - i;
         let q_i = 1.0 - payout_z[d_i];
         let e_i = prior_ultimate[i];
-        let var_z_i = payout_se[d_i] * payout_se[d_i];
+        let se_z = payout_se[d_i];
 
         for j in (i + 1)..n {
             let d_j = n - 1 - j;
             let q_j = 1.0 - payout_z[d_j];
             let e_j = prior_ultimate[j];
-            let cov_e_ij = prior_correlation * prior_se[i] * prior_se[j];
-            let cov_z_ij = match pattern_covariance {
-                PatternCovariance::SharedTail => var_z_i,
-                PatternCovariance::ChainLadderProduct => {
-                    if payout_z[d_i] > 0.0 {
-                        (payout_z[d_j] / payout_z[d_i]) * var_z_i
-                    } else {
-                        0.0
-                    }
+            // Multiply each amount by its payout uncertainty before
+            // taking products. The unscaled amounts can overflow even
+            // when all three covariance components are representable.
+            let shared = match pattern_covariance {
+                PatternCovariance::SharedTail => 1.0,
+                PatternCovariance::ChainLadderProduct if payout_z[d_i] > 0.0 => {
+                    payout_z[d_j] / payout_z[d_i]
                 }
+                PatternCovariance::ChainLadderProduct => 0.0,
             };
-
-            let cov_r_ij = (e_i * e_j + cov_e_ij) * cov_z_ij + q_i * q_j * cov_e_ij;
+            let pattern = (e_i * se_z) * (e_j * se_z);
+            let interaction = (prior_correlation * prior_se[i] * se_z) * (prior_se[j] * se_z);
+            let prior = (prior_correlation * q_i * prior_se[i]) * (q_j * prior_se[j]);
+            let cov_r_ij = (pattern + interaction) * shared + prior;
             total_covariance += 2.0 * cov_r_ij;
         }
     }
 
     let sum_est_var: f64 = estimation_variance.iter().sum();
-    let total_estimation_variance = (sum_est_var + total_covariance).max(0.0);
+    let total_estimation_variance = sum_est_var + total_covariance;
     let total_msep = total_process_variance + total_estimation_variance;
     let total_standard_error = total_msep.sqrt();
     let total_cv = if total_reserve > 0.0 {
@@ -337,6 +338,14 @@ fn analyze_components_impl(
     } else {
         0.0
     };
+
+    if !total_reserve.is_finite()
+        || !total_msep.is_finite()
+        || !total_cv.is_finite()
+        || ultimates.iter().chain(&cv).any(|v| !v.is_finite())
+    {
+        return Err(ReservingError::NotFinite);
+    }
 
     Ok(MackBfResult {
         latest: latest.to_vec(),
@@ -384,17 +393,18 @@ fn direct_payout_se(s_sq: &[f64], vol_k: &[f64]) -> Vec<f64> {
             }
         })
         .collect();
-    let total: f64 = var_y.iter().sum();
+    // Sum each tail directly. Subtracting a large prefix from the total
+    // can round every late-period variance down to zero.
     let mut out = vec![0.0; n];
+    let mut upper = 0.0;
+    for k in (0..n).rev() {
+        out[k] = upper;
+        upper += var_y[k];
+    }
     let mut lower = 0.0;
     for k in 0..n {
         lower += var_y[k];
-        let upper = (total - lower).max(0.0);
-        out[k] = if k + 1 == n {
-            0.0
-        } else {
-            lower.min(upper).sqrt()
-        };
+        out[k] = lower.min(out[k]).sqrt();
     }
     out
 }
@@ -461,6 +471,9 @@ pub fn analyze_from_triangle(
             s_sum += inc[i * n + k];
             e_sum += prior_ultimate[i];
         }
+        if !s_sum.is_finite() || !e_sum.is_finite() {
+            return Err(ReservingError::NotFinite);
+        }
         vol_k[k] = e_sum;
         y_raw[k] = s_sum / e_sum;
     }
@@ -469,6 +482,9 @@ pub fn analyze_from_triangle(
     // non-negative shares when clamping negative increments so normalization
     // remains consistent under AllowNegativeIncrements.
     let pos_sum: f64 = y_raw.iter().map(|&v| v.max(0.0)).sum();
+    if !pos_sum.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let direct_scale = if pos_sum > 0.0 { 1.0 / pos_sum } else { 1.0 };
 
     // Build cumulative payout pattern z_k (z_{n-1} = 1.0).

@@ -295,8 +295,12 @@ pub(crate) unsafe extern "system" fn rk_xll_case_outstanding(
             paid_policy: paid_tri.monotonicity(),
             ..CaseOutstandingOptions::default()
         };
-        let proj = project_from_paid_incurred(&paid_tri.view(), &inc_tri.view(), &opts)
-            .map_err(|_| XLERR_NUM)?;
+        let proj = project_from_paid_incurred(
+            &paid_tri.staircase_view().map_err(|_| XLERR_NUM)?,
+            &inc_tri.staircase_view().map_err(|_| XLERR_NUM)?,
+            &opts,
+        )
+        .map_err(|_| XLERR_NUM)?;
         let total_ultimate: f64 = proj.ultimate.iter().sum();
         let mut rows: Vec<_> = proj
             .ultimate
@@ -330,7 +334,7 @@ pub(crate) unsafe extern "system" fn rk_xll_separation(
             _ => return Err(XLERR_VALUE),
         };
         let res = separation::analyze(
-            &tri.view(),
+            &tri.staircase_view().map_err(|_| XLERR_NUM)?,
             &exp,
             sep_method,
             &InflationProjection::HistoricalGeometricMean,
@@ -416,7 +420,8 @@ pub(crate) unsafe extern "system" fn rk_xll_credibility_cl(
             tail,
             policy: tri.monotonicity(),
         };
-        let res = credibility_cl::analyze(&tri.view(), &prior).map_err(|_| XLERR_NUM)?;
+        let res = credibility_cl::analyze(&tri.staircase_view().map_err(|_| XLERR_NUM)?, &prior)
+            .map_err(|_| XLERR_NUM)?;
         let total_ultimate: f64 = res.ultimate.iter().sum();
         let mut rows: Vec<_> = res
             .ultimate
@@ -482,8 +487,8 @@ pub(crate) unsafe extern "system" fn rk_xll_alae_ratio(
         // SAFETY: `ultimate_loss` is a borrowed XLOPER12 array live for this call.
         let ult_loss = unsafe { excel::vector(ultimate_loss, loss_tri.n_origins())? };
         let res = alae_ratio_triangle(
-            &loss_tri.view(),
-            &alae_tri.view(),
+            &loss_tri.staircase_view().map_err(|_| XLERR_NUM)?,
+            &alae_tri.staircase_view().map_err(|_| XLERR_NUM)?,
             &ult_loss,
             tail,
             AlaeRatioWeighting::LossWeighted,

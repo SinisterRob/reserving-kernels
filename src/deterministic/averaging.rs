@@ -139,22 +139,81 @@ pub(crate) fn ratios(pairs: &[LinkPair]) -> Vec<f64> {
     pairs.iter().filter_map(|pair| pair.ratio()).collect()
 }
 
+// TwoSum recovers the rounding residual without ordering the operands.
+#[inline]
+pub(crate) fn accumulate(sum: &mut f64, correction: &mut f64, value: f64) {
+    let next = *sum + value;
+    let part = next - *sum;
+    *correction += (*sum - (next - part)) + (value - part);
+    *sum = next;
+}
+
+#[inline]
+pub(crate) fn corrected_ratio(a: f64, b: f64, ac: f64, bc: f64) -> f64 {
+    let den = b + bc;
+    let num = a + ac;
+    if !den.is_finite() || den <= 0.0 || !num.is_finite() {
+        return f64::NAN;
+    }
+    if ac == 0.0 && bc == 0.0 {
+        return num / den;
+    }
+    // With severe cancellation the low component may dominate the high one.
+    if b <= 0.0 || bc.abs() > b * f64::EPSILON.sqrt() || ac.abs() > a.abs() * f64::EPSILON.sqrt() {
+        return num / den;
+    }
+    let q = a / b;
+    if !q.is_normal() || !a.is_normal() || !b.is_normal() {
+        return num / den;
+    }
+    let residual = (-q).mul_add(b, a) + (-q).mul_add(bc, ac);
+    q + residual / b
+}
+
+/// Keep the low parts until division so all selection paths round the same way.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LinkSums {
+    numerator: f64,
+    denominator: f64,
+    num_error: f64,
+    den_error: f64,
+}
+
+impl LinkSums {
+    #[inline]
+    pub(crate) fn add(&mut self, current: f64, next: f64) {
+        accumulate(&mut self.denominator, &mut self.den_error, current);
+        accumulate(&mut self.numerator, &mut self.num_error, next);
+    }
+
+    pub(crate) fn numerator(self) -> f64 {
+        self.numerator + self.num_error
+    }
+    pub(crate) fn denominator(self) -> f64 {
+        self.denominator + self.den_error
+    }
+
+    #[inline]
+    pub(crate) fn factor(self) -> f64 {
+        corrected_ratio(
+            self.numerator,
+            self.denominator,
+            self.num_error,
+            self.den_error,
+        )
+    }
+}
+
 /// Volume-weighted factor `Σ next / Σ current` over every pair.
 ///
 /// Rows with `current == 0` contribute their `next` mass (the classical
 /// chain-ladder definition). Returns `NaN` when `Σ current <= 0`.
 pub(crate) fn volume_weighted(pairs: &[LinkPair]) -> f64 {
-    let mut numerator = 0.0;
-    let mut denominator = 0.0;
+    let mut sums = LinkSums::default();
     for pair in pairs {
-        denominator += pair.current;
-        numerator += pair.next;
+        sums.add(pair.current, pair.next);
     }
-    if denominator.is_finite() && denominator > 0.0 && numerator.is_finite() {
-        numerator / denominator
-    } else {
-        f64::NAN
-    }
+    sums.factor()
 }
 
 /// Simple (straight) average of defined individual ratios; `NaN` if none.

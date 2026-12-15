@@ -334,9 +334,8 @@ pub fn analyze(
             }
             log_likelihood += -0.5 * ((std::f64::consts::TAU * s_var).ln() + innov * innov / s_var);
 
-            let inv_s = 1.0 / s_var;
             for d in 0..dim {
-                let kd = ph[d] * inv_s;
+                let kd = ph[d] / s_var;
                 k_gain[d] = kd;
                 x[d] += kd * innov;
             }
@@ -346,29 +345,25 @@ pub fn analyze(
             //   P_new = A - ah K^T + R K K^T = P - K ph^T - ah K^T + R K K^T.
             // Updating only the upper triangle and mirroring enforces exact symmetry in a single pass
             // with zero intermediate matrix allocations.
-            let mut ph_h_sum = 0.0;
-            for &c in h_active {
-                ph_h_sum += ph[c];
-            }
+            // Form A h term by term. Collapsing the sum to ph - K(h'Ph)
+            // erases small covariances when one prior is still diffuse.
             for r in 0..dim {
-                ah[r] = ph[r] - k_gain[r] * ph_h_sum;
+                ah[r] = h_active
+                    .iter()
+                    .map(|&c| p_mat[r * dim + c] - k_gain[r] * ph[c])
+                    .sum();
             }
             for r in 0..dim {
                 let kr = k_gain[r];
-                let phr = ph[r];
-                let ahr = ah[r];
-                let r_kr = obs_var * kr;
                 let row_r = r * dim;
-                // Diagonal entry (r, r):
-                p_mat[row_r + r] += -kr * phr - ahr * kr + r_kr * kr;
-                // Off-diagonal symmetric update (r, c) and (c, r) for c > r:
-                for c in (r + 1)..dim {
+                let noise = obs_var * kr;
+                // The Joseph product is symmetric. Compute each entry once,
+                // cancelling the diffuse term before adding the small terms.
+                for c in r..dim {
                     let kc = k_gain[c];
-                    let val_rc = p_mat[row_r + c] - kr * ph[c] - ahr * kc + r_kr * kc;
-                    let val_cr = p_mat[c * dim + r] - kc * phr - ah[c] * kr + obs_var * kc * kr;
-                    let avg = f64::midpoint(val_rc, val_cr);
-                    p_mat[row_r + c] = avg;
-                    p_mat[c * dim + r] = avg;
+                    let value = (p_mat[row_r + c] - kr * ph[c]) - ah[r] * kc + noise * kc;
+                    p_mat[row_r + c] = value;
+                    p_mat[c * dim + r] = value;
                 }
             }
         }

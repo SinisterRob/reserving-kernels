@@ -187,8 +187,8 @@ pub fn analyze(
         let d_i = j_max - i;
         zeta[i * n] = incurred.get(i, 0).ln();
         for j in 1..=d_i {
-            zeta[i * n + j] = (incurred.get(i, j) / incurred.get(i, j - 1)).ln();
-            xi[i * n + j] = (paid.get(i, j) / paid.get(i, j - 1)).ln();
+            zeta[i * n + j] = super::log_ratio(incurred.get(i, j), incurred.get(i, j - 1));
+            xi[i * n + j] = super::log_ratio(paid.get(i, j), paid.get(i, j - 1));
         }
     }
 
@@ -216,7 +216,7 @@ pub fn analyze(
     };
 
     // Determine whether origin 0 still has an open case reserve at age J (I_{0,J} != P_{0,J}).
-    let closing_obs = (incurred.get(0, j_max) / paid.get(0, j_max)).ln();
+    let closing_obs = super::log_ratio(incurred.get(0, j_max), paid.get(0, j_max));
     let has_closing_bridge = closing_obs.abs() > 1e-12;
     let tau_close_sq = if has_closing_bridge {
         extrapolate_last_variance(&tau_sq, var_floor)
@@ -301,7 +301,7 @@ pub fn analyze(
         if total_v <= 0.0 {
             continue;
         }
-        let z_obs = (incurred.get(i, d_i) / paid.get(i, d_i)).ln();
+        let z_obs = super::log_ratio(incurred.get(i, d_i), paid.get(i, d_i));
         active_entries.clear();
         for k in (d_i + 1)..n {
             active_entries.push((k, -1.0)); // -Phi_k
@@ -350,15 +350,18 @@ pub fn analyze(
             continue;
         }
         let w_i = vp / (vi + vp);
-        let s_i_sq = (vi * vp) / (vi + vp);
+        // Avoid multiplying variances before dividing. Compute both
+        // weights directly so a very small paid weight survives rounding.
+        let paid_weight = vi / (vi + vp);
+        let s_i_sq = if vi <= vp { vi * w_i } else { vp * paid_weight };
         incurred_weights[i] = w_i;
 
         for k in (d_i + 1)..n {
             c_vecs[i][k] = w_i;
-            c_vecs[i][psi_offset + (k - 1)] = 1.0 - w_i;
+            c_vecs[i][psi_offset + (k - 1)] = paid_weight;
         }
         if has_closing_bridge {
-            c_vecs[i][close_idx] = 1.0 - w_i;
+            c_vecs[i][close_idx] = paid_weight;
         }
 
         let mut linear_mean = 0.0;
@@ -366,7 +369,7 @@ pub fn analyze(
             linear_mean += c_vecs[i][a] * theta_post[a];
         }
         pred_log_mean[i] =
-            w_i * incurred.get(i, d_i).ln() + (1.0 - w_i) * paid.get(i, d_i).ln() + linear_mean;
+            w_i * incurred.get(i, d_i).ln() + paid_weight * paid.get(i, d_i).ln() + linear_mean;
         let param_var = quad_form(&c_vecs[i], &v_theta, p_dim).max(0.0);
         pred_log_var[i] = s_i_sq + param_var;
     }
@@ -379,7 +382,11 @@ pub fn analyze(
 
     for i in 0..n {
         let d_i = j_max - i;
-        let ult = (pred_log_mean[i] + 0.5 * pred_log_var[i]).exp();
+        let ult = if i == 0 {
+            incurred.get(i, d_i)
+        } else {
+            (pred_log_mean[i] + 0.5 * pred_log_var[i]).exp()
+        };
         let res = ult - paid.get(i, d_i);
         let var_i = if pred_log_var[i] > 0.0 {
             ult * ult * pred_log_var[i].exp_m1()

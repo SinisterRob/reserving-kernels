@@ -351,6 +351,16 @@ pub fn fit_ptf(
     }
     let dof = n_obs - p;
 
+    // A common multiplier of the weights changes the dispersion units
+    // only. Remove it before QR, likelihood flooring and covariance work.
+    let weight_scale = w_vec.iter().copied().fold(0.0, f64::max);
+    for w in &mut w_vec {
+        *w /= weight_scale;
+        if *w == 0.0 {
+            return Err(ReservingError::NotFinite);
+        }
+    }
+
     // Rank deficiency (e.g. a parameter whose only cells were skipped) is
     // detected by the QR factorisation and reported as InvalidParameter.
     let sol = weighted_least_squares_qr(&x_flat, &y_vec, &w_vec, n_obs, p)?;
@@ -377,7 +387,11 @@ pub fn fit_ptf(
         tss += w_vec[row_idx] * dy * dy;
     }
 
-    let sigma_sq = (rss / dof as f64).max(0.0);
+    let scaled_variance = rss / dof as f64;
+    let sigma_sq = scaled_variance * weight_scale;
+    if !sigma_sq.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let sigma = sigma_sq.sqrt();
     let r_squared = if tss > 0.0 {
         (1.0 - rss / tss).clamp(0.0, 1.0)
@@ -389,7 +403,10 @@ pub fn fit_ptf(
     let aic = n_obs as f64 * rss_floor.ln() - sum_ln_w + 2.0 * p as f64;
     let bic = n_obs as f64 * rss_floor.ln() - sum_ln_w + (p as f64) * (n_obs as f64).ln();
 
-    let cov: Vec<f64> = sol.xtwx_inv.iter().map(|&v| sigma_sq * v).collect();
+    let cov: Vec<f64> = sol.xtwx_inv.iter().map(|&v| scaled_variance * v).collect();
+    if cov.iter().any(|v| !v.is_finite()) {
+        return Err(ReservingError::NotFinite);
+    }
     let coefficient_se: Vec<f64> = (0..p).map(|k| cov[k * p + k].max(0.0).sqrt()).collect();
 
     // Extract implied incremental calendar-year inflation rates iota_t for t = 1..n-1.
@@ -414,7 +431,7 @@ pub fn fit_ptf(
             for col in 0..p {
                 eta += x_cell[col] * sol.beta[col];
             }
-            let v_proc = sigma_sq / w_j;
+            let v_proc = scaled_variance / (w_j / weight_scale);
             let v_est = quad_form(&x_cell, &cov, p).max(0.0);
             let mean_var = match options.mean_mode {
                 LogNormalMeanMode::ProcessVariance => v_proc,
@@ -504,6 +521,16 @@ pub fn fit_ptf(
     } else {
         0.0
     };
+
+    if !total_reserve.is_finite()
+        || !total_cv.is_finite()
+        || ultimates
+            .iter()
+            .chain(&standard_error)
+            .any(|v| !v.is_finite())
+    {
+        return Err(ReservingError::NotFinite);
+    }
 
     Ok(PtfResult {
         param_names: schema.param_names,

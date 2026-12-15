@@ -130,6 +130,10 @@ impl Xloper12 {
         let mut units: Vec<u16> = std::iter::once(0)
             .chain(text.encode_utf16().take(XL_MAX_STRING_UNITS))
             .collect();
+        // The unit limit can split a supplementary character in half.
+        if units.last().is_some_and(|u| (0xD800..=0xDBFF).contains(u)) {
+            units.pop();
+        }
         units[0] = (units.len() - 1) as u16;
         let boxed: Box<[u16]> = units.into_boxed_slice();
         Self {
@@ -207,6 +211,24 @@ impl Xloper12 {
     }
 }
 
+/// # Safety
+/// A string must be a live, exclusively owned result of `owned_string`.
+/// Its buffer must never be accessed again after this call.
+unsafe fn free_result_string(cell: &Xloper12) {
+    if cell.kind() != XLTYPE_STR {
+        return;
+    }
+    // SAFETY: The string tag selects the UTF-16 pointer.
+    let ptr = unsafe { cell.value.string };
+    if !ptr.is_null() {
+        // SAFETY: The prefix excludes itself from the boxed slice length.
+        let total_units = usize::from(unsafe { *ptr }) + 1;
+        let slice = std::ptr::slice_from_raw_parts_mut(ptr, total_units);
+        // SAFETY: The caller transfers exclusive ownership of the original allocation.
+        drop(unsafe { Box::from_raw(slice) });
+    }
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "system" fn xlAutoFree12(result: *mut Xloper12) {
     let _ = std::panic::catch_unwind(|| {
@@ -227,19 +249,13 @@ unsafe extern "system" fn xlAutoFree12(result: *mut Xloper12) {
                 // SAFETY: The original slice allocation belongs to this result alone.
                 let cells = unsafe { Box::from_raw(cells_ptr) };
                 for cell in cells.iter() {
-                    if cell.kind() == XLTYPE_STR {
-                        // SAFETY: xltypeStr selects the owned length-prefixed UTF-16 buffer.
-                        let ptr = unsafe { cell.value.string };
-                        if !ptr.is_null() {
-                            // SAFETY: `owned_string` stored `len - 1` at `ptr[0]` in a boxed slice.
-                            let total_units = usize::from(unsafe { *ptr }) + 1;
-                            let str_slice = std::ptr::slice_from_raw_parts_mut(ptr, total_units);
-                            // SAFETY: Each string cell owns its boxed UTF-16 slice exclusively.
-                            drop(unsafe { Box::from_raw(str_slice) });
-                        }
-                    }
+                    // SAFETY: return_table allocates a distinct buffer per string cell.
+                    unsafe { free_result_string(cell) };
                 }
             }
+        } else {
+            // SAFETY: Excel transfers the standalone DLL-owned result back once.
+            unsafe { free_result_string(&result) };
         }
     });
 }
@@ -281,6 +297,10 @@ pub unsafe fn triangle(input: *const Xloper12) -> Result<Triangle, i32> {
                 return Err(cell.read_number().err().unwrap_or(XLERR_VALUE));
             } else {
                 let value = cell.read_number()?;
+                // Only an actual Excel blank can mark the end of the row.
+                if !value.is_finite() {
+                    return Err(XLERR_NUM);
+                }
                 data.push(value);
                 row_observed += 1;
             }
@@ -892,7 +912,7 @@ const FUNCTIONS: [Function; 51] = [
         signature: "QQ$",
         name: "RK.HERTIG",
         arguments: "triangle",
-        help: "Hertig (1985) log-normal stochastic reserving [ultimate, reserve, se, skewness] + total.",
+        help: "Hertig (1985) [ultimate, reserve, se, skewness]. The total row ends with portfolio CV.",
     },
     Function {
         export: "rk_xll_bayesian_odp",

@@ -127,7 +127,7 @@ impl<'a> MerzWuthrichBuilder<'a> {
 
     /// Execute the Merz–Wüthrich 1-year CDR analysis.
     pub fn run(self) -> Result<MerzWuthrichResult, ReservingError> {
-        merz_wuthrich::analyze_with_policy(&self.triangle.view(), self.policy)
+        merz_wuthrich::analyze_with_policy(&self.triangle.staircase_view()?, self.policy)
     }
 }
 
@@ -295,17 +295,21 @@ impl<'a> OdpBootstrapBuilder<'a> {
 
     /// Execute the ODP residual bootstrap simulation (full ultimate run-off).
     pub fn run(self) -> Result<OdpBootstrapResult, ReservingError> {
-        bootstrap_odp(&self.triangle.view(), self.tail, self.options)
+        bootstrap_odp(&self.triangle.staircase_view()?, self.tail, self.options)
     }
 
     /// Execute the 1-year Solvency II Claims Development Result (CDR) re-reserving ODP bootstrap.
     pub fn run_cdr(self) -> Result<OdpCdrBootstrapResult, ReservingError> {
-        bootstrap_odp_cdr(&self.triangle.view(), self.tail, self.options)
+        bootstrap_odp_cdr(&self.triangle.staircase_view()?, self.tail, self.options)
     }
 
     /// Execute the 1-year ODP re-reserving runoff simulation (`payments + closing reserve - opening reserve`).
     pub fn run_one_year_runoff(self) -> Result<OneYearRunoffResult, ReservingError> {
-        reserve_runoff::odp_one_year_runoff(&self.triangle.view(), self.tail, self.options)
+        reserve_runoff::odp_one_year_runoff(
+            &self.triangle.staircase_view()?,
+            self.tail,
+            self.options,
+        )
     }
 }
 
@@ -369,8 +373,8 @@ impl MunichChainLadderBuilder<'_> {
     /// Execute the Munich Chain Ladder projection.
     pub fn run(self) -> Result<MunichChainLadder, ReservingError> {
         munich_chain_ladder::project_with_sigma_extrapolation(
-            &self.paid.view(),
-            &self.incurred.view(),
+            &self.paid.staircase_view()?,
+            &self.incurred.staircase_view()?,
             self.paid_tail,
             self.incurred_tail,
             self.sigma_extrapolation,

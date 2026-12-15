@@ -95,9 +95,8 @@ pub struct ClarkExactAgeResult {
     /// returned parameters.
     pub max_grad_norm: f64,
     /// `true` when the optimizer reached a stationary point
-    /// (`max_grad_norm ≤ 1e-6 · (1 + |log_likelihood|)`). `false` means the
-    /// iteration cap, a failed line search, or a non-finite gradient ended the
-    /// search: treat the fit (and its standard errors) as unreliable.
+    /// (`max_grad_norm ≤ 1e-6 · sum(latest)`) away from the shape limits.
+    /// Treat a fit with `false` and its standard errors as unreliable.
     #[serde(default)]
     pub converged: bool,
     /// Latest observed cumulative losses by origin.
@@ -235,6 +234,11 @@ fn prepare_exact_age_data(
     })
 }
 
+const OMEGA_MIN: f64 = 1e-4;
+const OMEGA_MAX: f64 = 100.0;
+// Use the same distance in log space as the standard Clark optimizer.
+const LOG_BOUND_TOL: f64 = 1e-4;
+
 /// Evaluate profile ODP quasi-log-likelihood at `(ln_omega, ln_theta)`.
 fn profile_log_lik(
     data: &ExactAgeData,
@@ -245,7 +249,7 @@ fn profile_log_lik(
 ) -> f64 {
     let omega = u.exp();
     let theta = v.exp();
-    if !omega.is_finite() || !theta.is_finite() || omega <= 1e-4 || omega > 100.0 {
+    if !omega.is_finite() || !theta.is_finite() || omega <= OMEGA_MIN || omega > OMEGA_MAX {
         return f64::NEG_INFINITY;
     }
 
@@ -309,7 +313,7 @@ fn profile_log_lik_and_grad(
 ) -> (f64, f64, f64) {
     let omega = u.exp();
     let theta = v.exp();
-    if !omega.is_finite() || !theta.is_finite() || omega <= 1e-4 || omega > 100.0 {
+    if !omega.is_finite() || !theta.is_finite() || omega <= OMEGA_MIN || omega > OMEGA_MAX {
         return (f64::NEG_INFINITY, f64::NAN, f64::NAN);
     }
 
@@ -409,6 +413,12 @@ fn optimize_exact_age_params(
     let mut v = best_v;
     let mut ll = best_ll;
     let h_hess = 1e-5;
+    // The score and its derivatives are proportional to loss units. The
+    // absolute log likelihood also contains a unit-dependent additive term.
+    let scale: f64 = data.latest.iter().sum();
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(ReservingError::NotFinite);
+    }
 
     for _iter in 0..80 {
         let (ll_cur, gu, gv) = profile_log_lik_and_grad(data, exposure_weights, curve, u, v);
@@ -416,8 +426,9 @@ fn optimize_exact_age_params(
             break;
         }
         ll = ll_cur;
+        let (gu, gv) = (gu / scale, gv / scale);
         let max_grad = gu.abs().max(gv.abs());
-        if max_grad < 1e-9 || max_grad <= 1e-3 * CLARK_EXACT_REL_GRAD_TOL * (1.0 + ll.abs()) {
+        if max_grad <= 1e-3 * CLARK_EXACT_REL_GRAD_TOL {
             break;
         }
 
@@ -441,9 +452,9 @@ fn optimize_exact_age_params(
             && gv_mv.is_finite()
         {
             (
-                (gu_pu - gu_mu) / (2.0 * h_hess),
-                (gv_pv - gv_mv) / (2.0 * h_hess),
-                f64::midpoint(gv_pu - gv_mu, gu_pv - gu_mv) / (2.0 * h_hess),
+                (gu_pu - gu_mu) / (2.0 * h_hess) / scale,
+                (gv_pv - gv_mv) / (2.0 * h_hess) / scale,
+                f64::midpoint(gv_pu - gv_mu, gu_pv - gu_mv) / (2.0 * h_hess) / scale,
             )
         } else {
             (-1.0, -1.0, 0.0)
@@ -510,13 +521,17 @@ fn optimize_exact_age_params(
     } else {
         f64::INFINITY
     };
-    let converged = max_grad <= CLARK_EXACT_REL_GRAD_TOL * (1.0 + ll.abs());
+    // A flat likelihood can pass the score tolerance while the search
+    // still wants to step outside the allowed shape range.
+    let interior = u - OMEGA_MIN.ln() > LOG_BOUND_TOL && OMEGA_MAX.ln() - u > LOG_BOUND_TOL;
+    let converged =
+        interior && ll_final.is_finite() && max_grad <= CLARK_EXACT_REL_GRAD_TOL * scale;
 
     Ok((u.exp(), v.exp(), ll, max_grad, converged))
 }
 
 /// Relative gradient tolerance for [`clark_mle_exact_age`] convergence:
-/// `max |∂ℓ/∂(ln ω, ln θ)| ≤ tol · (1 + |ℓ|)`.
+/// `max |∂ℓ/∂(ln ω, ln θ)| ≤ tol · sum(latest)`.
 const CLARK_EXACT_REL_GRAD_TOL: f64 = 1e-6;
 
 /// Fit Clark (2003) Loglogistic or Weibull ODP MLE on a rectangular/asymmetric

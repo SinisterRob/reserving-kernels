@@ -281,6 +281,7 @@ pub fn asymmetric_age_grid(
     }
     let n_cells = n_origins
         .checked_mul(n_devs)
+        .filter(|&n| std::alloc::Layout::array::<f64>(n).is_ok())
         .ok_or(ReservingError::ShapeMismatch)?;
     if !origin_months.is_finite() || !dev_months.is_finite() || !first_dev_age_months.is_finite() {
         return Err(ReservingError::NotFinite);
@@ -306,12 +307,16 @@ pub fn asymmetric_age_grid(
     };
 
     let stride_ratio = origin_months / dev_months;
+    let valuation_month = ((n_origins - 1) as f64) * origin_months + latest_duration;
+    let last_age = first_dev_age_months + (n_devs - 1) as f64 * dev_months;
+    if !stride_ratio.is_finite() || !valuation_month.is_finite() || !last_age.is_finite() {
+        return Err(ReservingError::NotFinite);
+    }
     let dev_ages_months: Vec<f64> = (0..n_devs)
         .map(|j| first_dev_age_months + (j as f64) * dev_months)
         .collect();
     let origin_start_months: Vec<f64> =
         (0..n_origins).map(|i| (i as f64) * origin_months).collect();
-    let valuation_month = ((n_origins - 1) as f64) * origin_months + latest_duration;
 
     let mut origin_durations_months = Vec::with_capacity(n_origins);
     let mut observed_counts = Vec::with_capacity(n_origins);
@@ -409,7 +414,14 @@ pub fn stub_average_age_weighted(
         return Err(ReservingError::ShapeMismatch);
     }
 
-    let mut weighted_accident_time = 0.0;
+    // Normalize only earned slices. Future exposure must not affect the age.
+    let scale = exposure_weights
+        .iter()
+        .enumerate()
+        .take_while(|(k, _)| *k as f64 * slice_months < valuation_age_months)
+        .map(|(_, &w)| w)
+        .fold(0.0, f64::max);
+    let mut avg_accident_time = 0.0;
     let mut total_weight = 0.0;
     for (k, &w) in exposure_weights.iter().enumerate() {
         if !w.is_finite() {
@@ -424,16 +436,21 @@ pub fn stub_average_age_weighted(
         }
         let t_end = ((k + 1) as f64 * slice_months).min(valuation_age_months);
         let frac = (t_end - t_start) / slice_months;
-        let eff_w = w * frac;
+        if w == 0.0 {
+            continue;
+        }
+        let eff_w = (w / scale) * frac;
+        if eff_w == 0.0 {
+            continue;
+        }
         let mid_t = f64::midpoint(t_start, t_end);
-        weighted_accident_time += eff_w * mid_t;
         total_weight += eff_w;
+        avg_accident_time += (mid_t - avg_accident_time) * (eff_w / total_weight);
     }
 
     if total_weight <= 0.0 {
         return Err(ReservingError::DivideByZero("exposure_weights"));
     }
-    let avg_accident_time = weighted_accident_time / total_weight;
     Ok(valuation_age_months - avg_accident_time)
 }
 

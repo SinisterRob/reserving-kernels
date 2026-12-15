@@ -12,6 +12,37 @@ use common::{BENCH_SEED, criterion_config, observed_cells, synthetic_cumulative_
 /// Triangle sizes for the algebra sweeps: small to very large, 4× apart.
 const SIZES: [usize; 4] = [8, 32, 128, 512];
 
+/// Wide rectangular views use the observed prefix of each origin.
+fn bench_weighted_rectangular(c: &mut Criterion) {
+    let mut group = c.benchmark_group("triangle/weighted_rectangular");
+    for n_devs in [32, 128, 512] {
+        let n_origins = 64;
+        let mut data = vec![f64::NAN; n_origins * n_devs];
+        for (i, row) in data.chunks_exact_mut(n_devs).enumerate() {
+            for (j, cell) in row[..n_devs - i % 8].iter_mut().enumerate() {
+                *cell = (100 + i + j) as f64;
+            }
+        }
+        let weights = vec![1.0; data.len()];
+        let view = TriangleView {
+            n_origins,
+            n_devs,
+            data: &data,
+        };
+        group.throughput(Throughput::Elements(data.len() as u64));
+        group.bench_function(BenchmarkId::from_parameter(n_devs), |b| {
+            b.iter(|| {
+                reserving_kernels::deterministic::ldf::weighted_volume_ldfs(
+                    black_box(&view),
+                    black_box(&weights),
+                )
+                .expect("estimable links")
+            });
+        });
+    }
+    group.finish();
+}
+
 /// Benchmarks extracting the latest diagonal (one value per origin) across `SIZES`.
 fn bench_latest_diagonal(c: &mut Criterion) {
     let mut group = c.benchmark_group("triangle/latest_diagonal");
@@ -100,6 +131,7 @@ criterion_group! {
     name = benches;
     config = criterion_config();
     targets =
+        bench_weighted_rectangular,
         bench_latest_diagonal,
         bench_cumulative_to_incremental,
         bench_incremental_to_cumulative,

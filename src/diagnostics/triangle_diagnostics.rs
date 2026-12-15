@@ -170,6 +170,13 @@ pub fn development_age_by_origin(t: &TriangleView<'_>) -> Vec<usize> {
 /// observed prefix (see [`TriangleView::is_scheduled_observed`]).
 /// `latest_diagonal` has one entry per origin.
 pub fn analyze(t: &TriangleView<'_>) -> TriangleDiagnostics {
+    analyze_with_lengths(t, |i| t.observed_len(i))
+}
+
+pub(crate) fn analyze_with_lengths(
+    t: &TriangleView<'_>,
+    length: impl Fn(usize) -> usize,
+) -> TriangleDiagnostics {
     let mut latest = vec![f64::NAN; t.n_origins];
     let mut observed_count = 0usize;
     let mut missing_count = 0usize;
@@ -182,10 +189,7 @@ pub fn analyze(t: &TriangleView<'_>) -> TriangleDiagnostics {
         let mut row_observed = 0usize;
         let mut prev_val: Option<f64> = None;
         let mut row_non_monotone = false;
-        for dev in 0..t.n_devs {
-            if !t.is_scheduled_observed(origin, dev) {
-                continue;
-            }
+        for dev in 0..length(origin) {
             let value = t.get(origin, dev);
             if value.is_finite() {
                 observed_count += 1;
