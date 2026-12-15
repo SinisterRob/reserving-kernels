@@ -1,15 +1,22 @@
 # Mack Chain-Ladder in Rust: A Worked Example
 
-This note reproduces the canonical **Mack (1993)** distribution-free chain-ladder reserve and standard error calculation on the **Reinsurance Association of America (RAA, 1991)** $10 \times 10$ incurred loss triangle using [`reserving-kernels`](https://github.com/SinisterRob/reserving-kernels).
+[Chain ladder](deterministic/chain-ladder.md) gives a point estimate. How far
+might actual development depart from it? On the RAA triangle, Mack estimates
+a reserve of **52.14 million dollars** and a prediction standard error of
+**26.91 million dollars**. The error measures the scale of uncertainty.
+It gives no particular probability of exceeding the reserve.
 
-Every figure below is computed directly by the runnable example [`examples/mack_raa.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/examples/mack_raa.rs) and verified in CI by [`mack_1993_raa_matches_published_reserves_and_standard_errors`](https://github.com/SinisterRob/reserving-kernels/blob/main/tests/source_benchmarks.rs#L162-L240).
+Here we use **incurred** losses, which already include case estimates.
+The reserve in this example is the projected increase over recorded
+incurred losses. To estimate all future cash payments, you would also
+need to account for the outstanding case reserves.
 
 ---
 
 ## 1. Source Paper & Dataset
 
 - **Method:** T. Mack (1993), *"Distribution-Free Calculation of the Standard Error of Chain Ladder Reserve Estimates"*, *ASTIN Bulletin*, Vol. 23, No. 2, pp. 213–225. DOI: [`10.2143/AST.23.2.2005092`](https://doi.org/10.2143/AST.23.2.2005092).
-- **Dataset:** Reinsurance Association of America (1991), Automatic Facultative General Liability (excluding asbestos & environmental), cumulative incurred losses in **\$000s** (Mack 1993, Table 1; compiled into [`src/datasets.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/src/datasets.rs#L33-L50)).
+- **Dataset:** Reinsurance Association of America (1991), Automatic Facultative General Liability (excluding asbestos & environmental), cumulative incurred losses in **\$000s** (Mack 1993, Table 1; compiled into [`src/datasets.rs`](../../src/datasets.rs)).
 
 ### Input Triangle (`$000s`)
 
@@ -95,7 +102,18 @@ $$\hat{\sigma}_8^2 = \min\!\left(\frac{\hat{\sigma}_7^4}{\hat{\sigma}_6^2},\; \h
 
 ## 4. Reserve & Standard Error vs. Mack (1993) Table 2
 
-Per-origin MSE (Mack 1993, Theorem 3 / Eq. 7) combines process variance and parameter estimation variance; aggregate MSE (Eq. 15) adds positive cross-origin covariance from shared development factors:
+Start with the youngest row, **1990**. We have only one observation,
+2,063. Projecting to 18,402.4 leaves 16,339.4 of development. The standard
+error (SE) is 24,566.3. Divide it by the reserve and you get the coefficient
+of variation (CV), 150.3%. Uncertainty exceeds the estimate itself.
+
+![The 1990 standard error exceeds its reserve. The 1989 standard error is smaller than its reserve.](figures/mack.svg)
+
+Two things can go wrong. Future losses can vary even if we know the true
+factors, and we estimate those factors from limited data. Mack combines
+both sources in the mean squared prediction error (Eq. 7). Its square
+root is the SE. Several years rely on the same estimated factors, so
+the portfolio calculation also includes their covariance (Eq. 15).
 
 | Origin | Latest | Ultimate | Reserve (`reserving-kernels`) | Mack SE (`reserving-kernels`) | CV | Mack (1993) Table 2 Reserve | Mack (1993) Table 2 SE |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -117,20 +135,20 @@ Notice that $\sqrt{\sum_i \text{SE}_i^2} = 26{,}160.18 < 26{,}909.01$: ignoring 
 
 ## 5. Going Further on the Same Triangle
 
-Running Mack (1994) assumption diagnostics and Merz–Wüthrich (2008) 1-year Claims Development Result (Solvency II) on the same RAA triangle (included in [`examples/mack_raa.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/examples/mack_raa.rs)):
+Running Mack (1994) assumption diagnostics and Merz–Wüthrich (2008) 1-year Claims Development Result (Solvency II) on the same RAA triangle (included in [`examples/mack_raa.rs`](../../examples/mack_raa.rs)):
 
 | Diagnostic / Model | Result on RAA | Interpretation |
 | --- | --- | --- |
 | **Mack (1994) Adjacent-Factor Correlation** | $T = +0.0696$, two-sided $p = 0.7128$ | No statistically significant serial correlation between consecutive link ratios. |
 | **Mack (1994) Calendar-Year Effect Test** | $Z = +14.0000$, two-sided $p = 0.5727$ | No statistically significant calendar-diagonal shock pattern. |
-| **Merz–Wüthrich (2008) 1-Year CDR SE** | `25,181.95` (`93.6%` of ultimate Mack SE) | Most reserve uncertainty resolves in the next 12 months, dominated by origin 1990 developing from age 1 to 2. |
+| **Merz–Wüthrich (2008) 1-Year CDR SE** | `25,181.95` (`93.6%` of ultimate Mack SE) | The one-year SE is already close to the ultimate SE. The percentage compares standard errors, not the fraction of variance resolved. |
 
 ---
 
 ## 6. Traceability & Verification
 
-- **Implementation:** [`src/mack.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/src/mack.rs) (Mack 1993 Eq. 7 & Eq. 15; Mack 1999 Eq. 4 stochastic tail)
-- **Built-in Dataset:** [`src/datasets.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/src/datasets.rs#L33-L50) (`datasets::raa()`)
-- **Runnable Example:** [`examples/mack_raa.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/examples/mack_raa.rs)
-- **Automated Parity Test:** [`tests/source_benchmarks.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/tests/source_benchmarks.rs#L162-L240) (`mack_1993_raa_matches_published_reserves_and_standard_errors`)
-- **Full Literature Map:** [`docs/SOURCES.md`](https://github.com/SinisterRob/reserving-kernels/blob/main/docs/SOURCES.md)
+- **Implementation:** [`src/stochastic/mack.rs`](../../src/stochastic/mack.rs) (Mack 1993 Eq. 7 & Eq. 15; Mack 1999 Eq. 4 stochastic tail)
+- **Built-in Dataset:** [`src/datasets.rs`](../../src/datasets.rs) (`datasets::raa()`)
+- **Runnable Example:** [`examples/mack_raa.rs`](../../examples/mack_raa.rs)
+- **Automated Parity Test:** [`tests/source_benchmarks.rs`](../../tests/source_benchmarks.rs) (`mack_1993_raa_matches_published_reserves_and_standard_errors`)
+- **Full Literature Map:** [`docs/SOURCES.md`](../../docs/SOURCES.md)

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 288" font-family="DejaVu Sans, Arial, sans-serif" role="img">
+<title>How much premium enters the ratio?</title>
+<rect width="760" height="288" fill="#f5f8fb" rx="12"/>
+<text x="22" y="34" font-size="23" fill="#122c43" font-weight="700">How much premium enters the ratio?</text>
+<text x="22" y="61" font-size="16" fill="#405266" font-weight="500">Thousands of dollars   ·   Navy = used premium   ·   Teal = remaining premium</text>
+<text x="22" y="105" font-size="16" fill="#19334b" font-weight="600">2023</text>
+<rect x="202" y="84" width="316.80" height="30" fill="#28496b"/>
+<text x="211" y="105" font-size="16" fill="white" font-weight="600">360</text>
+<rect x="518.8" y="84" width="0.00" height="30" fill="#08776c"/>
+<text x="527.8" y="105" font-size="17" fill="#19334b" font-weight="700">360</text>
+<text x="22" y="161" font-size="16" fill="#19334b" font-weight="600">2024</text>
+<rect x="202" y="140" width="352.00" height="30" fill="#28496b"/>
+<text x="211" y="161" font-size="16" fill="white" font-weight="600">400</text>
+<rect x="554" y="140" width="88.00" height="30" fill="#08776c"/>
+<text x="563" y="161" font-size="16" fill="white" font-weight="600">100</text>
+<text x="651" y="161" font-size="17" fill="#19334b" font-weight="700">500</text>
+<text x="22" y="217" font-size="16" fill="#19334b" font-weight="600">2025</text>
+<rect x="202" y="196" width="211.20" height="30" fill="#28496b"/>
+<text x="211" y="217" font-size="16" fill="white" font-weight="600">240</text>
+<rect x="413.2" y="196" width="184.80" height="30" fill="#08776c"/>
+<text x="422.2" y="217" font-size="16" fill="white" font-weight="600">210</text>
+<text x="607" y="217" font-size="17" fill="#19334b" font-weight="700">450</text>
+</svg>

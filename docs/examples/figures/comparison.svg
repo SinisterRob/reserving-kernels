@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 344" font-family="DejaVu Sans, Arial, sans-serif" role="img">
+<title>Unpaid losses by accident year</title>
+<rect width="760" height="344" fill="#f5f8fb" rx="12"/>
+<text x="22" y="34" font-size="23" fill="#122c43" font-weight="700">Unpaid losses by accident year</text>
+<text x="22" y="61" font-size="16" fill="#405266" font-weight="500">Thousands of dollars   ·   Blue = 2024   ·   Teal = 2025   ·   2023 is fully paid</text>
+<text x="22" y="105" font-size="16" fill="#19334b" font-weight="600">Chain ladder</text>
+<rect x="202" y="84" width="167.89" height="30" fill="#28496b"/>
+<text x="211" y="105" font-size="16" fill="white" font-weight="600">72.5</text>
+<rect x="369.89473684210526" y="84" width="243.16" height="30" fill="#08776c"/>
+<text x="378.89473684210526" y="105" font-size="16" fill="white" font-weight="600">105</text>
+<text x="622.0526315789474" y="105" font-size="17" fill="#19334b" font-weight="700">177.5</text>
+<text x="22" y="161" font-size="16" fill="#19334b" font-weight="600">BF</text>
+<rect x="202" y="140" width="138.95" height="30" fill="#28496b"/>
+<text x="211" y="161" font-size="16" fill="white" font-weight="600">60</text>
+<rect x="340.9473684210526" y="140" width="291.79" height="30" fill="#08776c"/>
+<text x="349.9473684210526" y="161" font-size="16" fill="white" font-weight="600">126</text>
+<text x="641.7368421052631" y="161" font-size="17" fill="#19334b" font-weight="700">186</text>
+<text x="22" y="217" font-size="16" fill="#19334b" font-weight="600">Benktander</text>
+<rect x="202" y="196" width="162.11" height="30" fill="#28496b"/>
+<text x="211" y="217" font-size="16" fill="white" font-weight="600">70</text>
+<rect x="364.10526315789474" y="196" width="265.85" height="30" fill="#08776c"/>
+<text x="373.10526315789474" y="217" font-size="16" fill="white" font-weight="600">114.8</text>
+<text x="638.9578947368421" y="217" font-size="17" fill="#19334b" font-weight="700">184.8</text>
+<text x="22" y="273" font-size="16" fill="#19334b" font-weight="600">Cape Cod</text>
+<rect x="202" y="252" width="141.26" height="30" fill="#28496b"/>
+<text x="211" y="273" font-size="16" fill="white" font-weight="600">61</text>
+<rect x="343.2631578947369" y="252" width="296.65" height="30" fill="#08776c"/>
+<text x="352.2631578947369" y="273" font-size="16" fill="white" font-weight="600">128.1</text>
+<text x="648.9157894736843" y="273" font-size="17" fill="#19334b" font-weight="700">189.1</text>
+</svg>

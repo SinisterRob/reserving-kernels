@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 344" font-family="DejaVu Sans, Arial, sans-serif" role="img">
+<title>Reserve and standard error by origin</title>
+<rect width="760" height="344" fill="#f5f8fb" rx="12"/>
+<text x="22" y="34" font-size="23" fill="#122c43" font-weight="700">Reserve and standard error by origin</text>
+<text x="22" y="61" font-size="16" fill="#405266" font-weight="500">RAA incurred losses in thousands   ·   Navy = reserve   ·   Teal = standard error</text>
+<text x="22" y="105" font-size="16" fill="#19334b" font-weight="600">1989 reserve</text>
+<rect x="202" y="84" width="187.44" height="30" fill="#28496b"/>
+<text x="398.44" y="105" font-size="17" fill="#19334b" font-weight="700">10650</text>
+<text x="22" y="161" font-size="16" fill="#19334b" font-weight="600">1989 SE</text>
+<rect x="202" y="140" width="111.46" height="30" fill="#08776c"/>
+<text x="322.46432" y="161" font-size="17" fill="#19334b" font-weight="700">6333.2</text>
+<text x="22" y="217" font-size="16" fill="#19334b" font-weight="600">1990 reserve</text>
+<rect x="202" y="196" width="287.57" height="30" fill="#28496b"/>
+<text x="498.57344" y="217" font-size="17" fill="#19334b" font-weight="700">16339.4</text>
+<text x="22" y="273" font-size="16" fill="#19334b" font-weight="600">1990 SE</text>
+<rect x="202" y="252" width="432.37" height="30" fill="#08776c"/>
+<text x="643.36688" y="273" font-size="17" fill="#19334b" font-weight="700">24566.3</text>
+</svg>

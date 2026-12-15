@@ -1,8 +1,36 @@
 # One-year reserve capital
 
-This worked example measures the undiscounted one-year reserve risk of two existing paid-loss cohorts. It uses the Merz–Wüthrich 2008 9×9 paid triangle with an England–Verrall ODP bootstrap and the Taylor–Ashe GenIns 10×10 paid triangle with normal Mack runoff. The example treats both as illustrative portfolios in a common currency unit and uses fixed 1.0 tails. The public data and methods are described in [Sources](../SOURCES.md).
+Suppose we set aside 100 for existing claims. Over the next year we pay
+30 and revise the remaining reserve to 78. The new estimate of total cost
+is 30 + 78 = 108. We are **8 worse off** than expected.
 
-For each line and trial, the model advances the observed triangle by one calendar diagonal and refits volume-weighted development factors to estimate the closing reserve. Positive adverse development equals simulated year-one payments plus re-estimated closing reserves minus the opening reserve. For ODP, the example reverses the sign of the kernel's favorable-positive CDR. Payment fields represent incremental development on the input basis. Use cumulative paid triangles for cash-flow interpretation.
+| Opening reserve | Paid this year | Closing reserve | Adverse development |
+| ---: | ---: | ---: | ---: |
+| 100 | 30 | 70 | 0 |
+| 100 | 30 | 78 | +8 |
+| 100 | 30 | 65 | −5 |
+
+The payments are identical in all three scenarios. The question is how
+much our view of total cost changes after another year of information.
+These small numbers illustrate the arithmetic. The simulation below uses
+two published triangles.
+
+## Follow one simulated year
+
+1. Start with two paid triangles in a common currency. Use the Merz–Wüthrich
+   9×9 data with the England–Verrall overdispersed Poisson (ODP) bootstrap
+   and the Taylor–Ashe GenIns 10×10 data with normal Mack runoff.
+2. Simulate one new calendar diagonal for each line. The increments on
+   that diagonal are the year's payments.
+3. Refit volume-weighted factors with a fixed tail of 1.0 to estimate the
+   closing reserves. Add payments and closing reserves, then subtract
+   opening reserves. Positive values mean deterioration. This reverses the
+   ODP kernel's favorable-positive Claims Development Result (CDR).
+4. Pair the two lines' outcomes at different levels of dependence. When
+   bad years tend to coincide, how much larger are the worst portfolio losses?
+
+See [Sources](../SOURCES.md) for the datasets and methods. The calculation
+uses undiscounted payments and excludes new business.
 
 ## Run and reproduce
 
@@ -19,13 +47,24 @@ python3 scripts/verify-one-year-capital.py portfolio.json cash_flows.csv \
 
 Both models use 4,096 accepted trials and require zero failures. The seeds are 42 for ODP, 43 for Mack, and 44 for Iman–Conover reordering. Iman–Conover ranks each line by adverse development and uses the same permutation for payments and closing reserve. The JSON includes allocations and their line order. The CSV contains one row per trial and line with the original source trial and portfolio tail weight.
 
-## Validation evidence
+## What changes when bad years coincide?
+
+Spearman correlation measures how closely the two lines rank their bad
+years together. The 99% tail value at risk (TVaR) averages adverse
+development in the worst 1% of portfolio outcomes. Capital above mean
+subtracts average adverse development across *all* trials from that tail average.
 
 | Target Spearman | Achieved Spearman | 99% portfolio TVaR | Capital above mean |
 | ---: | ---: | ---: | ---: |
 | 0.00 | 0.004269 | 4,845,071.80 | 4,877,976.24 |
 | 0.60 | 0.602850 | 5,006,802.70 | 5,039,707.14 |
 | 0.85 | 0.849988 | 5,063,244.04 | 5,096,148.49 |
+
+Moving from target correlation 0 to 0.85 adds **218,172.24** to tail
+losses. At the default target of 0.60, capital exceeds TVaR because the
+mean adverse development is negative, approximately −32,904.44.
+
+## Reconcile the outputs
 
 Opening reserves were 2,237,826.11 for Merz–Wüthrich and 18,680,855.61 for GenIns. At the default dependence target the Euler capital contributions were 188,247.28 and 4,851,459.87. The verifier compared all 8,192 JSON and CSV records, matched each complete source record across the dependence sweep, and independently calculated the rank correlations, fractional empirical tail weights, and capital allocations. The largest cash-flow reconciliation residual was 1.86 × 10⁻⁹. Two runs of the default JSON example matched byte for byte on the validation host.
 

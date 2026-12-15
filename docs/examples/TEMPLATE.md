@@ -3,7 +3,7 @@
 <!-- Copy into a family directory. Replace all prompts, including the Rust
 example. Keep enough detail to reproduce the estimate without running code. -->
 
-## Question
+<!-- Open with the decision, one concrete number and the takeaway. -->
 
 What quantity are we estimating, at what valuation date and over what
 horizon? Name the decision this estimate informs.
@@ -21,7 +21,10 @@ losses are paid or incurred, incremental or cumulative. Distinguish missing
 cells from zeros. Include the full small input or link a versioned fixture
 and explain every transformation. Label synthetic data.
 
-## Calculation
+## <Walk through one decision in plain language>
+
+<!-- Use a figure when it reveals a pattern. Label units and values, add
+alt text and keep the arithmetic in the text for readers without images. -->
 
 Define symbols and index sets alongside each equation. Work through one
 origin or one iteration numerically. Show intermediate selections and
@@ -38,6 +41,12 @@ explain the sampling unit, dependence, seed and trial count.
 Keep full precision until display. For a rounded reference use half the
 last displayed unit where appropriate. For random estimates justify error
 bounds or check an analytical invariant.
+
+## Interpretation and limitations
+
+Translate the result back into portfolio units. Explain the main driver,
+a plausible failure mode and a diagnostic or sensitivity check. Distinguish
+the point estimate from any uncertainty measure.
 
 ## Executable check
 
@@ -60,14 +69,8 @@ fn main() -> Result<(), ReservingError> {
 }
 ```
 
-## Interpretation and limitations
-
-Translate the result back into portfolio units. Explain the main driver,
-a plausible failure mode and a diagnostic or sensitivity check. Distinguish
-the point estimate from any uncertainty measure.
-
 ## References
 
 Cite the original paper with page, equation or table where available.
 Separate method, data and benchmark provenance. Link the relevant entry
-in [the source map](../../SOURCES.md) and a related vignette.
+in [the source map](../SOURCES.md) (adjust the relative path after copying) and a related vignette.

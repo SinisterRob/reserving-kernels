@@ -1,16 +1,8 @@
 # Chain ladder with volume-weighted factors
 
-## Question
+At year-end 2025 we have paid 120 on claims from that year. How much more will we pay? Chain ladder uses the pace of payments in older years to project **105 more**, bringing the 2025 total to **225**. Amounts are in thousands of dollars.
 
-How much remains unpaid at year-end 2025 if recent accident years follow
-the payment pattern of older years?
-
-## Assumptions
-
-Payment timing and business mix are stable. Claims are fully paid by 36
-months, so the tail factor is one. We use all available matched pairs.
-
-## Data
+## Read the triangle
 
 Synthetic cumulative paid losses in thousands of dollars. Blanks are future
 observations. Each row ends at the valuation date.
@@ -21,10 +13,15 @@ observations. Each row ends at the valuation date.
 | 2024 | 200 | 290 | |
 | 2025 | 120 | | |
 
-## Calculation
+Read across a row to follow one accident year. The last filled loss cells give
+the cumulative amounts paid so far, 200 + 290 + 120 = **610**.
 
-For each age $j$, let $P_j$ contain years observed at both ages. Divide
-the paired column totals to estimate the factor
+Payment timing and business mix are stable. Claims are fully paid by 36
+months, so the tail factor is one. We use all available matched pairs.
+
+## Estimate the two development factors
+
+Compare only years with payments recorded at both ages. Let $C_{i,j}$ be cumulative paid for year $i$ at age $j$, and $P_j$ the set of paired years. The factor is the ratio of their column totals.
 
 $$f_j = \frac{\sum_{i\in P_j} C_{i,j+1}}{\sum_{i\in P_j} C_{i,j}}.$$
 
@@ -32,10 +29,15 @@ The first factor is $(160+290)/(100+200)=1.5$. Including 2025 in the
 denominator would count its exposure without a corresponding payment at
 24 months. Only 2023 informs the last factor, $200/160=1.25$.
 
-Multiply the latest paid amount by all remaining factors. For 2025 this
-gives $120 \times 1.5 \times 1.25=225$, leaving $225-120=105$ unpaid.
+## From 120 paid to 225 ultimate
 
-## Expected results
+The first 12 months are observed. At 24 months we project 120 × 1.5 = 180. At 36 months we project 180 × 1.25 = 225. The two future payments are 60 and 45. Adding 180 and 225 would count earlier payments twice.
+
+![The 2025 cumulative total grows from 120 to 180 to 225.](../figures/development.svg)
+
+For 2024 only the last factor remains. Its ultimate is 290 × 1.25 = 362.5, leaving 72.5 unpaid. The 2023 row has reached 36 months, so its reserve is zero.
+
+## Reconcile the three years
 
 | Year | Latest paid | Ultimate | Unpaid |
 | --- | ---: | ---: | ---: |
@@ -44,7 +46,18 @@ gives $120 \times 1.5 \times 1.25=225$, leaving $225-120=105$ unpaid.
 | 2025 | 120 | 225 | 105 |
 | Total | 610 | 787.5 | 177.5 |
 
-## Executable check
+## What drives the estimate?
+
+The estimated unpaid amount is \$177,500. The youngest year contributes
+\$105,000 because it still has two development periods ahead. A change in
+settlement speed could distort both factors. Review the single mature
+year before relying on its last factor. This projection gives no range
+of possible outcomes.
+
+## Check the arithmetic in Rust
+
+Run `cargo test --doc --all-features vignettes::chain_ladder` from the crate root. A passing test confirms the figures asserted below.
+
 
 All factors and outputs here are exactly representable in binary.
 
@@ -65,15 +78,9 @@ fn main() -> Result<(), ReservingError> {
 }
 ```
 
-## Interpretation and limitations
-
-The estimated unpaid amount is $177,500. The youngest year contributes
-$105,000 because it still has two development periods ahead. A change in
-settlement speed could distort both factors. Review the single mature
-year before relying on its last factor. This projection gives no range
-of possible outcomes.
-
 ## References
 
 See [Mack on the RAA triangle](../mack-chain-ladder-raa.md) for the same
 factor calculation with a standard error estimate and the Mack (1993) citation.
+
+[What if pricing expected larger losses?](bornhuetter-ferguson.md)

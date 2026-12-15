@@ -1,24 +1,24 @@
 # Reserving vignettes
 
-Start with the three-year paid triangle to learn the arithmetic. Then move
-to the RAA data to examine uncertainty.
+At the end of 2025, an insurer has paid **610,000 dollars** across three
+accident years. How much more should it expect to pay?
 
-| Actuarial method | Data | Verification |
-| --- | --- | --- |
-| [Volume-weighted chain ladder](deterministic/chain-ladder.md) | Synthetic paid triangle | Doctest checks each origin and totals |
-| [Bornhuetter–Ferguson](deterministic/bornhuetter-ferguson.md) | Paid triangle and 60% pricing ratio | Prior and projected losses |
-| [Benktander](deterministic/benktander.md) | Same 60% prior | First update matches BF, second checked by origin |
-| [Cape Cod](deterministic/cape-cod.md) | Paid triangle and earned premiums | Used premiums, fitted ratio and change from BF |
-| [Mack chain ladder](mack-chain-ladder-raa.md) | RAA incurred triangle | Doctest checks reserve and standard error to published display precision |
+The first four walkthroughs use the same synthetic claims. Read them in
+order to see how each method answers that question, or open any one for a
+self-contained example. You can follow the arithmetic without Rust.
 
-## Portfolio walkthroughs
+1. [Chain ladder](deterministic/chain-ladder.md) uses older years to project the next payment.
+2. [Bornhuetter–Ferguson (BF)](deterministic/bornhuetter-ferguson.md) brings in the pricing team's original estimate.
+3. [Benktander](deterministic/benktander.md) feeds the BF estimate back into the calculation.
+4. [Cape Cod](deterministic/cape-cod.md) estimates a loss ratio from the portfolio itself.
 
-[One-year reserve capital](one-year-reserve-capital.md) combines several
-methods. CI reconciles its exported JSON and CSV separately.
+## Why do the reserves differ?
 
-## Comparing estimates
+**Ultimate** means the total we expect to pay over the life of the claims.
+Subtract payments to date and we have the **reserve**. The chart and table
+show reserves in thousands of dollars.
 
-The four deterministic examples share the same paid losses. Compare unpaid amounts in thousands of dollars.
+![Four portfolio reserves range from 177.5 to 189.1. The 2024 and 2025 components move in opposite directions.](figures/comparison.svg)
 
 | Method | 2023 | 2024 | 2025 | Total |
 | --- | ---: | ---: | ---: | ---: |
@@ -26,6 +26,21 @@ The four deterministic examples share the same paid losses. Compare unpaid amoun
 | Bornhuetter–Ferguson | 0 | 60 | 126 | 186 |
 | Benktander | 0 | 70 | 114.8 | 184.8 |
 | Cape Cod | 0 | 61 | 128.1 | 189.1 |
+
+Follow **2025** first. Chain ladder turns 120 paid into 225 ultimate,
+leaving 105 unpaid. BF starts from a higher pricing estimate and allows
+126 for future payments. That adds 21 to the youngest year's reserve.
+Why does the portfolio rise by only 8.5? The 2024 estimate falls by 12.5.
+
+## How uncertain is the estimate?
+
+These walkthroughs use different datasets. Their amounts aren't comparable
+with the three-year example above.
+
+- [Mack chain ladder](mack-chain-ladder-raa.md) estimates the prediction error over the remaining life of the claims.
+- [One-year reserve capital](one-year-reserve-capital.md) follows payments and reserve revisions through the next year across two lines of business.
+
+## For contributors
 
 Use [the source map](../SOURCES.md) to identify further methods. Count one
 page per distinct actuarial calculation or diagnostic. Keep equivalent API

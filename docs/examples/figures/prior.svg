@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 232" font-family="DejaVu Sans, Arial, sans-serif" role="img">
+<title>Where the 24 shortfall goes</title>
+<rect width="760" height="232" fill="#f5f8fb" rx="12"/>
+<text x="22" y="34" font-size="23" fill="#122c43" font-weight="700">Where the 24 shortfall goes</text>
+<text x="22" y="61" font-size="16" fill="#405266" font-weight="500">2025 losses in thousands   ·   Navy = paid by now   ·   Teal = future payments</text>
+<text x="22" y="105" font-size="16" fill="#19334b" font-weight="600">Pricing plan</text>
+<rect x="202" y="84" width="234.67" height="30" fill="#28496b"/>
+<text x="211" y="105" font-size="16" fill="white" font-weight="600">144</text>
+<rect x="436.66666666666663" y="84" width="205.33" height="30" fill="#08776c"/>
+<text x="445.66666666666663" y="105" font-size="16" fill="white" font-weight="600">126</text>
+<text x="651" y="105" font-size="17" fill="#19334b" font-weight="700">270</text>
+<text x="22" y="161" font-size="16" fill="#19334b" font-weight="600">BF projection</text>
+<rect x="202" y="140" width="195.56" height="30" fill="#28496b"/>
+<text x="211" y="161" font-size="16" fill="white" font-weight="600">120</text>
+<rect x="397.55555555555554" y="140" width="205.33" height="30" fill="#08776c"/>
+<text x="406.55555555555554" y="161" font-size="16" fill="white" font-weight="600">126</text>
+<text x="611.8888888888889" y="161" font-size="17" fill="#19334b" font-weight="700">246</text>
+</svg>
