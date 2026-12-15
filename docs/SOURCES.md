@@ -26,115 +26,601 @@
 
 ## 1. Loss Development & Deterministic Point Estimators
 
-| Source & Citation | Implementation & Formulation | Verification Benchmark |
-| :--- | :--- | :--- |
-| **Bornhuetter & Ferguson (1972)**<br>R. L. Bornhuetter & R. E. Ferguson, *"The Actuary and IBNR"*, *Proceedings of the Casualty Actuarial Society (PCAS)*, Vol. LIX (1972), pp. 181–195. | [`src/deterministic/bf.rs`](../src/deterministic/bf.rs)<br>$`R_i = (1 - \text{CDF}_{d_i}^{-1}) E_i`$, $`U_i = C_{i,d_i} + R_i`$ | Friedland (2010) US Industry Auto 10×10<br>Exact reduction to Chain Ladder when $`E_i = U_i^{\text{CL}}`$ |
-| **Benktander (1976) / Hovinen (1981) / Mack (2000)**<br>G. Benktander, *"An Approach to Credibility in Calculating IBNR for Casualty Excess Reinsurance"*, *Actuarial Review* (1976).<br>E. Hovinen, *"Additive and Continuous IBNR"*, *ASTIN Colloquium* (1981).<br>T. Mack, *"Credible Claims Reserve: The Benktander Method"*, *ASTIN Bulletin*, Vol. 30, No. 2 (2000), pp. 333–347. | [`src/deterministic/benktander.rs`](../src/deterministic/benktander.rs)<br>Theorem 1 closed-form $`m`$-iteration recursion $`U_i^{(m)} = (1 - q_i^m) U_i^{\text{CL}} + q_i^m E_i`$; Theorem 3 CL/BF reserve credibility weight $`c_i^* = p_i / (p_i + t_i)`$ (`mack_optimal_credibility`) and equivalent CL/a priori ultimate weight $`Z_i^* = p_i + (1 - p_i) c_i^*`$ (`mack_optimal_ultimate_credibility`) | *Analytical identity* (`benktander::tests`): BF ($`m = 1`$), Benktander ($`m = 2`$), CL ($`m \to \infty`$), and CL/BF vs. CL/a priori blend equivalence<br>*Published reproduction* (`source_benchmarks::friedland_2010_*`): Friedland (2010) US Industry Auto 10×10 |
-| **Bühlmann (1983) / Stanard (1985)**<br>J. N. Stanard, *"A Simulation Test of Prediction Errors of Loss Reserve Estimation Techniques"*, *PCAS*, Vol. LXXII (1985), pp. 124–148. | [`src/deterministic/cape_cod.rs`](../src/deterministic/cape_cod.rs), [`src/diagnostics/cape_cod_diagnostics.rs`](../src/diagnostics/cape_cod_diagnostics.rs)<br>Used-up premium $`P_i \cdot p_{d_i}`$, $`\text{ELR} = \sum C_{i,d_i} / \sum (P_i p_{d_i})`$, leave-one-out leverage & Herfindahl concentration | *Published reproduction*: Friedland (2010) US Industry Auto 10×10 |
-| **Brosius (1993)**<br>E. Brosius, *"Loss Development Using Credibility"*, Casualty Actuarial Society Study Note (1993). | [`src/deterministic/brosius.rs`](../src/deterministic/brosius.rs)<br>Two-pass centered OLS $`C_{i,j+1} = a_j + b_j C_{i,j}`$ and credibility weight $`Z_j = b_j \bar{x}_j / \bar{y}_j`$ | *Analytical identity*: Exact OLS & column-sum reproduction tests |
-| **Quarg & Mack (2004 / 2008)**<br>G. Quarg & T. Mack, *"Munich Chain Ladder: A Reserving Method that Reduces the Gap between IBNR Projections Based on Paid Losses and IBNR Projections Based on Incurred Losses"*, *Blätter der DGVFM*, Vol. 26, No. 4 (2004), pp. 597–630; English reprint in *Variance*, Vol. 2, No. 2 (2008), pp. 266–299. | [`src/deterministic/munich_chain_ladder.rs`](../src/deterministic/munich_chain_ladder.rs)<br>Paid/Incurred ratios $`q_k, q_k^{-1}`$, conditional scales $`\tau_k^P, \tau_k^I`$, residual slopes $`\lambda^P, \lambda^I`$, bivariate recursive projection | *Published reproduction* (`source_benchmarks::quarg_mack_2004_and_sherman_1984_tail_benchmarks`, `munich_chain_ladder::tests`): Quarg & Mack (2004) 7×7 ($`\lambda^P = 0.6360`$, $`\lambda^I = 0.4362`$, >90% gap reduction on youngest origin)<br>*Smoke check*: Friedland US Industry Auto positivity |
-| **Friedland (2010)**<br>J. Friedland, *Estimating Unpaid Claims Using Basic Techniques*, Casualty Actuarial Society (2010), Ch. 7–10, 12–13. | [`src/deterministic/ldf.rs`](../src/deterministic/ldf.rs), [`src/deterministic/chain_ladder.rs`](../src/deterministic/chain_ladder.rs), [`src/deterministic/bf.rs`](../src/deterministic/bf.rs), [`src/deterministic/cape_cod.rs`](../src/deterministic/cape_cod.rs), [`src/deterministic/benktander.rs`](../src/deterministic/benktander.rs), [`src/deterministic/case_outstanding.rs`](../src/deterministic/case_outstanding.rs), [`src/deterministic/incremental_additive.rs`](../src/deterministic/incremental_additive.rs), [`src/diagnostics/paid_incurred_reconciliation.rs`](../src/diagnostics/paid_incurred_reconciliation.rs) | *Published reproduction*: US Industry Auto 10×10 Paid, Reported, and Earned Premium triangles |
+### Bornhuetter & Ferguson (1972)
+
+R. L. Bornhuetter & R. E. Ferguson, *"The Actuary and IBNR"*, *Proceedings of the Casualty Actuarial Society (PCAS)*, Vol. LIX (1972), pp. 181–195.
+
+**Implementation** · [`src/deterministic/bf.rs`](../src/deterministic/bf.rs)
+
+**Formulation** · $`R_i = (1 - \text{CDF}_{d_i}^{-1}) E_i`$, $`U_i = C_{i,d_i} + R_i`$
+
+**Verification**
+
+- Friedland (2010) US Industry Auto 10×10
+- Exact reduction to Chain Ladder when $`E_i = U_i^{\text{CL}}`$
+
+### Benktander (1976) / Hovinen (1981) / Mack (2000)
+
+- G. Benktander, *"An Approach to Credibility in Calculating IBNR for Casualty Excess Reinsurance"*, *Actuarial Review* (1976).
+- E. Hovinen, *"Additive and Continuous IBNR"*, *ASTIN Colloquium* (1981).
+- T. Mack, *"Credible Claims Reserve: The Benktander Method"*, *ASTIN Bulletin*, Vol. 30, No. 2 (2000), pp. 333–347.
+
+**Implementation** · [`src/deterministic/benktander.rs`](../src/deterministic/benktander.rs)
+
+**Formulation** · Theorem 1 closed-form $`m`$-iteration recursion $`U_i^{(m)} = (1 - q_i^m) U_i^{\text{CL}} + q_i^m E_i`$; Theorem 3 CL/BF reserve credibility weight $`c_i^* = p_i / (p_i + t_i)`$ (`mack_optimal_credibility`) and equivalent CL/a priori ultimate weight $`Z_i^* = p_i + (1 - p_i) c_i^*`$ (`mack_optimal_ultimate_credibility`)
+
+**Verification**
+
+- *Analytical identity* (`benktander::tests`): BF ($`m = 1`$), Benktander ($`m = 2`$), CL ($`m \to \infty`$), and CL/BF vs. CL/a priori blend equivalence
+- *Published reproduction* (`source_benchmarks::friedland_2010_*`): Friedland (2010) US Industry Auto 10×10
+
+### Bühlmann (1983) / Stanard (1985)
+
+J. N. Stanard, *"A Simulation Test of Prediction Errors of Loss Reserve Estimation Techniques"*, *PCAS*, Vol. LXXII (1985), pp. 124–148.
+
+**Implementation** · [`src/deterministic/cape_cod.rs`](../src/deterministic/cape_cod.rs), [`src/diagnostics/cape_cod_diagnostics.rs`](../src/diagnostics/cape_cod_diagnostics.rs)
+
+**Formulation** · Used-up premium $`P_i \cdot p_{d_i}`$, $`\text{ELR} = \sum C_{i,d_i} / \sum (P_i p_{d_i})`$, leave-one-out leverage & Herfindahl concentration
+
+**Verification** · *Published reproduction*: Friedland (2010) US Industry Auto 10×10
+
+### Brosius (1993)
+
+E. Brosius, *"Loss Development Using Credibility"*, Casualty Actuarial Society Study Note (1993).
+
+**Implementation** · [`src/deterministic/brosius.rs`](../src/deterministic/brosius.rs)
+
+**Formulation** · Two-pass centered OLS $`C_{i,j+1} = a_j + b_j C_{i,j}`$ and credibility weight $`Z_j = b_j \bar{x}_j / \bar{y}_j`$
+
+**Verification** · *Analytical identity*: Exact OLS & column-sum reproduction tests
+
+### Quarg & Mack (2004 / 2008)
+
+G. Quarg & T. Mack, *"Munich Chain Ladder: A Reserving Method that Reduces the Gap between IBNR Projections Based on Paid Losses and IBNR Projections Based on Incurred Losses"*, *Blätter der DGVFM*, Vol. 26, No. 4 (2004), pp. 597–630; English reprint in *Variance*, Vol. 2, No. 2 (2008), pp. 266–299.
+
+**Implementation** · [`src/deterministic/munich_chain_ladder.rs`](../src/deterministic/munich_chain_ladder.rs)
+
+**Formulation** · Paid/Incurred ratios $`q_k, q_k^{-1}`$, conditional scales $`\tau_k^P, \tau_k^I`$, residual slopes $`\lambda^P, \lambda^I`$, bivariate recursive projection
+
+**Verification**
+
+- *Published reproduction* (`source_benchmarks::quarg_mack_2004_and_sherman_1984_tail_benchmarks`, `munich_chain_ladder::tests`): Quarg & Mack (2004) 7×7 ($`\lambda^P = 0.6360`$, $`\lambda^I = 0.4362`$, >90% gap reduction on youngest origin)
+- *Smoke check*: Friedland US Industry Auto positivity
+
+### Friedland (2010)
+
+J. Friedland, *Estimating Unpaid Claims Using Basic Techniques*, Casualty Actuarial Society (2010), Ch. 7–10, 12–13.
+
+**Implementation** · [`src/deterministic/ldf.rs`](../src/deterministic/ldf.rs), [`src/deterministic/chain_ladder.rs`](../src/deterministic/chain_ladder.rs), [`src/deterministic/bf.rs`](../src/deterministic/bf.rs), [`src/deterministic/cape_cod.rs`](../src/deterministic/cape_cod.rs), [`src/deterministic/benktander.rs`](../src/deterministic/benktander.rs), [`src/deterministic/case_outstanding.rs`](../src/deterministic/case_outstanding.rs), [`src/deterministic/incremental_additive.rs`](../src/deterministic/incremental_additive.rs), [`src/diagnostics/paid_incurred_reconciliation.rs`](../src/diagnostics/paid_incurred_reconciliation.rs)
+
+**Verification** · *Published reproduction*: US Industry Auto 10×10 Paid, Reported, and Earned Premium triangles
 
 ---
 
 ## 2. Stochastic Reserving, Diagnostics & Tail Extrapolation
 
-| Source & Citation | Implementation & Formulation | Verification Benchmark |
-| :--- | :--- | :--- |
-| **Mack (1993)**<br>T. Mack, *"Distribution-Free Calculation of the Standard Error of Chain Ladder Reserve Estimates"*, *ASTIN Bulletin*, Vol. 23, No. 2 (1993), pp. 213–225. | [`src/stochastic/mack.rs`](../src/stochastic/mack.rs), [`src/diagnostics/mack_diagnostics.rs`](../src/diagnostics/mack_diagnostics.rs)<br>$`\hat{\sigma}_k^2`$, min-rule tail link extrapolation, Theorem 3 / Eq. 7 (origin MSE) & Eq. 15 (aggregate MSE with shared-link covariance starting at older origin $`n - 1 - i`$) | `RAA` 10×10 (`R = 52,135.23`, `SE = 26,909.01`)<br>`GenIns` 10×10 (`R = 18,680,855.61`, `SE = 2,447,094.86`) |
-| **Mack (1994)**<br>T. Mack, *"Measuring the Variability of Chain Ladder Reserve Estimates"*, *CAS Spring Forum* (1994), pp. 101–182. | [`src/diagnostics/mack_tests.rs`](../src/diagnostics/mack_tests.rs)<br>Appendix G weighted Spearman adjacent-factor correlation test ($`T_k, T, \text{Var}(T)`$) and Appendix H calendar-year Small/Large exact binomial test ($`Z_d, \mathbb{E}[Z_d], \text{Var}(Z_d)`$) | Exact binomial moment tables ($`n = 1\text{–}4`$), calendar-shock detection, `RAA` diagnostics |
-| **Mack (1999)**<br>T. Mack, *"The Standard Error of Chain Ladder Reserve Estimates: Recursive Calculation and Inclusion of a Tail Factor"*, *ASTIN Bulletin*, Vol. 29, No. 2 (1999), pp. 361–366. | [`src/stochastic/mack.rs`](../src/stochastic/mack.rs) (`MackTailSpec`, `analyze_with_tail_uncertainty`), [`src/deterministic/tail.rs`](../src/deterministic/tail.rs) (`estimate_mack_tail_spec`)<br>Eq. 4 recursive tail variance and cross-origin tail estimation covariance | `RAA` 10×10 with fixed vs. stochastic tail factor (including origin-0 tail uncertainty) |
-| **Renshaw & Verrall (1998) / England & Verrall (1999, 2002)**<br>A. E. Renshaw & R. J. Verrall, *"A Stochastic Model Underlying the Chain-Ladder Technique"*, *British Actuarial Journal*, Vol. 4, No. 4 (1998), pp. 903–923.<br>P. D. England & R. J. Verrall, *"Analytic and Bootstrap Estimates of Prediction Errors in Claims Reserving"*, *Insurance: Mathematics and Economics*, Vol. 25, No. 3 (1999), pp. 281–293.<br>P. D. England & R. J. Verrall, *"Stochastic Claims Reserving in General Insurance"*, *British Actuarial Journal*, Vol. 8, No. 3 (2002), pp. 443–518. | [`src/stochastic/bootstrap_odp.rs`](../src/stochastic/bootstrap_odp.rs)<br>Exact ODP GLM MLE via backward chain-ladder recursion (Renshaw & Verrall 1998 equivalence), Pearson dispersion $`\hat{\phi}`$, analytic GLM covariance prediction error, degrees-of-freedom residual scaling $`\sqrt{N / (N - p)}`$, Gamma & scaled-ODP process variance | *Published reproduction*: Taylor & Ashe (1983) `GenIns` 10×10 (`R = 18,680,856`, $`\hat{\phi} = 52{,}601.36`$, analytic PE `2,945,646` = `15.8%` CoV, bootstrap CoV ≈ `15.8%–16.5%`)<br>*Analytical identity*: Deterministic 12×12 ODP golden fixture (`R = 2,912,230.61`, $`\hat{\phi} = 0`$) |
-| **Shapland (2016)**<br>M. R. Shapland, *Using the ODP Bootstrap Model: A Practitioner's Guide*, Casualty Actuarial Society Monograph No. 4 (2016). | [`src/stochastic/bootstrap_odp.rs`](../src/stochastic/bootstrap_odp.rs)<br>Exact GLM hat-matrix diagonal leverages $`h_{ii}`$ ($`O(n^2)`$ tridiagonal Green's-function Schur complement of $`X^\top W X`$ on full triangles; $`O(n^3)`$ SPD-inverse fallback), mutually exclusive leverage adjustment $`r_H = r / \sqrt{1 - h_{ii}}`$, exclusion of structurally saturated corners ($`1 - h_{ii} \approx 0`$), optional centering, exact additive origin-level process sampling with reflection, explicit failed-iteration tracking | *Analytical identity & published reproduction*: `GenIns` 10×10 ($`\sum h_{ii} = 19.0`$, corners `(0, 9)` and `(9, 0)` saturated at `1.0`, Shapland bootstrap convergence) |
-| **Sherman (1984) & CAS TFWP (2013)**<br>R. E. Sherman, *"Extrapolating, Smoothing, and Interpolating Development Factors"*, *PCAS*, Vol. LXXI (1984), pp. 122–155.<br>CAS Tail Factor Working Party, *"The Estimation of Loss Development Tail Factors: A Summary Report"*, *CAS E-Forum*, Fall 2013. | [`src/deterministic/tail.rs`](../src/deterministic/tail.rs)<br>Bondy, Generalized Bondy (exact profile least squares), Exponential Decay, Inverse Power Curve, and Weibull tail curves | *Published reproduction*: `RAA` Bondy (`1.0092`) & Generalized Bondy (`b = 0.4845`, `tail = 1.0031`)<br>`tail_sample` Paid Exponential (`1.0324`) & Inverse Power (`1.3615`) |
+### Mack (1993)
+
+T. Mack, *"Distribution-Free Calculation of the Standard Error of Chain Ladder Reserve Estimates"*, *ASTIN Bulletin*, Vol. 23, No. 2 (1993), pp. 213–225.
+
+**Implementation** · [`src/stochastic/mack.rs`](../src/stochastic/mack.rs), [`src/diagnostics/mack_diagnostics.rs`](../src/diagnostics/mack_diagnostics.rs)
+
+**Formulation** · $`\hat{\sigma}_k^2`$, min-rule tail link extrapolation, Theorem 3 / Eq. 7 (origin MSE) & Eq. 15 (aggregate MSE with shared-link covariance starting at older origin $`n - 1 - i`$)
+
+**Verification**
+
+- `RAA` 10×10 (`R = 52,135.23`, `SE = 26,909.01`)
+- `GenIns` 10×10 (`R = 18,680,855.61`, `SE = 2,447,094.86`)
+
+### Mack (1994)
+
+T. Mack, *"Measuring the Variability of Chain Ladder Reserve Estimates"*, *CAS Spring Forum* (1994), pp. 101–182.
+
+**Implementation** · [`src/diagnostics/mack_tests.rs`](../src/diagnostics/mack_tests.rs)
+
+**Formulation** · Appendix G weighted Spearman adjacent-factor correlation test ($`T_k, T, \text{Var}(T)`$) and Appendix H calendar-year Small/Large exact binomial test ($`Z_d, \mathbb{E}[Z_d], \text{Var}(Z_d)`$)
+
+**Verification** · Exact binomial moment tables ($`n = 1\text{–}4`$), calendar-shock detection, `RAA` diagnostics
+
+### Mack (1999)
+
+T. Mack, *"The Standard Error of Chain Ladder Reserve Estimates: Recursive Calculation and Inclusion of a Tail Factor"*, *ASTIN Bulletin*, Vol. 29, No. 2 (1999), pp. 361–366.
+
+**Implementation** · [`src/stochastic/mack.rs`](../src/stochastic/mack.rs) (`MackTailSpec`, `analyze_with_tail_uncertainty`), [`src/deterministic/tail.rs`](../src/deterministic/tail.rs) (`estimate_mack_tail_spec`)
+
+**Formulation** · Eq. 4 recursive tail variance and cross-origin tail estimation covariance
+
+**Verification** · `RAA` 10×10 with fixed vs. stochastic tail factor (including origin-0 tail uncertainty)
+
+### Renshaw & Verrall (1998) / England & Verrall (1999, 2002)
+
+- A. E. Renshaw & R. J. Verrall, *"A Stochastic Model Underlying the Chain-Ladder Technique"*, *British Actuarial Journal*, Vol. 4, No. 4 (1998), pp. 903–923.
+- P. D. England & R. J. Verrall, *"Analytic and Bootstrap Estimates of Prediction Errors in Claims Reserving"*, *Insurance: Mathematics and Economics*, Vol. 25, No. 3 (1999), pp. 281–293.
+- P. D. England & R. J. Verrall, *"Stochastic Claims Reserving in General Insurance"*, *British Actuarial Journal*, Vol. 8, No. 3 (2002), pp. 443–518.
+
+**Implementation** · [`src/stochastic/bootstrap_odp.rs`](../src/stochastic/bootstrap_odp.rs)
+
+**Formulation** · Exact ODP GLM MLE via backward chain-ladder recursion (Renshaw & Verrall 1998 equivalence), Pearson dispersion $`\hat{\phi}`$, analytic GLM covariance prediction error, degrees-of-freedom residual scaling $`\sqrt{N / (N - p)}`$, Gamma & scaled-ODP process variance
+
+**Verification**
+
+- *Published reproduction*: Taylor & Ashe (1983) `GenIns` 10×10 (`R = 18,680,856`, $`\hat{\phi} = 52{,}601.36`$, analytic PE `2,945,646` = `15.8%` CoV, bootstrap CoV ≈ `15.8%–16.5%`)
+- *Analytical identity*: Deterministic 12×12 ODP golden fixture (`R = 2,912,230.61`, $`\hat{\phi} = 0`$)
+
+### Shapland (2016)
+
+M. R. Shapland, *Using the ODP Bootstrap Model: A Practitioner's Guide*, Casualty Actuarial Society Monograph No. 4 (2016).
+
+**Implementation** · [`src/stochastic/bootstrap_odp.rs`](../src/stochastic/bootstrap_odp.rs)
+
+**Formulation** · Exact GLM hat-matrix diagonal leverages $`h_{ii}`$ ($`O(n^2)`$ tridiagonal Green's-function Schur complement of $`X^\top W X`$ on full triangles; $`O(n^3)`$ SPD-inverse fallback), mutually exclusive leverage adjustment $`r_H = r / \sqrt{1 - h_{ii}}`$, exclusion of structurally saturated corners ($`1 - h_{ii} \approx 0`$), optional centering, exact additive origin-level process sampling with reflection, explicit failed-iteration tracking
+
+**Verification** · *Analytical identity & published reproduction*: `GenIns` 10×10 ($`\sum h_{ii} = 19.0`$, corners `(0, 9)` and `(9, 0)` saturated at `1.0`, Shapland bootstrap convergence)
+
+### Sherman (1984) & CAS TFWP (2013)
+
+- R. E. Sherman, *"Extrapolating, Smoothing, and Interpolating Development Factors"*, *PCAS*, Vol. LXXI (1984), pp. 122–155.
+- CAS Tail Factor Working Party, *"The Estimation of Loss Development Tail Factors: A Summary Report"*, *CAS E-Forum*, Fall 2013.
+
+**Implementation** · [`src/deterministic/tail.rs`](../src/deterministic/tail.rs)
+
+**Formulation** · Bondy, Generalized Bondy (exact profile least squares), Exponential Decay, Inverse Power Curve, and Weibull tail curves
+
+**Verification**
+
+- *Published reproduction*: `RAA` Bondy (`1.0092`) & Generalized Bondy (`b = 0.4845`, `tail = 1.0031`)
+- `tail_sample` Paid Exponential (`1.0324`) & Inverse Power (`1.3615`)
 
 ---
 
 ## 3. Dependence, Severity Layering & Risk Measures
 
-| Source & Citation | Implementation & Formulation | Verification Benchmark |
-| :--- | :--- | :--- |
-| **Iman & Conover (1982) / Mildenhall (2006)**<br>R. L. Iman & W. J. Conover, *"A Distribution-Free Approach to Inducing Rank Correlation Among Input Variables"*, *Comm. Stat. — Sim. Comp.*, Vol. 11, No. 3 (1982), pp. 311–334.<br>S. J. Mildenhall, *"Correlation and Aggregate Loss Distributions With an Emphasis on the Iman–Conover Method"*, *CAS Winter Forum* (2006), pp. 43–82. | [`src/capital/dependence.rs`](../src/capital/dependence.rs) (`iman_conover`)<br>Van der Waerden normal scores, Cholesky factorization $`E = F^\top F,\; S = C^\top C`$, triangular solve $`F A = C`$, whole-scenario permutations preserving exact empirical marginals, Spearman/Kendall copula conversions | *Analytical identity*: Exact marginal multiset preservation, permutation coherence, achieved Spearman correlation within Monte Carlo tolerance, non-PD matrix rejection |
-| **Kirschner, Kerley & Isaacs (2002)**<br>G. S. Kirschner, C. Kerley & B. Isaacs, *"Two Approaches to Calculating Correlated Reserve Indications Across Multiple Lines of Business"*, *CAS Forum* (2002), pp. 211–246. | [`src/capital/dependence.rs`](../src/capital/dependence.rs) (`synchronized_odp_bootstrap`)<br>Joint coordinate residual resampling across aligned multi-line triangles with diversification and empirical correlation reporting | *Analytical identity & smoke check*: Comonotonic line dependence test and Friedland Paid/Reported synchronized bootstrap |
-| **Klugman, Panjer & Willmot / Miccolis (1977) / Lee (1988) / Keatinge (1999)**<br>S. A. Klugman, H. H. Panjer & G. E. Willmot, *Loss Models: From Data to Decisions* (5th ed.), Appendix A.<br>R. S. Miccolis, *"On the Theory of Increased Limits and Excess of Loss Pricing"*, *PCAS*, Vol. LXIV (1977), pp. 27–59.<br>Y.-S. Lee, *"The Mathematics of Excess of Loss Coverages and Retrospective Rating — A Graphical Approach"*, *PCAS*, Vol. LXXV (1988), pp. 49–77.<br>C. L. Keatinge, *"Modeling Losses with the Mixed Exponential Distribution"*, *PCAS*, Vol. LXXXVI (1999), pp. 654–698. | [`src/excess/severity.rs`](../src/excess/severity.rs), [`src/excess/excess_layers.rs`](../src/excess/excess_layers.rs)<br>Exact closed-form LEV $`\mathbb{E}[X \wedge L]`$, survival, PDF, layer expected loss, and excess ratios for Lognormal, Pareto Type II (Lomax), Single-Parameter Pareto, Exponential, Mixed Exponential, and GPD | *Analytical identity*: Numerical survival-integral verification $`\int_0^L S(x)\,dx`$ across all 6 parametric families and layer sum conservation identities |
-| **CAS Monograph No. 15 (Mildenhall & Major)**<br>S. J. Mildenhall & J. A. Major, *Introduction to Capital Modeling and Portfolio Management*, Casualty Actuarial Society Monograph No. 15, §§3.2–3.4. | [`src/capital/reserve_distribution.rs`](../src/capital/reserve_distribution.rs)<br>Algorithm 3.4.2 (`var_least`), coherent Algorithm 3.4.3 (`tvar_coherent`), and Range VaR (`rvar`, Cont et al. 2010; general RVaR is not subadditive) | *Published reproduction & analytical identity*: CAS Monograph No. 15 §3.2 discrete subadditivity example ($`\text{TVaR}_{0.90} = 5 + 5 = 10`$ vs. non-subadditive $`\text{VaR}_{0.90} = 0 + 0 < 10`$)<br>Portfolio bootstrap TVaR subadditivity check |
-| **Chambers, Mallows & Stuck (1976) / McNeil (2008)**<br>J. M. Chambers, C. L. Mallows & B. W. Stuck, *"A Method for Simulating Stable Random Variables"*, *JASA*, Vol. 71, No. 354 (1976), pp. 340–344.<br>A. J. McNeil, *"Sampling Nested Archimedean Copulas"*, *Journal of Statistical Computation and Simulation*, Vol. 78, No. 6 (2008), pp. 567–581. | [`src/capital/copulas.rs`](../src/capital/copulas.rs)<br>Multivariate Student-$`t`$ copula with Jacobi spectral non-PSD repair and Lentz incomplete-beta CDF; $`d`$-dimensional Clayton (Gamma frailty) and Gumbel (log-domain CMS positive $`\alpha`$-stable frailty) Marshall–Olkin copulas; two-level Gumbel HAC enforcing $`\theta_{\text{parent}} \le \theta_{\text{child}}`$ | *Analytical identity* (`copulas::tests`): Exact tail-dependence coefficients ($`\lambda_U^{\text{Gumbel}}(2) = 2 - \sqrt{2}`$, $`\lambda^{\text{t}}(4, 0.5) = 0.25317`$), KS uniform marginal tests, non-PSD SPD repair, and HAC nesting/cluster ordering |
+### Iman & Conover (1982) / Mildenhall (2006)
+
+- R. L. Iman & W. J. Conover, *"A Distribution-Free Approach to Inducing Rank Correlation Among Input Variables"*, *Comm. Stat. — Sim. Comp.*, Vol. 11, No. 3 (1982), pp. 311–334.
+- S. J. Mildenhall, *"Correlation and Aggregate Loss Distributions With an Emphasis on the Iman–Conover Method"*, *CAS Winter Forum* (2006), pp. 43–82.
+
+**Implementation** · [`src/capital/dependence.rs`](../src/capital/dependence.rs) (`iman_conover`)
+
+**Formulation** · Van der Waerden normal scores, Cholesky factorization $`E = F^\top F,\; S = C^\top C`$, triangular solve $`F A = C`$, whole-scenario permutations preserving exact empirical marginals, Spearman/Kendall copula conversions
+
+**Verification** · *Analytical identity*: Exact marginal multiset preservation, permutation coherence, achieved Spearman correlation within Monte Carlo tolerance, non-PD matrix rejection
+
+### Kirschner, Kerley & Isaacs (2002)
+
+G. S. Kirschner, C. Kerley & B. Isaacs, *"Two Approaches to Calculating Correlated Reserve Indications Across Multiple Lines of Business"*, *CAS Forum* (2002), pp. 211–246.
+
+**Implementation** · [`src/capital/dependence.rs`](../src/capital/dependence.rs) (`synchronized_odp_bootstrap`)
+
+**Formulation** · Joint coordinate residual resampling across aligned multi-line triangles with diversification and empirical correlation reporting
+
+**Verification** · *Analytical identity & smoke check*: Comonotonic line dependence test and Friedland Paid/Reported synchronized bootstrap
+
+### Klugman, Panjer & Willmot / Miccolis (1977) / Lee (1988) / Keatinge (1999)
+
+- S. A. Klugman, H. H. Panjer & G. E. Willmot, *Loss Models: From Data to Decisions* (5th ed.), Appendix A.
+- R. S. Miccolis, *"On the Theory of Increased Limits and Excess of Loss Pricing"*, *PCAS*, Vol. LXIV (1977), pp. 27–59.
+- Y.-S. Lee, *"The Mathematics of Excess of Loss Coverages and Retrospective Rating — A Graphical Approach"*, *PCAS*, Vol. LXXV (1988), pp. 49–77.
+- C. L. Keatinge, *"Modeling Losses with the Mixed Exponential Distribution"*, *PCAS*, Vol. LXXXVI (1999), pp. 654–698.
+
+**Implementation** · [`src/excess/severity.rs`](../src/excess/severity.rs), [`src/excess/excess_layers.rs`](../src/excess/excess_layers.rs)
+
+**Formulation** · Exact closed-form LEV $`\mathbb{E}[X \wedge L]`$, survival, PDF, layer expected loss, and excess ratios for Lognormal, Pareto Type II (Lomax), Single-Parameter Pareto, Exponential, Mixed Exponential, and GPD
+
+**Verification** · *Analytical identity*: Numerical survival-integral verification $`\int_0^L S(x)\,dx`$ across all 6 parametric families and layer sum conservation identities
+
+### CAS Monograph No. 15 (Mildenhall & Major)
+
+S. J. Mildenhall & J. A. Major, *Introduction to Capital Modeling and Portfolio Management*, Casualty Actuarial Society Monograph No. 15, §§3.2–3.4.
+
+**Implementation** · [`src/capital/reserve_distribution.rs`](../src/capital/reserve_distribution.rs)
+
+**Formulation** · Algorithm 3.4.2 (`var_least`), coherent Algorithm 3.4.3 (`tvar_coherent`), and Range VaR (`rvar`, Cont et al. 2010; general RVaR is not subadditive)
+
+**Verification**
+
+- *Published reproduction & analytical identity*: CAS Monograph No. 15 §3.2 discrete subadditivity example ($`\text{TVaR}_{0.90} = 5 + 5 = 10`$ vs. non-subadditive $`\text{VaR}_{0.90} = 0 + 0 < 10`$)
+- Portfolio bootstrap TVaR subadditivity check
+
+### Chambers, Mallows & Stuck (1976) / McNeil (2008)
+
+- J. M. Chambers, C. L. Mallows & B. W. Stuck, *"A Method for Simulating Stable Random Variables"*, *JASA*, Vol. 71, No. 354 (1976), pp. 340–344.
+- A. J. McNeil, *"Sampling Nested Archimedean Copulas"*, *Journal of Statistical Computation and Simulation*, Vol. 78, No. 6 (2008), pp. 567–581.
+
+**Implementation** · [`src/capital/copulas.rs`](../src/capital/copulas.rs)
+
+**Formulation** · Multivariate Student-$`t`$ copula with Jacobi spectral non-PSD repair and Lentz incomplete-beta CDF; $`d`$-dimensional Clayton (Gamma frailty) and Gumbel (log-domain CMS positive $`\alpha`$-stable frailty) Marshall–Olkin copulas; two-level Gumbel HAC enforcing $`\theta_{\text{parent}} \le \theta_{\text{child}}`$
+
+**Verification** · *Analytical identity* (`copulas::tests`): Exact tail-dependence coefficients ($`\lambda_U^{\text{Gumbel}}(2) = 2 - \sqrt{2}`$, $`\lambda^{\text{t}}(4, 0.5) = 0.25317`$), KS uniform marginal tests, non-PSD SPD repair, and HAC nesting/cluster ordering
 
 ---
 
 ## 4. Operational Adjustments & Generalized Deterministic Methods
 
-| Source & Citation | Implementation & Formulation | Verification Benchmark |
-| :--- | :--- | :--- |
-| **Berquist & Sherman (1977)**<br>J. R. Berquist & R. E. Sherman, *"Loss Reserve Adequacy Testing: A Comprehensive, Systematic Approach"*, *PCAS*, Vol. LXIV (1977), pp. 123–184. | [`src/deterministic/berquist_sherman.rs`](../src/deterministic/berquist_sherman.rs)<br>Case reserve adequacy adjustment via exponential severity trend $`S_{i,j} = S_{i_{\max},j}\, e^{-r(i_{\max}-i)}`$ and paid disposal-rate adjustment via piecewise-linear or exponential interpolation of closed-claim ratios | Friedland (2010) Ch. 13 Berquist–Sherman paid/case-adjusted triangles<br>Synthetic case-strengthening and settlement-speedup bias removal |
-| **Gluck (1997)**<br>S. M. Gluck, *"Balancing Development and Trend in Loss Reserve Analysis"*, *PCAS*, Vol. LXXXIV (1997), pp. 482–532. | [`src/deterministic/generalized_cape_cod.rs`](../src/deterministic/generalized_cape_cod.rs)<br>Decay-weighted Cape Cod $`\text{ELR}_i = \frac{\sum_k w_{i,k} C_{k,d_k}}{\sum_k w_{i,k} P_k p_{d_k}}`$ with geometric decay $`w_{i,k} = \delta^{\lvert i - k\rvert}`$ ($`\delta \in (0, 1]`$) and optional loss-trend factors | Exact reduction to standard Cape Cod ($`\delta = 1`$) and Chain Ladder ($`\delta \to 0^+`$)<br>Friedland (2010) Ch. 10 US Industry Auto 10×10 |
-| **Kittel (1981) / Johnson (1989) / Mango & Allen (1995)**<br>J. Kittel, *"Unallocated Loss Adjustment Expense Reserves in an Inflationary Economic Environment"*, *CAS Discussion Paper Program* (1981).<br>W. A. Johnson, *"Determination of Outstanding Liabilities for Unallocated Loss Adjustment Expenses"*, *PCAS*, Vol. LXXVI (1989).<br>D. F. Mango & C. M. Allen, *"Smoothing the Paid-to-Paid ULAE Method"*, *CAS Forum* (1995). | [`src/deterministic/lae.rs`](../src/deterministic/lae.rs)<br>Classical paid-to-paid ULAE, Kittel incurred/paid effort-weighted denominator, Mango–Allen expected-emergence smoothing, Johnson claim-count ULAE with inflation, paid-to-paid ALAE ratio triangles, and Clark (2003) ALAE ODP-MLE | *Published reproduction & synthetic recovery* (`lae::tests`): Exact Kittel (1981) 50/50 vs. growth-adjusted reserve (`71.50` vs. `65.00`), Johnson (1989) 2-yr count runoff (`170.10`), and synthetic Clark ALAE Loglogistic MLE recovery |
-| **Adler & Kline (1988) / Wright (1990)**<br>M. Adler & C. D. Kline, *"Evaluating Bodily Injury Liabilities Using a Claims Closure Model"*, *CAS Discussion Paper Program* (1988); Friedland (2010) Ch. 11.<br>T. S. Wright, *"A Stochastic Method for Claims Reserving in General Insurance"*, *JIA*, Vol. 117, No. 3 (1990), pp. 677–731. | [`src/deterministic/freq_sev.rs`](../src/deterministic/freq_sev.rs)<br>Adler–Kline / Friedland Method 2 monotone disposal rates × trended incremental paid-per-closed-claim severity with exact count conservation; Wright operational-time Gamma log-link Hoerl GLM via pure-Rust IRLS | *Published reproduction & synthetic recovery* (`freq_sev::tests`): Exact Adler–Kline 3×3 benchmark (`R = 203,280.00`) and exact synthetic Wright operational-time parameter recovery under varying settlement speeds |
+### Berquist & Sherman (1977)
+
+J. R. Berquist & R. E. Sherman, *"Loss Reserve Adequacy Testing: A Comprehensive, Systematic Approach"*, *PCAS*, Vol. LXIV (1977), pp. 123–184.
+
+**Implementation** · [`src/deterministic/berquist_sherman.rs`](../src/deterministic/berquist_sherman.rs)
+
+**Formulation** · Case reserve adequacy adjustment via exponential severity trend $`S_{i,j} = S_{i_{\max},j}\, e^{-r(i_{\max}-i)}`$ and paid disposal-rate adjustment via piecewise-linear or exponential interpolation of closed-claim ratios
+
+**Verification**
+
+- Friedland (2010) Ch. 13 Berquist–Sherman paid/case-adjusted triangles
+- Synthetic case-strengthening and settlement-speedup bias removal
+
+### Gluck (1997)
+
+S. M. Gluck, *"Balancing Development and Trend in Loss Reserve Analysis"*, *PCAS*, Vol. LXXXIV (1997), pp. 482–532.
+
+**Implementation** · [`src/deterministic/generalized_cape_cod.rs`](../src/deterministic/generalized_cape_cod.rs)
+
+**Formulation** · Decay-weighted Cape Cod $`\text{ELR}_i = \frac{\sum_k w_{i,k} C_{k,d_k}}{\sum_k w_{i,k} P_k p_{d_k}}`$ with geometric decay $`w_{i,k} = \delta^{\lvert i - k\rvert}`$ ($`\delta \in (0, 1]`$) and optional loss-trend factors
+
+**Verification**
+
+- Exact reduction to standard Cape Cod ($`\delta = 1`$) and Chain Ladder ($`\delta \to 0^+`$)
+- Friedland (2010) Ch. 10 US Industry Auto 10×10
+
+### Kittel (1981) / Johnson (1989) / Mango & Allen (1995)
+
+- J. Kittel, *"Unallocated Loss Adjustment Expense Reserves in an Inflationary Economic Environment"*, *CAS Discussion Paper Program* (1981).
+- W. A. Johnson, *"Determination of Outstanding Liabilities for Unallocated Loss Adjustment Expenses"*, *PCAS*, Vol. LXXVI (1989).
+- D. F. Mango & C. M. Allen, *"Smoothing the Paid-to-Paid ULAE Method"*, *CAS Forum* (1995).
+
+**Implementation** · [`src/deterministic/lae.rs`](../src/deterministic/lae.rs)
+
+**Formulation** · Classical paid-to-paid ULAE, Kittel incurred/paid effort-weighted denominator, Mango–Allen expected-emergence smoothing, Johnson claim-count ULAE with inflation, paid-to-paid ALAE ratio triangles, and Clark (2003) ALAE ODP-MLE
+
+**Verification** · *Published reproduction & synthetic recovery* (`lae::tests`): Exact Kittel (1981) 50/50 vs. growth-adjusted reserve (`71.50` vs. `65.00`), Johnson (1989) 2-yr count runoff (`170.10`), and synthetic Clark ALAE Loglogistic MLE recovery
+
+### Adler & Kline (1988) / Wright (1990)
+
+- M. Adler & C. D. Kline, *"Evaluating Bodily Injury Liabilities Using a Claims Closure Model"*, *CAS Discussion Paper Program* (1988); Friedland (2010) Ch. 11.
+- T. S. Wright, *"A Stochastic Method for Claims Reserving in General Insurance"*, *JIA*, Vol. 117, No. 3 (1990), pp. 677–731.
+
+**Implementation** · [`src/deterministic/freq_sev.rs`](../src/deterministic/freq_sev.rs)
+
+**Formulation** · Adler–Kline / Friedland Method 2 monotone disposal rates × trended incremental paid-per-closed-claim severity with exact count conservation; Wright operational-time Gamma log-link Hoerl GLM via pure-Rust IRLS
+
+**Verification** · *Published reproduction & synthetic recovery* (`freq_sev::tests`): Exact Adler–Kline 3×3 benchmark (`R = 203,280.00`) and exact synthetic Wright operational-time parameter recovery under varying settlement speeds
 
 ---
 
 ## 5. Advanced Stochastic Reserving & 1-Year Solvency Horizon
 
-| Source & Citation | Implementation & Formulation | Verification Benchmark |
-| :--- | :--- | :--- |
-| **Clark (2003)**<br>D. R. Clark, *"LDF Curve-Fitting and Stochastic Reserving: A Maximum Likelihood Approach"*, *CAS Fall Forum* (2003), pp. 41–92. | [`src/stochastic/clark_mle.rs`](../src/stochastic/clark_mle.rs)<br>Parametric growth curves $`G(x) = \frac{x^\omega}{x^\omega + \theta^\omega}`$ (Loglogistic) and $`G(x) = 1 - e^{-(x/\theta)^\omega}`$ (Weibull); ODP profile MLE via damped Newton–Raphson; parameter variance via inverse Fisher information $`\sigma^2 \mathbf{I}(\hat{\theta})^{-1}`$ | Clark (2003) `GenIns` 10×10 LDF & Cape Cod benchmarks (Loglogistic & Weibull reserves, SEs, scale invariance, synthetic recovery) |
-| **Mack (2008 & Erratum)**<br>T. Mack, *"The Prediction Error of Bornhuetter/Ferguson"*, *ASTIN Bulletin*, Vol. 38, No. 1 (2008), pp. 87–109; Erratum, *ASTIN Bulletin*, Vol. 38, No. 2 (2008), p. 605. | [`src/stochastic/mack_bf.rs`](../src/stochastic/mack_bf.rs)<br>Distribution-free analytical MSEP for BF: $`\text{msep}(\hat{R}_i^{\text{BF}}) = \text{Var}(R_i) + \text{Var}(\hat{R}_i^{\text{BF}})`$ decomposing process variance, prior ultimate uncertainty $`s(E_i)`$, payout-pattern uncertainty $`s(z_k)`$, Goodman product interaction, and cross-origin covariances | *Published reproduction & analytical identity*: Mack (2008) Tables 1–3 component decomposition & correlated-prior checks; variance dominance vs. Mack (1993) CL on `RAA` and `GenIns` |
-| **Merz & Wüthrich (2008, 2014)**<br>M. Merz & M. V. Wüthrich, *"Modelling the Claims Development Result for Solvency Purposes"*, *CAS E-Forum*, Fall 2008, pp. 542–568.<br>M. Merz & M. V. Wüthrich, *"Claims Run-Off Uncertainty: The Full Picture"*, *Swiss Finance Institute Research Paper*, No. 14-69 (2014). | [`src/stochastic/merz_wuthrich.rs`](../src/stochastic/merz_wuthrich.rs)<br>1-year Claims Development Result ($`\text{CDR}_{i, I+1}`$) analytical MSEP under Mack's assumptions for Solvency II / 1-year capital horizons with cross-origin covariance (2008), and multi-year conditional-variance MSEP run-off decomposition across future calendar years (2014) | `GenIns` & `RAA` 10×10 1-year CDR benchmarks (`1,778,968` on `GenIns`)<br>Exact conditional-variance partition $`\sum_{t=1}^{n-1} \text{msep}(\text{CDR}_t) = \text{msep}^{\text{Mack}}(\text{Ultimate})`$ |
-| **Merz & Wüthrich (2010)**<br>M. Merz & M. V. Wüthrich, *"Paid-Incurred Chain Claims Reserving Method"*, *Insurance: Mathematics and Economics*, Vol. 46, No. 3 (2010), pp. 568–579. | [`src/stochastic/paid_incurred_chain.rs`](../src/stochastic/paid_incurred_chain.rs)<br>Bayesian log-normal joint paid/incurred model with exact conjugate Gaussian posterior, precision-weighted mean $`\mathbb{E}[P_{i,J} \mid \mathcal{D}_I]`$, and analytical log-normal MSEP with cross-origin covariance | Friedland US Industry Auto 10×10 paid/reported joint benchmark<br>Noiseless closed-chain exact ultimate recovery |
-| **Barnett & Zehnwirth (2000)**<br>G. Barnett & B. Zehnwirth, *"Best Estimates for Reserves"*, *PCAS*, Vol. LXXXVII (2000), pp. 245–321. | [`src/stochastic/ptf_regression.rs`](../src/stochastic/ptf_regression.rs)<br>Probabilistic Trend Family (PTF) log-linear model $`\ln Y_{i,j} = \alpha_i + \sum_{k=1}^j \gamma_k + \sum_{t=1}^{i+j} \iota_t + \varepsilon_{i,j}`$ isolating accident, development, and calendar-year inflation trends via Householder QR weighted OLS and exact log-normal analytical MSEP | Barnett & Zehnwirth (2000) synthetic inflation-shock triangles (exact regime recovery) and Taylor & Ashe `GenIns` |
-| **Taylor & McGuire (2016)**<br>G. Taylor & G. McGuire, *Stochastic Loss Reserving Using Generalized Linear Models*, Casualty Actuarial Society Monograph No. 3 (2016). | [`src/stochastic/glm_reserving.rs`](../src/stochastic/glm_reserving.rs)<br>Householder QR Iteratively Reweighted Least Squares (IRLS) engine supporting ODP, Gamma, Tweedie ($`p \in [1, 2]`$), and Log-normal families with Cross-Classified, Hoerl curve $`\beta_1 \ln(j) + \beta_2 j`$, and calendar-year spline covariates | CAS Monograph No. 3 Ch. 3–5 ODP/Gamma/Tweedie/Hoerl GLM parameter, deviance, leverage, and exact `GenIns` `fit_odp` equivalence benchmarks |
-| **Meyers (2015)**<br>G. G. Meyers, *Stochastic Loss Reserving Using Bayesian MCMC Models*, Casualty Actuarial Society Monograph No. 1 (2015). | [`src/stochastic/bayesian_reserving.rs`](../src/stochastic/bayesian_reserving.rs)<br>Empirical Bayes / Laplace-approximated Bayesian ODP Chain Ladder (damped Newton–Raphson MAP, exact Hessian, analytical MSEP) and Laplace-SNIS Meyers LCL, CCL (calendar correlation $`\rho`$), and Bivariate CCL (cross-line $`\rho_{12}`$) with monotonic $`\sigma_1 \ge \dots \ge \sigma_J > 0`$ and spectral Hessian guard | *Analytical identity & convergence* (`bayesian_reserving::tests`): Flat-prior ODP recovery of exact `GenIns` Chain Ladder reserve (`< 1e-8` rel. error) and England–Verrall analytical PE; zero-$`\rho`$ CCL/LCL equivalence; monotonic $`\sigma`$ and Bivariate CCL cross-line correlation checks |
+### Clark (2003)
+
+D. R. Clark, *"LDF Curve-Fitting and Stochastic Reserving: A Maximum Likelihood Approach"*, *CAS Fall Forum* (2003), pp. 41–92.
+
+**Implementation** · [`src/stochastic/clark_mle.rs`](../src/stochastic/clark_mle.rs)
+
+**Formulation** · Parametric growth curves $`G(x) = \frac{x^\omega}{x^\omega + \theta^\omega}`$ (Loglogistic) and $`G(x) = 1 - e^{-(x/\theta)^\omega}`$ (Weibull); ODP profile MLE via damped Newton–Raphson; parameter variance via inverse Fisher information $`\sigma^2 \mathbf{I}(\hat{\theta})^{-1}`$
+
+**Verification** · Clark (2003) `GenIns` 10×10 LDF & Cape Cod benchmarks (Loglogistic & Weibull reserves, SEs, scale invariance, synthetic recovery)
+
+### Mack (2008 & Erratum)
+
+T. Mack, *"The Prediction Error of Bornhuetter/Ferguson"*, *ASTIN Bulletin*, Vol. 38, No. 1 (2008), pp. 87–109; Erratum, *ASTIN Bulletin*, Vol. 38, No. 2 (2008), p. 605.
+
+**Implementation** · [`src/stochastic/mack_bf.rs`](../src/stochastic/mack_bf.rs)
+
+**Formulation** · Distribution-free analytical MSEP for BF: $`\text{msep}(\hat{R}_i^{\text{BF}}) = \text{Var}(R_i) + \text{Var}(\hat{R}_i^{\text{BF}})`$ decomposing process variance, prior ultimate uncertainty $`s(E_i)`$, payout-pattern uncertainty $`s(z_k)`$, Goodman product interaction, and cross-origin covariances
+
+**Verification** · *Published reproduction & analytical identity*: Mack (2008) Tables 1–3 component decomposition & correlated-prior checks; variance dominance vs. Mack (1993) CL on `RAA` and `GenIns`
+
+### Merz & Wüthrich (2008, 2014)
+
+- M. Merz & M. V. Wüthrich, *"Modelling the Claims Development Result for Solvency Purposes"*, *CAS E-Forum*, Fall 2008, pp. 542–568.
+- M. Merz & M. V. Wüthrich, *"Claims Run-Off Uncertainty: The Full Picture"*, *Swiss Finance Institute Research Paper*, No. 14-69 (2014).
+
+**Implementation** · [`src/stochastic/merz_wuthrich.rs`](../src/stochastic/merz_wuthrich.rs)
+
+**Formulation** · 1-year Claims Development Result ($`\text{CDR}_{i, I+1}`$) analytical MSEP under Mack's assumptions for Solvency II / 1-year capital horizons with cross-origin covariance (2008), and multi-year conditional-variance MSEP run-off decomposition across future calendar years (2014)
+
+**Verification**
+
+- `GenIns` & `RAA` 10×10 1-year CDR benchmarks (`1,778,968` on `GenIns`)
+- Exact conditional-variance partition $`\sum_{t=1}^{n-1} \text{msep}(\text{CDR}_t) = \text{msep}^{\text{Mack}}(\text{Ultimate})`$
+
+### Merz & Wüthrich (2010)
+
+M. Merz & M. V. Wüthrich, *"Paid-Incurred Chain Claims Reserving Method"*, *Insurance: Mathematics and Economics*, Vol. 46, No. 3 (2010), pp. 568–579.
+
+**Implementation** · [`src/stochastic/paid_incurred_chain.rs`](../src/stochastic/paid_incurred_chain.rs)
+
+**Formulation** · Bayesian log-normal joint paid/incurred model with exact conjugate Gaussian posterior, precision-weighted mean $`\mathbb{E}[P_{i,J} \mid \mathcal{D}_I]`$, and analytical log-normal MSEP with cross-origin covariance
+
+**Verification**
+
+- Friedland US Industry Auto 10×10 paid/reported joint benchmark
+- Noiseless closed-chain exact ultimate recovery
+
+### Barnett & Zehnwirth (2000)
+
+G. Barnett & B. Zehnwirth, *"Best Estimates for Reserves"*, *PCAS*, Vol. LXXXVII (2000), pp. 245–321.
+
+**Implementation** · [`src/stochastic/ptf_regression.rs`](../src/stochastic/ptf_regression.rs)
+
+**Formulation** · Probabilistic Trend Family (PTF) log-linear model $`\ln Y_{i,j} = \alpha_i + \sum_{k=1}^j \gamma_k + \sum_{t=1}^{i+j} \iota_t + \varepsilon_{i,j}`$ isolating accident, development, and calendar-year inflation trends via Householder QR weighted OLS and exact log-normal analytical MSEP
+
+**Verification** · Barnett & Zehnwirth (2000) synthetic inflation-shock triangles (exact regime recovery) and Taylor & Ashe `GenIns`
+
+### Taylor & McGuire (2016)
+
+G. Taylor & G. McGuire, *Stochastic Loss Reserving Using Generalized Linear Models*, Casualty Actuarial Society Monograph No. 3 (2016).
+
+**Implementation** · [`src/stochastic/glm_reserving.rs`](../src/stochastic/glm_reserving.rs)
+
+**Formulation** · Householder QR Iteratively Reweighted Least Squares (IRLS) engine supporting ODP, Gamma, Tweedie ($`p \in [1, 2]`$), and Log-normal families with Cross-Classified, Hoerl curve $`\beta_1 \ln(j) + \beta_2 j`$, and calendar-year spline covariates
+
+**Verification** · CAS Monograph No. 3 Ch. 3–5 ODP/Gamma/Tweedie/Hoerl GLM parameter, deviance, leverage, and exact `GenIns` `fit_odp` equivalence benchmarks
+
+### Meyers (2015)
+
+G. G. Meyers, *Stochastic Loss Reserving Using Bayesian MCMC Models*, Casualty Actuarial Society Monograph No. 1 (2015).
+
+**Implementation** · [`src/stochastic/bayesian_reserving.rs`](../src/stochastic/bayesian_reserving.rs)
+
+**Formulation** · Empirical Bayes / Laplace-approximated Bayesian ODP Chain Ladder (damped Newton–Raphson MAP, exact Hessian, analytical MSEP) and Laplace-SNIS Meyers LCL, CCL (calendar correlation $`\rho`$), and Bivariate CCL (cross-line $`\rho_{12}`$) with monotonic $`\sigma_1 \ge \dots \ge \sigma_J > 0`$ and spectral Hessian guard
+
+**Verification** · *Analytical identity & convergence* (`bayesian_reserving::tests`): Flat-prior ODP recovery of exact `GenIns` Chain Ladder reserve (`< 1e-8` rel. error) and England–Verrall analytical PE; zero-$`\rho`$ CCL/LCL equivalence; monotonic $`\sigma`$ and Bivariate CCL cross-line correlation checks
 
 ---
 
 ## 6. Aggregate Loss Convolution & Capital Allocation
 
-| Source & Citation | Implementation & Formulation | Verification Benchmark |
-| :--- | :--- | :--- |
-| **Panjer (1981) / Panjer & Wang (1993) / Robertson (1992)**<br>H. H. Panjer, *"Recursive Evaluation of a Family of Compound Distributions"*, *ASTIN Bulletin*, Vol. 12, No. 1 (1981), pp. 22–26.<br>H. H. Panjer & S. Wang, *"On the Stability of Recursive Formulas"*, *ASTIN Bulletin*, Vol. 23, No. 2 (1993), pp. 227–258.<br>J. P. Robertson, *"The Computation of Aggregate Loss Distributions"*, *PCAS*, Vol. LXXIX (1992), pp. 57–133. | [`src/capital/aggregate_loss.rs`](../src/capital/aggregate_loss.rs)<br>Panjer $`(a, b, 0)`$ recursion $`g_x = \frac{1}{1 - a f_0} \sum_{y=1}^x \left(a + \frac{b y}{x}\right) f_y g_{x-y}`$ with instability & subnormal $`g_0`$ guards; pure-Rust drift-free radix-2 Cooley–Tukey FFT characteristic-function inversion $`\phi_S(t) = P_N(\phi_X(t))`$ with exponential tilting; rounding & mean-preserving LEV discretization | Klugman, Panjer & Willmot Ch. 9 exact discrete Compound Poisson/NegBin/Binomial moments ($`\mathbb{E}[S] = \mathbb{E}[N]\mathbb{E}[X]`$)<br>Panjer vs. FFT $`L_\infty`$ agreement ($`< 10^{-10}`$) and $`N = 2^{13}`$ continuous Lognormal convolution |
-| **Cody (1969)**<br>W. J. Cody, *"Rational Chebyshev Approximations for the Error Function"*, *Mathematics of Computation*, Vol. 23, No. 107 (1969), pp. 631–637. | [`src/excess/severity.rs`](../src/excess/severity.rs), [`src/excess/excess_layers.rs`](../src/excess/excess_layers.rs)<br>Full-precision `erfc` and standard normal CDF ($`< 10^{-15}`$ max absolute error) with NaN propagation | Lognormal LEV and survival-integral verification across extreme limits |
-| **Tasche (2008) / Myers & Read (2001)**<br>D. Tasche, *"Capital Allocation to Business Units and Sub-Portfolios: the Euler Principle"*, in *Pillar II in the New Basel Accord* (2008), pp. 423–453.<br>S. C. Myers & J. A. Read, *"Capital Allocation for Insurance Companies"*, *Journal of Risk and Insurance (JRI)*, Vol. 68, No. 4 (2001), pp. 545–580. | [`src/capital/capital_allocation.rs`](../src/capital/capital_allocation.rs)<br>Tie-symmetric Euler allocation for coherent $`\text{TVaR}_\alpha`$, $`\text{RVaR}`$, and Standard Deviation principles ($`\sum_i \text{AC}_i = \rho(S)`$), plus marginal Myers–Read default-put allocation ($`\sum_i Q_i = Q`$) and default-ratio solver | CAS Monograph No. 15 §5 multi-line correlated portfolio allocation checks, exact Euler & Myers–Read conservation identities, and discrete-tie invariance |
+### Panjer (1981) / Panjer & Wang (1993) / Robertson (1992)
+
+- H. H. Panjer, *"Recursive Evaluation of a Family of Compound Distributions"*, *ASTIN Bulletin*, Vol. 12, No. 1 (1981), pp. 22–26.
+- H. H. Panjer & S. Wang, *"On the Stability of Recursive Formulas"*, *ASTIN Bulletin*, Vol. 23, No. 2 (1993), pp. 227–258.
+- J. P. Robertson, *"The Computation of Aggregate Loss Distributions"*, *PCAS*, Vol. LXXIX (1992), pp. 57–133.
+
+**Implementation** · [`src/capital/aggregate_loss.rs`](../src/capital/aggregate_loss.rs)
+
+**Formulation** · Panjer $`(a, b, 0)`$ recursion $`g_x = \frac{1}{1 - a f_0} \sum_{y=1}^x \left(a + \frac{b y}{x}\right) f_y g_{x-y}`$ with instability & subnormal $`g_0`$ guards; pure-Rust drift-free radix-2 Cooley–Tukey FFT characteristic-function inversion $`\phi_S(t) = P_N(\phi_X(t))`$ with exponential tilting; rounding & mean-preserving LEV discretization
+
+**Verification**
+
+- Klugman, Panjer & Willmot Ch. 9 exact discrete Compound Poisson/NegBin/Binomial moments ($`\mathbb{E}[S] = \mathbb{E}[N]\mathbb{E}[X]`$)
+- Panjer vs. FFT $`L_\infty`$ agreement ($`< 10^{-10}`$) and $`N = 2^{13}`$ continuous Lognormal convolution
+
+### Cody (1969)
+
+W. J. Cody, *"Rational Chebyshev Approximations for the Error Function"*, *Mathematics of Computation*, Vol. 23, No. 107 (1969), pp. 631–637.
+
+**Implementation** · [`src/excess/severity.rs`](../src/excess/severity.rs), [`src/excess/excess_layers.rs`](../src/excess/excess_layers.rs)
+
+**Formulation** · Full-precision `erfc` and standard normal CDF ($`< 10^{-15}`$ max absolute error) with NaN propagation
+
+**Verification** · Lognormal LEV and survival-integral verification across extreme limits
+
+### Tasche (2008) / Myers & Read (2001)
+
+- D. Tasche, *"Capital Allocation to Business Units and Sub-Portfolios: the Euler Principle"*, in *Pillar II in the New Basel Accord* (2008), pp. 423–453.
+- S. C. Myers & J. A. Read, *"Capital Allocation for Insurance Companies"*, *Journal of Risk and Insurance (JRI)*, Vol. 68, No. 4 (2001), pp. 545–580.
+
+**Implementation** · [`src/capital/capital_allocation.rs`](../src/capital/capital_allocation.rs)
+
+**Formulation** · Tie-symmetric Euler allocation for coherent $`\text{TVaR}_\alpha`$, $`\text{RVaR}`$, and Standard Deviation principles ($`\sum_i \text{AC}_i = \rho(S)`$), plus marginal Myers–Read default-put allocation ($`\sum_i Q_i = Q`$) and default-ratio solver
+
+**Verification** · CAS Monograph No. 15 §5 multi-line correlated portfolio allocation checks, exact Euler & Myers–Read conservation identities, and discrete-tie invariance
 
 ---
 
 ## 7. Credibility, Multi-Triangle, Structural RBNS/IBNR, Dynamic & Micro-Level Reserving
 
-| Source & Citation | Implementation & Formulation | Verification Benchmark |
-| :--- | :--- | :--- |
-| **Murphy (1994)**<br>D. M. Murphy, *"Unbiased Loss Development Factors"*, *PCAS*, Vol. LXXXI (1994), pp. 154–222. | [`src/deterministic/murphy.rs`](../src/deterministic/murphy.rs)<br>Generalized weighted OLS $`C_{i,j+1} = \alpha_j + \beta_j C_{i,j} + \varepsilon_{i,j}`$ with variance weights $`C_{i,j}^\delta`$ ($`\delta \in \{0, 1, 2\}`$) and exact recursive analytical process + parameter MSE | Exact equivalence to Mack (1993) at $`\delta = 1,\; \alpha_j = 0`$ on `GenIns`, Brosius (1993) at $`\delta = 0`$ with intercept, and simple-average recovery at $`\delta = 2`$ |
-| **Taylor (1977)**<br>G. C. Taylor, *"Separation of Inflation and Other Effects from the Distribution of Non-Life Insurance Claim Delays"*, *ASTIN Bulletin*, Vol. 9, No. 1–2 (1977), pp. 219–230. | [`src/deterministic/separation.rs`](../src/deterministic/separation.rs)<br>Non-parametric Arithmetic backward recursion and Geometric log-linear QR Separation factoring incremental costs per exposure into delay proportions $`r_j`$ ($`\sum r_j = 1`$) and calendar inflation indices $`\lambda_{i+j}`$ | Exact recovery on synthetic constant-delay / stepped-inflation triangles for both Arithmetic and Geometric variants |
-| **Gisler & Wüthrich (2008)**<br>A. Gisler & M. V. Wüthrich, *"Credibility for the Chain Ladder Reserving Method"*, *ASTIN Bulletin*, Vol. 38, No. 2 (2008), pp. 565–600. | [`src/deterministic/credibility_cl.rs`](../src/deterministic/credibility_cl.rs)<br>Bühlmann–Straub credibility shrinkage $`\hat{f}_k^{\text{cred}} = \alpha_k \hat{f}_k^{\text{CL}} + (1 - \alpha_k) f_k^{(0)}`$, collective empirical Bayes parameter estimation, and exact analytical MSEP | Exact reduction to Mack (1993) as $`\tau_k^2 \to \infty`$ ($`\alpha_k \to 1`$) and pure prior as $`\tau_k^2 \to 0`$ ($`\alpha_k \to 0`$) |
-| **Braun (2004) / Merz & Wüthrich (2008)**<br>C. Braun, *"The Prediction Error of the Chain Ladder Method Applied to Correlated Run-Off Triangles"*, *ASTIN Bulletin*, Vol. 34, No. 2 (2004), pp. 399–423.<br>M. Merz & M. V. Wüthrich, *"Prediction Error of the Multivariate Chain Ladder Reserving Method"*, *North American Actuarial Journal (NAAJ)*, Vol. 12, No. 2 (2008), pp. 175–197. | [`src/stochastic/multivariate_mack.rs`](../src/stochastic/multivariate_mack.rs)<br>Distribution-free analytical MSEP across $`N`$ correlated run-off triangles using unbiased cross-triangle covariance $`\hat{\sigma}_k^{(r,s)}`$ and full reserve covariance/correlation matrices | Exact reduction to `stochastic::mack` when $`N = 1`$, unit-correlation zero-diversification check, and `GenIns` + Friedland Auto multi-line benchmark |
-| **Pröhl & Schmidt (2005) / Zhang (2010)**<br>C. Pröhl & K. D. Schmidt, *"Multivariate Chain-Ladder"*, *Dresdner Schriften zu Versicherungsmathematik* (2005).<br>Y. Zhang, *"A General Multivariate Chain Ladder Model"*, *Insurance: Mathematics and Economics*, Vol. 46, No. 3 (2010), pp. 588–599. | [`src/stochastic/multivariate_cl.rs`](../src/stochastic/multivariate_cl.rs)<br>Joint $`K`$-line Diagonal MCL and General GMCL ($`Y_{i,k+1} = B_k Y_{i,k} + \varepsilon_{i,k+1}`$) with full $`K \times K`$ residual and reserve MSEP covariance matrices | Exact diagonal-MCL parity with univariate Mack and cross-line GMCL spillover recovery |
-| **Schnieper (1991) / Liu & Verrall (2009)**<br>R. Schnieper, *"Separating True IBNR and IBNER Claims"*, *ASTIN Bulletin*, Vol. 21, No. 1 (1991), pp. 111–127.<br>H. Liu & R. Verrall, *"A Stochastic Model for Separating True IBNR and IBNER Claims"*, *ASTIN Bulletin*, Vol. 39, No. 1 (2009), pp. 199–225. | [`src/deterministic/schnieper.rs`](../src/deterministic/schnieper.rs)<br>Two-triangle decomposition into newly reported claims $`N_{i,j}`$ (True IBNR) and signed development on prior known claims $`D_{i,j}`$ (IBNER) with Mack-style analytical MSEP | Exact additive identity $`\text{IBNR} + \text{IBNER} = \text{Total Reserve}`$ and exact reduction to Mack (1993) when $`N_{i,j} = 0`$ for $`j \ge 1`$ |
-| **Martínez-Miranda, Nielsen & Verrall (2012)**<br>M. D. Martínez-Miranda, J. P. Nielsen & R. J. Verrall, *"Double Chain Ladder"*, *ASTIN Bulletin*, Vol. 42, No. 1 (2012), pp. 59–76. | [`src/deterministic/double_chain_ladder.rs`](../src/deterministic/double_chain_ladder.rs)<br>Paid-loss + reported-count deconvolution into reporting delay $`\hat{\beta}_j`$, payment delay $`\hat{\pi}_l`$, underwriting severity inflation $`\hat{\gamma}_i`$, and RBNS vs. IBNR reserves (in-triangle and tail) | Exact deconvolution recovery and exact reproduction of standard paid CL total reserve on noiseless portfolios |
-| **De Jong & Zehnwirth (1983) / Verrall (1989)**<br>P. de Jong & B. Zehnwirth, *"Claims Reserving, State-Space Models and the Kalman Filter"*, *Journal of the Institute of Actuaries (JIA)*, Vol. 110, No. 1 (1983), pp. 157–181.<br>R. J. Verrall, *"A State Space Representation of the Chain Ladder Linear Model"*, *JIA*, Vol. 116, No. 3 (1989), pp. 589–609. | [`src/stochastic/kalman_reserving.rs`](../src/stochastic/kalman_reserving.rs)<br>Recursive sequential Joseph-form Kalman filter over calendar diagonals tracking dynamic calendar-year inflation shifts with exact log-normal predictive MSEP | Equivalence to static log-linear CL (`ptf_regression`) when $`Q = 0`$ and synthetic inflation regime-shift tracking |
-| **Hertig (1985)**<br>J. Hertig, *"A Statistical Approach to IBNR-Reserves in Marine Reinsurance"*, *ASTIN Bulletin*, Vol. 15, No. 2 (1985), pp. 171–183. | [`src/stochastic/hertig.rs`](../src/stochastic/hertig.rs)<br>Exact closed-form log-normal link-ratio model $`\ln(C_{i,k+1} / C_{i,k}) \sim \mathcal{N}(\mu_k, \sigma_k^2)`$ with analytical mean, variance, skewness, cross-origin covariance, and exact / Fenton–Wilkinson quantiles | Exact analytical moment & quantile agreement vs. Monte Carlo log-normal link simulation; `RAA` 10×10 benchmark |
-| **Pinto & Gogol (1987) / Siewert (1996)**<br>J. Pinto & D. F. Gogol, *"An Analysis of Excess Loss Development"*, *PCAS*, Vol. LXXIV (1987), pp. 227–255.<br>J. P. Siewert, *"A Model for Reserving Workers Compensation High Deductibles"*, *CAS Forum* (1996), pp. 217–244. | [`src/excess/excess_development.rs`](../src/excess/excess_development.rs)<br>Derives excess-of-$`L`$, limited-to-$`L`$, and bounded-layer CDFs/LDFs via $`\text{CDF}_j^{\text{xs}}(L) = \text{CDF}_j^{\text{GU}} \cdot R_\infty(L) / R_j(L)`$ from empirical ratios or `SeverityDistribution` schedules | Exact conservation identity $`\text{Limited Ultimate}(L) + \text{Excess Ultimate}(L) = \text{Ground-Up Ultimate}`$ across all maturities on `GenIns` |
-| **Antonio & Plat (2014)**<br>K. Antonio & R. Plat, *"Micro-Level Stochastic Loss Reserving for General Insurance"*, *Scandinavian Actuarial Journal*, Vol. 2014, No. 7 (2014), pp. 649–669. | [`src/stochastic/micro_reserving.rs`](../src/stochastic/micro_reserving.rs)<br>Individual-claim reserving: truncation-corrected NHPP occurrence intensity, right-truncated MLE reporting delay, multi-state payment/settlement hazards, and deterministic RBNS + IBNR Monte Carlo simulation | *Synthetic recovery* (`source_benchmarks` line ~1500, `micro_reserving::tests`): Synthetic total-reserve recovery within 20% tolerance on a seeded portfolio (`seed = 2026`, `1,500` draws) and parameter recovery |
+### Murphy (1994)
+
+D. M. Murphy, *"Unbiased Loss Development Factors"*, *PCAS*, Vol. LXXXI (1994), pp. 154–222.
+
+**Implementation** · [`src/deterministic/murphy.rs`](../src/deterministic/murphy.rs)
+
+**Formulation** · Generalized weighted OLS $`C_{i,j+1} = \alpha_j + \beta_j C_{i,j} + \varepsilon_{i,j}`$ with variance weights $`C_{i,j}^\delta`$ ($`\delta \in \{0, 1, 2\}`$) and exact recursive analytical process + parameter MSE
+
+**Verification** · Exact equivalence to Mack (1993) at $`\delta = 1,\; \alpha_j = 0`$ on `GenIns`, Brosius (1993) at $`\delta = 0`$ with intercept, and simple-average recovery at $`\delta = 2`$
+
+### Taylor (1977)
+
+G. C. Taylor, *"Separation of Inflation and Other Effects from the Distribution of Non-Life Insurance Claim Delays"*, *ASTIN Bulletin*, Vol. 9, No. 1–2 (1977), pp. 219–230.
+
+**Implementation** · [`src/deterministic/separation.rs`](../src/deterministic/separation.rs)
+
+**Formulation** · Non-parametric Arithmetic backward recursion and Geometric log-linear QR Separation factoring incremental costs per exposure into delay proportions $`r_j`$ ($`\sum r_j = 1`$) and calendar inflation indices $`\lambda_{i+j}`$
+
+**Verification** · Exact recovery on synthetic constant-delay / stepped-inflation triangles for both Arithmetic and Geometric variants
+
+### Gisler & Wüthrich (2008)
+
+A. Gisler & M. V. Wüthrich, *"Credibility for the Chain Ladder Reserving Method"*, *ASTIN Bulletin*, Vol. 38, No. 2 (2008), pp. 565–600.
+
+**Implementation** · [`src/deterministic/credibility_cl.rs`](../src/deterministic/credibility_cl.rs)
+
+**Formulation** · Bühlmann–Straub credibility shrinkage $`\hat{f}_k^{\text{cred}} = \alpha_k \hat{f}_k^{\text{CL}} + (1 - \alpha_k) f_k^{(0)}`$, collective empirical Bayes parameter estimation, and exact analytical MSEP
+
+**Verification** · Exact reduction to Mack (1993) as $`\tau_k^2 \to \infty`$ ($`\alpha_k \to 1`$) and pure prior as $`\tau_k^2 \to 0`$ ($`\alpha_k \to 0`$)
+
+### Braun (2004) / Merz & Wüthrich (2008)
+
+- C. Braun, *"The Prediction Error of the Chain Ladder Method Applied to Correlated Run-Off Triangles"*, *ASTIN Bulletin*, Vol. 34, No. 2 (2004), pp. 399–423.
+- M. Merz & M. V. Wüthrich, *"Prediction Error of the Multivariate Chain Ladder Reserving Method"*, *North American Actuarial Journal (NAAJ)*, Vol. 12, No. 2 (2008), pp. 175–197.
+
+**Implementation** · [`src/stochastic/multivariate_mack.rs`](../src/stochastic/multivariate_mack.rs)
+
+**Formulation** · Distribution-free analytical MSEP across $`N`$ correlated run-off triangles using unbiased cross-triangle covariance $`\hat{\sigma}_k^{(r,s)}`$ and full reserve covariance/correlation matrices
+
+**Verification** · Exact reduction to `stochastic::mack` when $`N = 1`$, unit-correlation zero-diversification check, and `GenIns` + Friedland Auto multi-line benchmark
+
+### Pröhl & Schmidt (2005) / Zhang (2010)
+
+- C. Pröhl & K. D. Schmidt, *"Multivariate Chain-Ladder"*, *Dresdner Schriften zu Versicherungsmathematik* (2005).
+- Y. Zhang, *"A General Multivariate Chain Ladder Model"*, *Insurance: Mathematics and Economics*, Vol. 46, No. 3 (2010), pp. 588–599.
+
+**Implementation** · [`src/stochastic/multivariate_cl.rs`](../src/stochastic/multivariate_cl.rs)
+
+**Formulation** · Joint $`K`$-line Diagonal MCL and General GMCL ($`Y_{i,k+1} = B_k Y_{i,k} + \varepsilon_{i,k+1}`$) with full $`K \times K`$ residual and reserve MSEP covariance matrices
+
+**Verification** · Exact diagonal-MCL parity with univariate Mack and cross-line GMCL spillover recovery
+
+### Schnieper (1991) / Liu & Verrall (2009)
+
+- R. Schnieper, *"Separating True IBNR and IBNER Claims"*, *ASTIN Bulletin*, Vol. 21, No. 1 (1991), pp. 111–127.
+- H. Liu & R. Verrall, *"A Stochastic Model for Separating True IBNR and IBNER Claims"*, *ASTIN Bulletin*, Vol. 39, No. 1 (2009), pp. 199–225.
+
+**Implementation** · [`src/deterministic/schnieper.rs`](../src/deterministic/schnieper.rs)
+
+**Formulation** · Two-triangle decomposition into newly reported claims $`N_{i,j}`$ (True IBNR) and signed development on prior known claims $`D_{i,j}`$ (IBNER) with Mack-style analytical MSEP
+
+**Verification** · Exact additive identity $`\text{IBNR} + \text{IBNER} = \text{Total Reserve}`$ and exact reduction to Mack (1993) when $`N_{i,j} = 0`$ for $`j \ge 1`$
+
+### Martínez-Miranda, Nielsen & Verrall (2012)
+
+M. D. Martínez-Miranda, J. P. Nielsen & R. J. Verrall, *"Double Chain Ladder"*, *ASTIN Bulletin*, Vol. 42, No. 1 (2012), pp. 59–76.
+
+**Implementation** · [`src/deterministic/double_chain_ladder.rs`](../src/deterministic/double_chain_ladder.rs)
+
+**Formulation** · Paid-loss + reported-count deconvolution into reporting delay $`\hat{\beta}_j`$, payment delay $`\hat{\pi}_l`$, underwriting severity inflation $`\hat{\gamma}_i`$, and RBNS vs. IBNR reserves (in-triangle and tail)
+
+**Verification** · Exact deconvolution recovery and exact reproduction of standard paid CL total reserve on noiseless portfolios
+
+### De Jong & Zehnwirth (1983) / Verrall (1989)
+
+- P. de Jong & B. Zehnwirth, *"Claims Reserving, State-Space Models and the Kalman Filter"*, *Journal of the Institute of Actuaries (JIA)*, Vol. 110, No. 1 (1983), pp. 157–181.
+- R. J. Verrall, *"A State Space Representation of the Chain Ladder Linear Model"*, *JIA*, Vol. 116, No. 3 (1989), pp. 589–609.
+
+**Implementation** · [`src/stochastic/kalman_reserving.rs`](../src/stochastic/kalman_reserving.rs)
+
+**Formulation** · Recursive sequential Joseph-form Kalman filter over calendar diagonals tracking dynamic calendar-year inflation shifts with exact log-normal predictive MSEP
+
+**Verification** · Equivalence to static log-linear CL (`ptf_regression`) when $`Q = 0`$ and synthetic inflation regime-shift tracking
+
+### Hertig (1985)
+
+J. Hertig, *"A Statistical Approach to IBNR-Reserves in Marine Reinsurance"*, *ASTIN Bulletin*, Vol. 15, No. 2 (1985), pp. 171–183.
+
+**Implementation** · [`src/stochastic/hertig.rs`](../src/stochastic/hertig.rs)
+
+**Formulation** · Exact closed-form log-normal link-ratio model $`\ln(C_{i,k+1} / C_{i,k}) \sim \mathcal{N}(\mu_k, \sigma_k^2)`$ with analytical mean, variance, skewness, cross-origin covariance, and exact / Fenton–Wilkinson quantiles
+
+**Verification** · Exact analytical moment & quantile agreement vs. Monte Carlo log-normal link simulation; `RAA` 10×10 benchmark
+
+### Pinto & Gogol (1987) / Siewert (1996)
+
+- J. Pinto & D. F. Gogol, *"An Analysis of Excess Loss Development"*, *PCAS*, Vol. LXXIV (1987), pp. 227–255.
+- J. P. Siewert, *"A Model for Reserving Workers Compensation High Deductibles"*, *CAS Forum* (1996), pp. 217–244.
+
+**Implementation** · [`src/excess/excess_development.rs`](../src/excess/excess_development.rs)
+
+**Formulation** · Derives excess-of-$`L`$, limited-to-$`L`$, and bounded-layer CDFs/LDFs via $`\text{CDF}_j^{\text{xs}}(L) = \text{CDF}_j^{\text{GU}} \cdot R_\infty(L) / R_j(L)`$ from empirical ratios or `SeverityDistribution` schedules
+
+**Verification** · Exact conservation identity $`\text{Limited Ultimate}(L) + \text{Excess Ultimate}(L) = \text{Ground-Up Ultimate}`$ across all maturities on `GenIns`
+
+### Antonio & Plat (2014)
+
+K. Antonio & R. Plat, *"Micro-Level Stochastic Loss Reserving for General Insurance"*, *Scandinavian Actuarial Journal*, Vol. 2014, No. 7 (2014), pp. 649–669.
+
+**Implementation** · [`src/stochastic/micro_reserving.rs`](../src/stochastic/micro_reserving.rs)
+
+**Formulation** · Individual-claim reserving: truncation-corrected NHPP occurrence intensity, right-truncated MLE reporting delay, multi-state payment/settlement hazards, and deterministic RBNS + IBNR Monte Carlo simulation
+
+**Verification** · *Synthetic recovery* (`source_benchmarks` line ~1500, `micro_reserving::tests`): Synthetic total-reserve recovery within 20% tolerance on a seeded portfolio (`seed = 2026`, `1,500` draws) and parameter recovery
 
 ---
 
 ## 8. Sub-Annual Development, Asymmetric Grids & Pre-12-Month Stub Periods
 
-| Source & Citation | Implementation & Formulation | Verification Benchmark |
-| :--- | :--- | :--- |
-| **Friedland (2010)**<br>J. Friedland, *Estimating Unpaid Claims Using Basic Techniques*, Casualty Actuarial Society (2010), Ch. 7–10. | [`src/subannual/grid.rs`](../src/subannual/grid.rs) (`asymmetric_age_grid`), [`src/subannual/stub.rs`](../src/subannual/stub.rs) (`stub_exposure_scale`), [`src/subannual/reserving.rs`](../src/subannual/reserving.rs) (`asymmetric_chain_ladder`, `interim_bf`, `interim_cape_cod`) | Exact reduction to square CL/BF/Cape Cod on `GenIns` and Friedland US Industry Auto<br>2:1, 4:1, and 12:1 asymmetric grids with interim stub pro-rating |
-| **Bloom (2015)**<br>A. Bloom, *"Interpolation and Extrapolation of Loss Development Factors for Interim Valuations"*, Casualty Actuarial Society (2015). | [`src/subannual/interp.rs`](../src/subannual/interp.rs) (`interp_exponential`), [`src/subannual/stub.rs`](../src/subannual/stub.rs) (`stub_plus12`, `stub_power_ratio`, `stub_natural_log`, `stub_exposure_scale`), [`src/subannual/grid.rs`](../src/subannual/grid.rs) (`stub_average_age`) | Exact knot agreement at 12m, conservative ordering `stub_natural_log > stub_plus12`, exact geometric product parity |
-| **Robbin (2018)**<br>I. Robbin, *"Interpolation of Annual Development Patterns"* (SWIMON, Spliced Weibull, IVF12, Equilibrium IBNR test), Casualty Actuarial Society (2018). | [`src/subannual/interp.rs`](../src/subannual/interp.rs) (`interp_swimon`, `interp_spliced_weibull`, `interp_ivf12`), [`src/subannual/diagnostics.rs`](../src/subannual/diagnostics.rs) (`equilibrium_ibnr_check`, `subannual_product_parity`) | SWIMON zero-oscillation equilibrium IBNR pass (vs. sawtooth oscillation in linear/exponential CDF), exact Weibull curve recovery, PCHIP 12-month-factor IVF12 (knot/identity goldens, distinct from exponential), quarterly/monthly product parity on Friedland Auto |
-| **Sherman (1984)**<br>R. E. Sherman, *"Extrapolating, Smoothing, and Interpolating Development Factors"*, *PCAS*, Vol. LXXI (1984), pp. 122–155. | [`src/subannual/interp.rs`](../src/subannual/interp.rs) (`interp_inverse_power`)<br>Fits $`f(t) - 1 = a t^{-b}`$ and integrates continuous log-rate via Gauss–Legendre quadrature | Exact parameter recovery ($`a,\; b,\; R^2 = 1.0`$) on synthetic inverse-power patterns and exact sub-annual product parity |
-| **Clark (2003)**<br>D. R. Clark, *"LDF Curve-Fitting and Stochastic Reserving: A Maximum Likelihood Approach"*, *CAS Fall Forum* (2003), pp. 41–92. | [`src/subannual/clark_exact.rs`](../src/subannual/clark_exact.rs) (`clark_mle_exact_age`, `fit_clark_ldf_exact_age`, `fit_clark_cape_cod_exact_age`)<br>Loglogistic/Weibull ODP MLE with per-cell exact average claim ages and stub exposure weights | Exact reduction to `clark_mle` on `GenIns` and exact parameter/reserve recovery on annual × quarterly asymmetric triangles with a 6-month stub |
-| **Shapland (2016)**<br>M. R. Shapland, *Using the ODP Bootstrap Model: A Practitioner's Guide*, Casualty Actuarial Society Monograph No. 4 (2016). | [`src/subannual/grid.rs`](../src/subannual/grid.rs) (`calendar_diagonal_index`), [`src/subannual/odp_asymmetric.rs`](../src/subannual/odp_asymmetric.rs) (`fit_asymmetric_odp`, `asymmetric_odp_bootstrap`) | Exact reduction to `fit_odp` on `GenIns`, exact $`\sum h_{ii} = p`$ and saturated-corner exclusion on asymmetric 2:1 / 4:1 grids, calendar-shock localization |
+### Friedland (2010) · Interim estimates
+
+J. Friedland, *Estimating Unpaid Claims Using Basic Techniques*, Casualty Actuarial Society (2010), Ch. 7–10.
+
+**Implementation** · [`src/subannual/grid.rs`](../src/subannual/grid.rs) (`asymmetric_age_grid`), [`src/subannual/stub.rs`](../src/subannual/stub.rs) (`stub_exposure_scale`), [`src/subannual/reserving.rs`](../src/subannual/reserving.rs) (`asymmetric_chain_ladder`, `interim_bf`, `interim_cape_cod`)
+
+**Verification**
+
+- Exact reduction to square CL/BF/Cape Cod on `GenIns` and Friedland US Industry Auto
+- 2:1, 4:1, and 12:1 asymmetric grids with interim stub pro-rating
+
+### Bloom (2015) · Exponential interpolation
+
+A. Bloom, *"Interpolation and Extrapolation of Loss Development Factors for Interim Valuations"*, Casualty Actuarial Society (2015).
+
+**Implementation** · [`src/subannual/interp.rs`](../src/subannual/interp.rs) (`interp_exponential`), [`src/subannual/stub.rs`](../src/subannual/stub.rs) (`stub_plus12`, `stub_power_ratio`, `stub_natural_log`, `stub_exposure_scale`), [`src/subannual/grid.rs`](../src/subannual/grid.rs) (`stub_average_age`)
+
+**Verification** · Exact knot agreement at 12m, conservative ordering `stub_natural_log > stub_plus12`, exact geometric product parity
+
+### Robbin (2018) · Annual pattern interpolation
+
+I. Robbin, *"Interpolation of Annual Development Patterns"* (SWIMON, Spliced Weibull, IVF12, Equilibrium IBNR test), Casualty Actuarial Society (2018).
+
+**Implementation** · [`src/subannual/interp.rs`](../src/subannual/interp.rs) (`interp_swimon`, `interp_spliced_weibull`, `interp_ivf12`), [`src/subannual/diagnostics.rs`](../src/subannual/diagnostics.rs) (`equilibrium_ibnr_check`, `subannual_product_parity`)
+
+**Verification** · SWIMON zero-oscillation equilibrium IBNR pass (vs. sawtooth oscillation in linear/exponential CDF), exact Weibull curve recovery, PCHIP 12-month-factor IVF12 (knot/identity goldens, distinct from exponential), quarterly/monthly product parity on Friedland Auto
+
+### Sherman (1984) · Inverse power curve
+
+R. E. Sherman, *"Extrapolating, Smoothing, and Interpolating Development Factors"*, *PCAS*, Vol. LXXI (1984), pp. 122–155.
+
+**Implementation** · [`src/subannual/interp.rs`](../src/subannual/interp.rs) (`interp_inverse_power`)
+
+**Formulation** · Fits $`f(t) - 1 = a t^{-b}`$ and integrates continuous log-rate via Gauss–Legendre quadrature
+
+**Verification** · Exact parameter recovery ($`a,\; b,\; R^2 = 1.0`$) on synthetic inverse-power patterns and exact sub-annual product parity
+
+### Clark (2003) · Exact claim ages
+
+D. R. Clark, *"LDF Curve-Fitting and Stochastic Reserving: A Maximum Likelihood Approach"*, *CAS Fall Forum* (2003), pp. 41–92.
+
+**Implementation** · [`src/subannual/clark_exact.rs`](../src/subannual/clark_exact.rs) (`clark_mle_exact_age`, `fit_clark_ldf_exact_age`, `fit_clark_cape_cod_exact_age`)
+
+**Formulation** · Loglogistic/Weibull ODP MLE with per-cell exact average claim ages and stub exposure weights
+
+**Verification** · Exact reduction to `clark_mle` on `GenIns` and exact parameter/reserve recovery on annual × quarterly asymmetric triangles with a 6-month stub
+
+### Shapland (2016) · Asymmetric grids
+
+M. R. Shapland, *Using the ODP Bootstrap Model: A Practitioner's Guide*, Casualty Actuarial Society Monograph No. 4 (2016).
+
+**Implementation** · [`src/subannual/grid.rs`](../src/subannual/grid.rs) (`calendar_diagonal_index`), [`src/subannual/odp_asymmetric.rs`](../src/subannual/odp_asymmetric.rs) (`fit_asymmetric_odp`, `asymmetric_odp_bootstrap`)
+
+**Verification** · Exact reduction to `fit_odp` on `GenIns`, exact $`\sum h_{ii} = p`$ and saturated-corner exclusion on asymmetric 2:1 / 4:1 grids, calendar-shock localization
 
 ---
 
 ## 9. Reserve Risk, Forecast Identification & Validation
 
-| Source & Citation | Implementation & Formulation | Verification Benchmark |
-| :--- | :--- | :--- |
-| **England, Verrall & Wüthrich (2019)**<br>P. D. England, R. J. Verrall & M. V. Wüthrich, *"On the Lifetime and One-Year Views of Reserve Risk, with Application to IFRS 17 and Solvency II Risk Margins"*, *Insurance: Mathematics and Economics*, Vol. 85 (2019), pp. 74–88, §§3–4. | [`src/stochastic/reserve_runoff.rs`](../src/stochastic/reserve_runoff.rs) (`ChainLadderRollForward`, `mack_one_year_runoff`, `mack_one_year_runoff_with_options`, `odp_one_year_runoff`)<br>Fixed-history one-year re-reserving simulation emitting opening reserve $`R_t`$, next-year payments $`P_{t+1}`$, closing reserve $`R_{t+1}`$, adverse development $`L_{t+1} = P_{t+1} + R_{t+1} - R_t`$, and lifetime reserve $`R_{\text{life}}`$ on the same origin cohort, with VaR / TVaR and emergence ratio | *Published numerical reproduction (simulation vs. analytical target)* (`source_benchmarks::england_verrall_wuthrich_2019_*`): `GenIns` Table 2 (`20,000` draws, seed `20_190_111`) — opening reserve `18,680,856`, simulated 1-yr CDR SD vs. analytical `1,778,968` and lifetime SD vs. `2,447,095` within `3%` (Normal) / `8%` (residual bootstrap), with `|mean bias| / R_t < 0.5%`<br>*Analytical identity*: Exact pathwise $`L_{t+1} = P_{t+1} + R_{t+1} - R_t`$ and ODP roll-forward parity with `bootstrap_odp_cdr` |
-| **Kuang, Nielsen & Nielsen (2008a, 2008b)**<br>D. Kuang, B. Nielsen & J. P. Nielsen, *"Identification of the Age-Period-Cohort Model and the Extended Chain-Ladder Model"*, *Biometrika*, Vol. 95, No. 4 (2008), pp. 979–984; *"Forecasting with the Age-Period-Cohort Model and the Extended Chain-Ladder Model"*, *Biometrika*, Vol. 95, No. 4 (2008), pp. 985–991. | [`src/stochastic/ptf_regression.rs`](../src/stochastic/ptf_regression.rs) (`CalendarSpec::ChangePointsOnly`, `PtfOptions::future_calendar_rate`)<br>Identifiable calendar acceleration under APC drift transformation $`(a_i, b_j, c_t) \mapsto (a_i + di, b_j + dj, c_t - dt)`$ and explicit future-calendar extrapolation policy | *Analytical identity* (`ptf_regression::tests::ptf_apc_reparameterization_invariance_on_future_cell_means`): Identical fitted values, calendar regime shifts, and future cell means under equivalent APC drift parameterizations |
-| **Gneiting & Raftery (2007)**<br>T. Gneiting & A. E. Raftery, *"Strictly Proper Scoring Rules, Prediction, and Estimation"*, *Journal of the American Statistical Association*, Vol. 102, No. 477 (2007), pp. 359–378. | [`src/capital/reserve_distribution.rs`](../src/capital/reserve_distribution.rs) (`crps_empirical`, `pit_empirical`, `interval_score`)<br>Stateless $`O(N \log N)`$ empirical CRPS, Probability Integral Transform, and central Winkler interval score for out-of-sample predictive validation harnesses | *Analytical identity* (`reserve_distribution::tests::empirical_scoring_rules_satisfy_exact_identities`): Exact parity against $`O(N^2)`$ pairwise CRPS definition, point-forecast MAE reduction, PIT counts, and Winkler penalty |
+### England, Verrall & Wüthrich (2019)
+
+P. D. England, R. J. Verrall & M. V. Wüthrich, *"On the Lifetime and One-Year Views of Reserve Risk, with Application to IFRS 17 and Solvency II Risk Margins"*, *Insurance: Mathematics and Economics*, Vol. 85 (2019), pp. 74–88, §§3–4.
+
+**Implementation** · [`src/stochastic/reserve_runoff.rs`](../src/stochastic/reserve_runoff.rs) (`ChainLadderRollForward`, `mack_one_year_runoff`, `mack_one_year_runoff_with_options`, `odp_one_year_runoff`)
+
+**Formulation** · Fixed-history one-year re-reserving simulation emitting opening reserve $`R_t`$, next-year payments $`P_{t+1}`$, closing reserve $`R_{t+1}`$, adverse development $`L_{t+1} = P_{t+1} + R_{t+1} - R_t`$, and lifetime reserve $`R_{\text{life}}`$ on the same origin cohort, with VaR / TVaR and emergence ratio
+
+**Verification**
+
+- *Published numerical reproduction (simulation vs. analytical target)* (`source_benchmarks::england_verrall_wuthrich_2019_*`): `GenIns` Table 2 (`20,000` draws, seed `20_190_111`) — opening reserve `18,680,856`, simulated 1-yr CDR SD vs. analytical `1,778,968` and lifetime SD vs. `2,447,095` within `3%` (Normal) / `8%` (residual bootstrap), with `|mean bias| / R_t < 0.5%`
+- *Analytical identity*: Exact pathwise $`L_{t+1} = P_{t+1} + R_{t+1} - R_t`$ and ODP roll-forward parity with `bootstrap_odp_cdr`
+
+### Kuang, Nielsen & Nielsen (2008a, 2008b)
+
+D. Kuang, B. Nielsen & J. P. Nielsen, *"Identification of the Age-Period-Cohort Model and the Extended Chain-Ladder Model"*, *Biometrika*, Vol. 95, No. 4 (2008), pp. 979–984; *"Forecasting with the Age-Period-Cohort Model and the Extended Chain-Ladder Model"*, *Biometrika*, Vol. 95, No. 4 (2008), pp. 985–991.
+
+**Implementation** · [`src/stochastic/ptf_regression.rs`](../src/stochastic/ptf_regression.rs) (`CalendarSpec::ChangePointsOnly`, `PtfOptions::future_calendar_rate`)
+
+**Formulation** · Identifiable calendar acceleration under APC drift transformation $`(a_i, b_j, c_t) \mapsto (a_i + di, b_j + dj, c_t - dt)`$ and explicit future-calendar extrapolation policy
+
+**Verification** · *Analytical identity* (`ptf_regression::tests::ptf_apc_reparameterization_invariance_on_future_cell_means`): Identical fitted values, calendar regime shifts, and future cell means under equivalent APC drift parameterizations
+
+### Gneiting & Raftery (2007)
+
+T. Gneiting & A. E. Raftery, *"Strictly Proper Scoring Rules, Prediction, and Estimation"*, *Journal of the American Statistical Association*, Vol. 102, No. 477 (2007), pp. 359–378.
+
+**Implementation** · [`src/capital/reserve_distribution.rs`](../src/capital/reserve_distribution.rs) (`crps_empirical`, `pit_empirical`, `interval_score`)
+
+**Formulation** · Stateless $`O(N \log N)`$ empirical CRPS, Probability Integral Transform, and central Winkler interval score for out-of-sample predictive validation harnesses
+
+**Verification** · *Analytical identity* (`reserve_distribution::tests::empirical_scoring_rules_satisfy_exact_identities`): Exact parity against $`O(N^2)`$ pairwise CRPS definition, point-forecast MAE reduction, PIT counts, and Winkler penalty
 
 ---
 
@@ -142,12 +628,37 @@
 
 All built-in fixtures live in [`src/datasets.rs`](../src/datasets.rs) as static `f64` arrays with zero external I/O.
 
-| Fixture | Primary Source | Shape & Basis | Representation & Units | Key Published Reference Outputs |
-| :--- | :--- | :--- | :--- | :--- |
-| `raa()` | Reinsurance Association of America (1991), Automatic Facultative General Liability; Mack (1993), *ASTIN Bulletin* 23(2), Table 1 | 10×10 Incurred | Cumulative, thousands of USD (verbatim) | Mack (1993): `R = 52,135.23`, `SE = 26,909.01`; Sherman Bondy tail `1.0092` |
-| `genins()` | Taylor & Ashe (1983), *"Second Moments of Estimates of Outstanding Claims"*, *Journal of Econometrics* 23(1), pp. 37–61; England & Verrall (1999, 2002); England, Verrall & Wüthrich (2019), Table 2 | 10×10 Paid | Cumulative, unscaled currency units (verbatim) | Mack (1993): `R = 18,680,855.61`, `SE = 2,447,094.86`; Merz–Wüthrich 1-yr CDR `1,778,968`; ODP $\hat{\phi} = 52{,}601.36$, analytic PE `2,945,646` |
-| `quarg_mack_2004()` | Quarg & Mack (2004), *Blätter der DGVFM* 26(4) / *Variance* 2(2) (2008) | 7×7 Paid & Incurred | Cumulative, unscaled currency units (verbatim) | $\lambda^P = 0.6360$, $\lambda^I = 0.4362$, >90% youngest-origin paid/incurred gap reduction |
-| `friedland_us_industry_auto()` | Friedland (2010), *Estimating Unpaid Claims Using Basic Techniques* (CAS), US Industry Auto exhibits | 10×10 Paid, Reported & Earned Premium | Cumulative claims & annual earned premium, thousands of USD (verbatim) | Paid/Reported CL, BF, Benktander, Cape Cod, and Paid/Incurred reconciliation benchmarks |
+### `raa()`
+
+Reinsurance Association of America (1991), Automatic Facultative General Liability; Mack (1993), *ASTIN Bulletin* 23(2), Table 1
+
+**Data** · 10×10 Incurred · Cumulative, thousands of USD (verbatim)
+
+**Published results** · Mack (1993): `R = 52,135.23`, `SE = 26,909.01`; Sherman Bondy tail `1.0092`
+
+### `genins()`
+
+Taylor & Ashe (1983), *"Second Moments of Estimates of Outstanding Claims"*, *Journal of Econometrics* 23(1), pp. 37–61; England & Verrall (1999, 2002); England, Verrall & Wüthrich (2019), Table 2
+
+**Data** · 10×10 Paid · Cumulative, unscaled currency units (verbatim)
+
+**Published results** · Mack (1993): `R = 18,680,855.61`, `SE = 2,447,094.86`; Merz–Wüthrich 1-yr CDR `1,778,968`; ODP $\hat{\phi} = 52{,}601.36$, analytic PE `2,945,646`
+
+### `quarg_mack_2004()`
+
+Quarg & Mack (2004), *Blätter der DGVFM* 26(4) / *Variance* 2(2) (2008)
+
+**Data** · 7×7 Paid & Incurred · Cumulative, unscaled currency units (verbatim)
+
+**Published results** · $\lambda^P = 0.6360$, $\lambda^I = 0.4362$, >90% youngest-origin paid/incurred gap reduction
+
+### `friedland_us_industry_auto()`
+
+Friedland (2010), *Estimating Unpaid Claims Using Basic Techniques* (CAS), US Industry Auto exhibits
+
+**Data** · 10×10 Paid, Reported & Earned Premium · Cumulative claims & annual earned premium, thousands of USD (verbatim)
+
+**Published results** · Paid/Reported CL, BF, Benktander, Cape Cod, and Paid/Incurred reconciliation benchmarks
 
 ---
 
