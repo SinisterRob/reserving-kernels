@@ -1,6 +1,6 @@
 # Mack Chain-Ladder in Rust: A Worked Example
 
-This note reproduces the canonical **Mack (1993)** distribution-free chain-ladder reserve and standard error calculation on the **Reinsurance Association of America (RAA, 1991)** $10 \times 10$ incurred loss triangle using [`reserving-kernels`](https://github.com/SinisterRob/reserving-kernels) (`v0.3.0`).
+This note reproduces the canonical **Mack (1993)** distribution-free chain-ladder reserve and standard error calculation on the **Reinsurance Association of America (RAA, 1991)** $10 \times 10$ incurred loss triangle using [`reserving-kernels`](https://github.com/SinisterRob/reserving-kernels).
 
 Every figure below is computed directly by the runnable example [`examples/mack_raa.rs`](https://github.com/SinisterRob/reserving-kernels/blob/main/examples/mack_raa.rs) and verified in CI by [`mack_1993_raa_matches_published_reserves_and_standard_errors`](https://github.com/SinisterRob/reserving-kernels/blob/main/tests/source_benchmarks.rs#L162-L240).
 
@@ -36,7 +36,7 @@ Add `reserving-kernels` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-reserving-kernels = "0.5"
+reserving-kernels = "0.7"
 ```
 
 Run Mack's chain-ladder directly on the built-in RAA benchmark triangle (with unit tail factor `1.0`):
@@ -55,6 +55,8 @@ fn main() -> Result<(), ReservingError> {
         mack.total_standard_error,
         mack.total_cv * 100.0,
     );
+    assert!((mack.total_reserve - 52_135.23).abs() < 0.005);
+    assert!((mack.total_standard_error - 26_909.01).abs() < 0.005);
     Ok(())
 }
 ```

@@ -77,3 +77,6 @@ macro_rules! triangle {
         ])
     }};
 }
+
+#[cfg(any(test, doctest))]
+mod vignettes;

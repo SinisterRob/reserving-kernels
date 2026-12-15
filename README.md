@@ -21,6 +21,7 @@ The library depends only on [`actuarial-core`](https://crates.io/crates/actuaria
 - API documentation: <https://docs.rs/reserving-kernels>
 - Source repository: <https://github.com/SinisterRob/reserving-kernels>
 - Literature citations and equation mappings: [`docs/SOURCES.md`](https://github.com/SinisterRob/reserving-kernels/blob/main/docs/SOURCES.md)
+- [Actuarial vignette library and authoring template](https://github.com/SinisterRob/reserving-kernels/blob/main/docs/examples/README.md)
 - Worked walkthrough (Mack 1993 on RAA): [`docs/examples/mack-chain-ladder-raa.md`](https://github.com/SinisterRob/reserving-kernels/blob/main/docs/examples/mack-chain-ladder-raa.md)
 
 ## Installation
