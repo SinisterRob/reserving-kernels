@@ -1,6 +1,7 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/SinisterRob/reserving-kernels/main/assets/banner.png" alt="reserving-kernels — Actuarial computing in Rust" width="100%" />
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/SinisterRob/reserving-kernels/main/assets/banner.png" />
+  <img src="https://raw.githubusercontent.com/SinisterRob/reserving-kernels/main/assets/banner-light.png" alt="" width="100%" />
+</picture>
 
 # reserving-kernels — Loss Reserving in Rust
 
