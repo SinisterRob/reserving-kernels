@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "actuarial-core"
-version = "0.2.2"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81f3f5fe05bc0f0efac1c28771d3b8e20cbb103bf63295b0d7d5a2cab2193a99"
+checksum = "cdf5eabd539be5e75ca9c5a2318ad279b7ec43f15884644fc9b86f5d242be963"
 dependencies = [
  "serde",
 ]
