@@ -44,7 +44,7 @@ default = []
 wasm = []
 
 [dependencies]
-actuarial-core = "0.2.1"
+actuarial-core = "0.2.2"
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
