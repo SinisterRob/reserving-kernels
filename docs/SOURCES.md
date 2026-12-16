@@ -1,6 +1,6 @@
 # Actuarial sources
 
-Choose a topic, then a method to see its citations, equations, Rust code and tests.
+Choose a topic. Method links open full references. **View** opens the Rust file.
 
 [README](../README.md) · [Worked example](examples/mack-chain-ladder-raa.md) · [Benchmark tests](../tests/source_benchmarks.rs) · [Rust modules](../src/lib.rs)
 
@@ -9,10 +9,24 @@ Choose a topic, then a method to see its citations, equations, Rust code and tes
 <details>
 <summary><a name="1-loss-development--deterministic-point-estimators"></a><strong>Deterministic reserves</strong> · Chain ladder, BF, Benktander, Cape Cod</summary>
 
+| Method | Source | Rust |
+| --- | --- | --- |
+| [Born&shy;huetter–Fer&shy;guson](#user-content-ref-bornhuetter-ferguson) | BF (1972) | [View](../src/deterministic/bf.rs "src/deterministic/bf.rs") |
+| [Benk&shy;tander](#user-content-ref-benktander) | Mack (2000) | [View](../src/deterministic/benktander.rs "src/deterministic/benktander.rs") |
+| [Cape Cod](#user-content-ref-cape-cod) | Stanard (1985) | [View](../src/deterministic/cape_cod.rs "src/deterministic/cape_cod.rs") |
+| [Least squares](#user-content-ref-least-squares-development) | Brosius (1993) | [View](../src/deterministic/brosius.rs "src/deterministic/brosius.rs") |
+| [Munich chain ladder](#user-content-ref-munich-chain-ladder) | Quarg & Mack (2004) | [View](../src/deterministic/munich_chain_ladder.rs "src/deterministic/munich_chain_ladder.rs") |
+| [US Industry Auto](#user-content-ref-us-industry-auto-examples) | Friedland (2010) | [View](../src/deterministic/chain_ladder.rs "src/deterministic/chain_ladder.rs") |
+
+<details>
+<summary>Browse all 6 references</summary>
+
 <blockquote>
 
 <details>
 <summary><a name="bornhuetter--ferguson-1972"></a><strong>Bornhuetter–Ferguson</strong> · Bornhuetter &amp; Ferguson (1972)</summary>
+
+<a name="ref-bornhuetter-ferguson"></a>
 
 R. L. Bornhuetter & R. E. Ferguson, *"The Actuary and IBNR"*, *Proceedings of the Casualty Actuarial Society (PCAS)*, Vol. LIX (1972), pp. 181–195.
 
@@ -29,6 +43,8 @@ R. L. Bornhuetter & R. E. Ferguson, *"The Actuary and IBNR"*, *Proceedings of th
 
 <details>
 <summary><a name="benktander-1976--hovinen-1981--mack-2000"></a><strong>Benktander</strong> · Benktander (1976) / Hovinen (1981) / Mack (2000)</summary>
+
+<a name="ref-benktander"></a>
 
 - G. Benktander, *"An Approach to Credibility in Calculating IBNR for Casualty Excess Reinsurance"*, *Actuarial Review* (1976).
 - E. Hovinen, *"Additive and Continuous IBNR"*, *ASTIN Colloquium* (1981).
@@ -48,6 +64,8 @@ R. L. Bornhuetter & R. E. Ferguson, *"The Actuary and IBNR"*, *Proceedings of th
 <details>
 <summary><a name="bühlmann-1983--stanard-1985"></a><strong>Cape Cod</strong> · Bühlmann (1983) / Stanard (1985)</summary>
 
+<a name="ref-cape-cod"></a>
+
 J. N. Stanard, *"A Simulation Test of Prediction Errors of Loss Reserve Estimation Techniques"*, *PCAS*, Vol. LXXII (1985), pp. 124–148.
 
 **Implementation** · [`src/deterministic/cape_cod.rs`](../src/deterministic/cape_cod.rs), [`src/diagnostics/cape_cod_diagnostics.rs`](../src/diagnostics/cape_cod_diagnostics.rs)
@@ -61,6 +79,8 @@ J. N. Stanard, *"A Simulation Test of Prediction Errors of Loss Reserve Estimati
 <details>
 <summary><a name="brosius-1993"></a><strong>Least-squares development</strong> · Brosius (1993)</summary>
 
+<a name="ref-least-squares-development"></a>
+
 E. Brosius, *"Loss Development Using Credibility"*, Casualty Actuarial Society Study Note (1993).
 
 **Implementation** · [`src/deterministic/brosius.rs`](../src/deterministic/brosius.rs)
@@ -73,6 +93,8 @@ E. Brosius, *"Loss Development Using Credibility"*, Casualty Actuarial Society S
 
 <details>
 <summary><a name="quarg--mack-2004--2008"></a><strong>Munich chain ladder</strong> · Quarg &amp; Mack (2004 / 2008)</summary>
+
+<a name="ref-munich-chain-ladder"></a>
 
 G. Quarg & T. Mack, *"Munich Chain Ladder: A Reserving Method that Reduces the Gap between IBNR Projections Based on Paid Losses and IBNR Projections Based on Incurred Losses"*, *Blätter der DGVFM*, Vol. 26, No. 4 (2004), pp. 597–630; English reprint in *Variance*, Vol. 2, No. 2 (2008), pp. 266–299.
 
@@ -90,6 +112,8 @@ G. Quarg & T. Mack, *"Munich Chain Ladder: A Reserving Method that Reduces the G
 <details>
 <summary><a name="friedland-2010"></a><strong>US Industry Auto examples</strong> · Friedland (2010)</summary>
 
+<a name="ref-us-industry-auto-examples"></a>
+
 J. Friedland, *Estimating Unpaid Claims Using Basic Techniques*, Casualty Actuarial Society (2010), Ch. 7–10, 12–13.
 
 **Implementation** · [`src/deterministic/ldf.rs`](../src/deterministic/ldf.rs), [`src/deterministic/chain_ladder.rs`](../src/deterministic/chain_ladder.rs), [`src/deterministic/bf.rs`](../src/deterministic/bf.rs), [`src/deterministic/cape_cod.rs`](../src/deterministic/cape_cod.rs), [`src/deterministic/benktander.rs`](../src/deterministic/benktander.rs), [`src/deterministic/case_outstanding.rs`](../src/deterministic/case_outstanding.rs), [`src/deterministic/incremental_additive.rs`](../src/deterministic/incremental_additive.rs), [`src/diagnostics/paid_incurred_reconciliation.rs`](../src/diagnostics/paid_incurred_reconciliation.rs)
@@ -102,13 +126,29 @@ J. Friedland, *Estimating Unpaid Claims Using Basic Techniques*, Casualty Actuar
 
 </details>
 
+</details>
+
 <details>
 <summary><a name="2-stochastic-reserving-diagnostics--tail-extrapolation"></a><strong>Stochastic reserves</strong> · Mack, diagnostics, bootstrap and tails</summary>
+
+| Method | Source | Rust |
+| --- | --- | --- |
+| [Mack stand&shy;ard errors](#user-content-ref-chain-ladder-standard-errors) | Mack (1993) | [View](../src/stochastic/mack.rs "src/stochastic/mack.rs") |
+| [Mack diag&shy;nostics](#user-content-ref-correlation-and-calendar-tests) | Mack (1994) | [View](../src/diagnostics/mack_tests.rs "src/diagnostics/mack_tests.rs") |
+| [Tail un&shy;cer&shy;tainty](#user-content-ref-tail-uncertainty) | Mack (1999) | [View](../src/stochastic/mack.rs "src/stochastic/mack.rs") |
+| [ODP boot&shy;strap](#user-content-ref-odp-bootstrap) | England & Verrall (1999) | [View](../src/stochastic/bootstrap_odp.rs "src/stochastic/bootstrap_odp.rs") |
+| [Lev&shy;erage and re&shy;siduals](#user-content-ref-leverage-and-residual-adjustments) | Shapland (2016) | [View](../src/stochastic/bootstrap_odp.rs "src/stochastic/bootstrap_odp.rs") |
+| [Tail factors](#user-content-ref-tail-factors) | Sherman (1984) | [View](../src/deterministic/tail.rs "src/deterministic/tail.rs") |
+
+<details>
+<summary>Browse all 6 references</summary>
 
 <blockquote>
 
 <details>
 <summary><a name="mack-1993"></a><strong>Chain-ladder standard errors</strong> · Mack (1993)</summary>
+
+<a name="ref-chain-ladder-standard-errors"></a>
 
 T. Mack, *"Distribution-Free Calculation of the Standard Error of Chain Ladder Reserve Estimates"*, *ASTIN Bulletin*, Vol. 23, No. 2 (1993), pp. 213–225.
 
@@ -126,6 +166,8 @@ T. Mack, *"Distribution-Free Calculation of the Standard Error of Chain Ladder R
 <details>
 <summary><a name="mack-1994"></a><strong>Correlation and calendar tests</strong> · Mack (1994)</summary>
 
+<a name="ref-correlation-and-calendar-tests"></a>
+
 T. Mack, *"Measuring the Variability of Chain Ladder Reserve Estimates"*, *CAS Spring Forum* (1994), pp. 101–182.
 
 **Implementation** · [`src/diagnostics/mack_tests.rs`](../src/diagnostics/mack_tests.rs)
@@ -139,6 +181,8 @@ T. Mack, *"Measuring the Variability of Chain Ladder Reserve Estimates"*, *CAS S
 <details>
 <summary><a name="mack-1999"></a><strong>Tail uncertainty</strong> · Mack (1999)</summary>
 
+<a name="ref-tail-uncertainty"></a>
+
 T. Mack, *"The Standard Error of Chain Ladder Reserve Estimates: Recursive Calculation and Inclusion of a Tail Factor"*, *ASTIN Bulletin*, Vol. 29, No. 2 (1999), pp. 361–366.
 
 **Implementation** · [`src/stochastic/mack.rs`](../src/stochastic/mack.rs) (`MackTailSpec`, `analyze_with_tail_uncertainty`), [`src/deterministic/tail.rs`](../src/deterministic/tail.rs) (`estimate_mack_tail_spec`)
@@ -151,6 +195,8 @@ T. Mack, *"The Standard Error of Chain Ladder Reserve Estimates: Recursive Calcu
 
 <details>
 <summary><a name="renshaw--verrall-1998--england--verrall-1999-2002"></a><strong>ODP bootstrap</strong> · Renshaw &amp; Verrall (1998) / England &amp; Verrall (1999, 2002)</summary>
+
+<a name="ref-odp-bootstrap"></a>
 
 - A. E. Renshaw & R. J. Verrall, *"A Stochastic Model Underlying the Chain-Ladder Technique"*, *British Actuarial Journal*, Vol. 4, No. 4 (1998), pp. 903–923.
 - P. D. England & R. J. Verrall, *"Analytic and Bootstrap Estimates of Prediction Errors in Claims Reserving"*, *Insurance: Mathematics and Economics*, Vol. 25, No. 3 (1999), pp. 281–293.
@@ -170,6 +216,8 @@ T. Mack, *"The Standard Error of Chain Ladder Reserve Estimates: Recursive Calcu
 <details>
 <summary><a name="shapland-2016"></a><strong>Leverage and residual adjustments</strong> · Shapland (2016)</summary>
 
+<a name="ref-leverage-and-residual-adjustments"></a>
+
 M. R. Shapland, *Using the ODP Bootstrap Model: A Practitioner's Guide*, Casualty Actuarial Society Monograph No. 4 (2016).
 
 **Implementation** · [`src/stochastic/bootstrap_odp.rs`](../src/stochastic/bootstrap_odp.rs)
@@ -182,6 +230,8 @@ M. R. Shapland, *Using the ODP Bootstrap Model: A Practitioner's Guide*, Casualt
 
 <details>
 <summary><a name="sherman-1984--cas-tfwp-2013"></a><strong>Tail factors</strong> · Sherman (1984) &amp; CAS TFWP (2013)</summary>
+
+<a name="ref-tail-factors"></a>
 
 - R. E. Sherman, *"Extrapolating, Smoothing, and Interpolating Development Factors"*, *PCAS*, Vol. LXXI (1984), pp. 122–155.
 - CAS Tail Factor Working Party, *"The Estimation of Loss Development Tail Factors: A Summary Report"*, *CAS E-Forum*, Fall 2013.
@@ -201,13 +251,28 @@ M. R. Shapland, *Using the ODP Bootstrap Model: A Practitioner's Guide*, Casualt
 
 </details>
 
+</details>
+
 <details>
 <summary><a name="3-dependence-severity-layering--risk-measures"></a><strong>Dependence and risk</strong> · Copulas, severity layers, VaR and TVaR</summary>
+
+| Method | Source | Rust |
+| --- | --- | --- |
+| [Rank corre&shy;lation](#user-content-ref-rank-correlation) | Iman & Conover (1982) | [View](../src/capital/dependence.rs "src/capital/dependence.rs") |
+| [Joint boot&shy;strap](#user-content-ref-synchronized-bootstrap) | Kirschner et al. (2002) | [View](../src/capital/dependence.rs "src/capital/dependence.rs") |
+| [Severity and excess layers](#user-content-ref-severity-and-excess-layers) | Klugman et al. (5th ed.) | [View](../src/excess/severity.rs "src/excess/severity.rs") |
+| [VaR, TVaR and RVaR](#user-content-ref-var-tvar-and-rvar) | CAS Mon&shy;ograph 15 | [View](../src/capital/reserve_distribution.rs "src/capital/reserve_distribution.rs") |
+| [Copula simu&shy;lation](#user-content-ref-copula-simulation) | McNeil (2008) | [View](../src/capital/copulas.rs "src/capital/copulas.rs") |
+
+<details>
+<summary>Browse all 5 references</summary>
 
 <blockquote>
 
 <details>
 <summary><a name="iman--conover-1982--mildenhall-2006"></a><strong>Rank correlation</strong> · Iman &amp; Conover (1982) / Mildenhall (2006)</summary>
+
+<a name="ref-rank-correlation"></a>
 
 - R. L. Iman & W. J. Conover, *"A Distribution-Free Approach to Inducing Rank Correlation Among Input Variables"*, *Comm. Stat. — Sim. Comp.*, Vol. 11, No. 3 (1982), pp. 311–334.
 - S. J. Mildenhall, *"Correlation and Aggregate Loss Distributions With an Emphasis on the Iman–Conover Method"*, *CAS Winter Forum* (2006), pp. 43–82.
@@ -223,6 +288,8 @@ M. R. Shapland, *Using the ODP Bootstrap Model: A Practitioner's Guide*, Casualt
 <details>
 <summary><a name="kirschner-kerley--isaacs-2002"></a><strong>Synchronized bootstrap</strong> · Kirschner, Kerley &amp; Isaacs (2002)</summary>
 
+<a name="ref-synchronized-bootstrap"></a>
+
 G. S. Kirschner, C. Kerley & B. Isaacs, *"Two Approaches to Calculating Correlated Reserve Indications Across Multiple Lines of Business"*, *CAS Forum* (2002), pp. 211–246.
 
 **Implementation** · [`src/capital/dependence.rs`](../src/capital/dependence.rs) (`synchronized_odp_bootstrap`)
@@ -235,6 +302,8 @@ G. S. Kirschner, C. Kerley & B. Isaacs, *"Two Approaches to Calculating Correlat
 
 <details>
 <summary><a name="klugman-panjer--willmot--miccolis-1977--lee-1988--keatinge-1999"></a><strong>Severity and excess layers</strong> · Klugman, Panjer &amp; Willmot / Miccolis (1977) / Lee (1988) / Keatinge (1999)</summary>
+
+<a name="ref-severity-and-excess-layers"></a>
 
 - S. A. Klugman, H. H. Panjer & G. E. Willmot, *Loss Models: From Data to Decisions* (5th ed.), Appendix A.
 - R. S. Miccolis, *"On the Theory of Increased Limits and Excess of Loss Pricing"*, *PCAS*, Vol. LXIV (1977), pp. 27–59.
@@ -252,6 +321,8 @@ G. S. Kirschner, C. Kerley & B. Isaacs, *"Two Approaches to Calculating Correlat
 <details>
 <summary><a name="cas-monograph-no-15-mildenhall--major"></a><strong>VaR, TVaR and RVaR</strong> · CAS Monograph No. 15 (Mildenhall &amp; Major)</summary>
 
+<a name="ref-var-tvar-and-rvar"></a>
+
 S. J. Mildenhall & J. A. Major, *Introduction to Capital Modeling and Portfolio Management*, Casualty Actuarial Society Monograph No. 15, §§3.2–3.4.
 
 **Implementation** · [`src/capital/reserve_distribution.rs`](../src/capital/reserve_distribution.rs)
@@ -268,6 +339,8 @@ S. J. Mildenhall & J. A. Major, *Introduction to Capital Modeling and Portfolio 
 <details>
 <summary><a name="chambers-mallows--stuck-1976--mcneil-2008"></a><strong>Copula simulation</strong> · Chambers, Mallows &amp; Stuck (1976) / McNeil (2008)</summary>
 
+<a name="ref-copula-simulation"></a>
+
 - J. M. Chambers, C. L. Mallows & B. W. Stuck, *"A Method for Simulating Stable Random Variables"*, *JASA*, Vol. 71, No. 354 (1976), pp. 340–344.
 - A. J. McNeil, *"Sampling Nested Archimedean Copulas"*, *Journal of Statistical Computation and Simulation*, Vol. 78, No. 6 (2008), pp. 567–581.
 
@@ -283,13 +356,27 @@ S. J. Mildenhall & J. A. Major, *Introduction to Capital Modeling and Portfolio 
 
 </details>
 
+</details>
+
 <details>
 <summary><a name="4-operational-adjustments--generalized-deterministic-methods"></a><strong>Operational adjustments</strong> · Settlement patterns, expenses, frequency and severity</summary>
+
+| Method | Source | Rust |
+| --- | --- | --- |
+| [Case and paid losses](#user-content-ref-case-reserves-and-settlement-rates) | Berquist & Sherman (1977) | [View](../src/deterministic/berquist_sherman.rs "src/deterministic/berquist_sherman.rs") |
+| [Gener&shy;alized Cape Cod](#user-content-ref-generalized-cape-cod) | Gluck (1997) | [View](../src/deterministic/generalized_cape_cod.rs "src/deterministic/generalized_cape_cod.rs") |
+| [Loss adjust&shy;ment ex&shy;penses](#user-content-ref-loss-adjustment-expenses) | Kittel (1981) | [View](../src/deterministic/lae.rs "src/deterministic/lae.rs") |
+| [Fre&shy;quency and severity](#user-content-ref-frequency-and-severity) | Adler & Kline (1988) | [View](../src/deterministic/freq_sev.rs "src/deterministic/freq_sev.rs") |
+
+<details>
+<summary>Browse all 4 references</summary>
 
 <blockquote>
 
 <details>
 <summary><a name="berquist--sherman-1977"></a><strong>Case reserves and settlement rates</strong> · Berquist &amp; Sherman (1977)</summary>
+
+<a name="ref-case-reserves-and-settlement-rates"></a>
 
 J. R. Berquist & R. E. Sherman, *"Loss Reserve Adequacy Testing: A Comprehensive, Systematic Approach"*, *PCAS*, Vol. LXIV (1977), pp. 123–184.
 
@@ -307,6 +394,8 @@ J. R. Berquist & R. E. Sherman, *"Loss Reserve Adequacy Testing: A Comprehensive
 <details>
 <summary><a name="gluck-1997"></a><strong>Generalized Cape Cod</strong> · Gluck (1997)</summary>
 
+<a name="ref-generalized-cape-cod"></a>
+
 S. M. Gluck, *"Balancing Development and Trend in Loss Reserve Analysis"*, *PCAS*, Vol. LXXXIV (1997), pp. 482–532.
 
 **Implementation** · [`src/deterministic/generalized_cape_cod.rs`](../src/deterministic/generalized_cape_cod.rs)
@@ -323,6 +412,8 @@ S. M. Gluck, *"Balancing Development and Trend in Loss Reserve Analysis"*, *PCAS
 <details>
 <summary><a name="kittel-1981--johnson-1989--mango--allen-1995"></a><strong>Loss adjustment expenses</strong> · Kittel (1981) / Johnson (1989) / Mango &amp; Allen (1995)</summary>
 
+<a name="ref-loss-adjustment-expenses"></a>
+
 - J. Kittel, *"Unallocated Loss Adjustment Expense Reserves in an Inflationary Economic Environment"*, *CAS Discussion Paper Program* (1981).
 - W. A. Johnson, *"Determination of Outstanding Liabilities for Unallocated Loss Adjustment Expenses"*, *PCAS*, Vol. LXXVI (1989).
 - D. F. Mango & C. M. Allen, *"Smoothing the Paid-to-Paid ULAE Method"*, *CAS Forum* (1995).
@@ -337,6 +428,8 @@ S. M. Gluck, *"Balancing Development and Trend in Loss Reserve Analysis"*, *PCAS
 
 <details>
 <summary><a name="adler--kline-1988--wright-1990"></a><strong>Frequency and severity</strong> · Adler &amp; Kline (1988) / Wright (1990)</summary>
+
+<a name="ref-frequency-and-severity"></a>
 
 - M. Adler & C. D. Kline, *"Evaluating Bodily Injury Liabilities Using a Claims Closure Model"*, *CAS Discussion Paper Program* (1988); Friedland (2010) Ch. 11.
 - T. S. Wright, *"A Stochastic Method for Claims Reserving in General Insurance"*, *JIA*, Vol. 117, No. 3 (1990), pp. 677–731.
@@ -353,13 +446,30 @@ S. M. Gluck, *"Balancing Development and Trend in Loss Reserve Analysis"*, *PCAS
 
 </details>
 
+</details>
+
 <details>
 <summary><a name="5-advanced-stochastic-reserving--1-year-solvency-horizon"></a><strong>Advanced reserving</strong> · One-year risk, growth curves, GLMs and Bayesian models</summary>
+
+| Method | Source | Rust |
+| --- | --- | --- |
+| [Growth curve fitting](#user-content-ref-growth-curve-fitting) | Clark (2003) | [View](../src/stochastic/clark_mle.rs "src/stochastic/clark_mle.rs") |
+| [BF pre&shy;diction error](#user-content-ref-bornhuetter-ferguson-prediction-error) | Mack (2008) | [View](../src/stochastic/mack_bf.rs "src/stochastic/mack_bf.rs") |
+| [One-year CDR](#user-content-ref-claims-development-result) | Merz & Wüthrich (2008) | [View](../src/stochastic/merz_wuthrich.rs "src/stochastic/merz_wuthrich.rs") |
+| [Paid-incurred chain](#user-content-ref-paid-incurred-chain) | Merz & Wüthrich (2010) | [View](../src/stochastic/paid_incurred_chain.rs "src/stochastic/paid_incurred_chain.rs") |
+| [Prob&shy;abilistic trend family](#user-content-ref-probabilistic-trend-family) | Barnett & Zehn&shy;wirth (2000) | [View](../src/stochastic/ptf_regression.rs "src/stochastic/ptf_regression.rs") |
+| [Gener&shy;alized linear models](#user-content-ref-generalized-linear-models) | Taylor & McGuire (2016) | [View](../src/stochastic/glm_reserving.rs "src/stochastic/glm_reserving.rs") |
+| [Bayesian chain ladder](#user-content-ref-bayesian-chain-ladder) | Meyers (2015) | [View](../src/stochastic/bayesian_reserving.rs "src/stochastic/bayesian_reserving.rs") |
+
+<details>
+<summary>Browse all 7 references</summary>
 
 <blockquote>
 
 <details>
 <summary><a name="clark-2003"></a><strong>Growth curve fitting</strong> · Clark (2003)</summary>
+
+<a name="ref-growth-curve-fitting"></a>
 
 D. R. Clark, *"LDF Curve-Fitting and Stochastic Reserving: A Maximum Likelihood Approach"*, *CAS Fall Forum* (2003), pp. 41–92.
 
@@ -374,6 +484,8 @@ D. R. Clark, *"LDF Curve-Fitting and Stochastic Reserving: A Maximum Likelihood 
 <details>
 <summary><a name="mack-2008--erratum"></a><strong>Bornhuetter–Ferguson prediction error</strong> · Mack (2008 &amp; Erratum)</summary>
 
+<a name="ref-bornhuetter-ferguson-prediction-error"></a>
+
 T. Mack, *"The Prediction Error of Bornhuetter/Ferguson"*, *ASTIN Bulletin*, Vol. 38, No. 1 (2008), pp. 87–109; Erratum, *ASTIN Bulletin*, Vol. 38, No. 2 (2008), p. 605.
 
 **Implementation** · [`src/stochastic/mack_bf.rs`](../src/stochastic/mack_bf.rs)
@@ -386,6 +498,8 @@ T. Mack, *"The Prediction Error of Bornhuetter/Ferguson"*, *ASTIN Bulletin*, Vol
 
 <details>
 <summary><a name="merz--wüthrich-2008-2014"></a><strong>Claims development result</strong> · Merz &amp; Wüthrich (2008, 2014)</summary>
+
+<a name="ref-claims-development-result"></a>
 
 - M. Merz & M. V. Wüthrich, *"Modelling the Claims Development Result for Solvency Purposes"*, *CAS E-Forum*, Fall 2008, pp. 542–568.
 - M. Merz & M. V. Wüthrich, *"Claims Run-Off Uncertainty: The Full Picture"*, *Swiss Finance Institute Research Paper*, No. 14-69 (2014).
@@ -404,6 +518,8 @@ T. Mack, *"The Prediction Error of Bornhuetter/Ferguson"*, *ASTIN Bulletin*, Vol
 <details>
 <summary><a name="merz--wüthrich-2010"></a><strong>Paid-incurred chain</strong> · Merz &amp; Wüthrich (2010)</summary>
 
+<a name="ref-paid-incurred-chain"></a>
+
 M. Merz & M. V. Wüthrich, *"Paid-Incurred Chain Claims Reserving Method"*, *Insurance: Mathematics and Economics*, Vol. 46, No. 3 (2010), pp. 568–579.
 
 **Implementation** · [`src/stochastic/paid_incurred_chain.rs`](../src/stochastic/paid_incurred_chain.rs)
@@ -420,6 +536,8 @@ M. Merz & M. V. Wüthrich, *"Paid-Incurred Chain Claims Reserving Method"*, *Ins
 <details>
 <summary><a name="barnett--zehnwirth-2000"></a><strong>Probabilistic trend family</strong> · Barnett &amp; Zehnwirth (2000)</summary>
 
+<a name="ref-probabilistic-trend-family"></a>
+
 G. Barnett & B. Zehnwirth, *"Best Estimates for Reserves"*, *PCAS*, Vol. LXXXVII (2000), pp. 245–321.
 
 **Implementation** · [`src/stochastic/ptf_regression.rs`](../src/stochastic/ptf_regression.rs)
@@ -433,6 +551,8 @@ G. Barnett & B. Zehnwirth, *"Best Estimates for Reserves"*, *PCAS*, Vol. LXXXVII
 <details>
 <summary><a name="taylor--mcguire-2016"></a><strong>Generalized linear models</strong> · Taylor &amp; McGuire (2016)</summary>
 
+<a name="ref-generalized-linear-models"></a>
+
 G. Taylor & G. McGuire, *Stochastic Loss Reserving Using Generalized Linear Models*, Casualty Actuarial Society Monograph No. 3 (2016).
 
 **Implementation** · [`src/stochastic/glm_reserving.rs`](../src/stochastic/glm_reserving.rs)
@@ -445,6 +565,8 @@ G. Taylor & G. McGuire, *Stochastic Loss Reserving Using Generalized Linear Mode
 
 <details>
 <summary><a name="meyers-2015"></a><strong>Bayesian chain ladder</strong> · Meyers (2015)</summary>
+
+<a name="ref-bayesian-chain-ladder"></a>
 
 G. G. Meyers, *Stochastic Loss Reserving Using Bayesian MCMC Models*, Casualty Actuarial Society Monograph No. 1 (2015).
 
@@ -460,13 +582,26 @@ G. G. Meyers, *Stochastic Loss Reserving Using Bayesian MCMC Models*, Casualty A
 
 </details>
 
+</details>
+
 <details>
 <summary><a name="6-aggregate-loss-convolution--capital-allocation"></a><strong>Aggregate losses and capital</strong> · Panjer recursion, FFT and allocation</summary>
+
+| Method | Source | Rust |
+| --- | --- | --- |
+| [Aggregate losses](#user-content-ref-aggregate-loss-distributions) | Panjer (1981) | [View](../src/capital/aggregate_loss.rs "src/capital/aggregate_loss.rs") |
+| [Normal prob&shy;abilities](#user-content-ref-normal-probabilities) | Cody (1969) | [View](../src/excess/severity.rs "src/excess/severity.rs") |
+| [Capital allocation](#user-content-ref-capital-allocation) | Tasche (2008) | [View](../src/capital/capital_allocation.rs "src/capital/capital_allocation.rs") |
+
+<details>
+<summary>Browse all 3 references</summary>
 
 <blockquote>
 
 <details>
 <summary><a name="panjer-1981--panjer--wang-1993--robertson-1992"></a><strong>Aggregate loss distributions</strong> · Panjer (1981) / Panjer &amp; Wang (1993) / Robertson (1992)</summary>
+
+<a name="ref-aggregate-loss-distributions"></a>
 
 - H. H. Panjer, *"Recursive Evaluation of a Family of Compound Distributions"*, *ASTIN Bulletin*, Vol. 12, No. 1 (1981), pp. 22–26.
 - H. H. Panjer & S. Wang, *"On the Stability of Recursive Formulas"*, *ASTIN Bulletin*, Vol. 23, No. 2 (1993), pp. 227–258.
@@ -486,6 +621,8 @@ G. G. Meyers, *Stochastic Loss Reserving Using Bayesian MCMC Models*, Casualty A
 <details>
 <summary><a name="cody-1969"></a><strong>Normal probabilities</strong> · Cody (1969)</summary>
 
+<a name="ref-normal-probabilities"></a>
+
 W. J. Cody, *"Rational Chebyshev Approximations for the Error Function"*, *Mathematics of Computation*, Vol. 23, No. 107 (1969), pp. 631–637.
 
 **Implementation** · [`src/excess/severity.rs`](../src/excess/severity.rs), [`src/excess/excess_layers.rs`](../src/excess/excess_layers.rs)
@@ -498,6 +635,8 @@ W. J. Cody, *"Rational Chebyshev Approximations for the Error Function"*, *Mathe
 
 <details>
 <summary><a name="tasche-2008--myers--read-2001"></a><strong>Capital allocation</strong> · Tasche (2008) / Myers &amp; Read (2001)</summary>
+
+<a name="ref-capital-allocation"></a>
 
 - D. Tasche, *"Capital Allocation to Business Units and Sub-Portfolios: the Euler Principle"*, in *Pillar II in the New Basel Accord* (2008), pp. 423–453.
 - S. C. Myers & J. A. Read, *"Capital Allocation for Insurance Companies"*, *Journal of Risk and Insurance (JRI)*, Vol. 68, No. 4 (2001), pp. 545–580.
@@ -514,13 +653,34 @@ W. J. Cody, *"Rational Chebyshev Approximations for the Error Function"*, *Mathe
 
 </details>
 
+</details>
+
 <details>
 <summary><a name="7-credibility-multi-triangle-structural-rbnsibnr-dynamic--micro-level-reserving"></a><strong>Multivariate and claim models</strong> · Credibility, IBNR and individual claims</summary>
+
+| Method | Source | Rust |
+| --- | --- | --- |
+| [Weight&shy;ed regres&shy;sion](#user-content-ref-weighted-regression) | Murphy (1994) | [View](../src/deterministic/murphy.rs "src/deterministic/murphy.rs") |
+| [Inflation and delay](#user-content-ref-inflation-and-delay) | Taylor (1977) | [View](../src/deterministic/separation.rs "src/deterministic/separation.rs") |
+| [Cred&shy;ibility chain ladder](#user-content-ref-credibility-chain-ladder) | Gisler & Wüthrich (2008) | [View](../src/deterministic/credibility_cl.rs "src/deterministic/credibility_cl.rs") |
+| [Multi&shy;variate Mack](#user-content-ref-multivariate-mack) | Braun (2004) | [View](../src/stochastic/multivariate_mack.rs "src/stochastic/multivariate_mack.rs") |
+| [Multi&shy;variate CL](#user-content-ref-multivariate-chain-ladder) | Zhang (2010) | [View](../src/stochastic/multivariate_cl.rs "src/stochastic/multivariate_cl.rs") |
+| [IBNR and IBNER](#user-content-ref-ibnr-and-ibner) | Schnie&shy;per (1991) | [View](../src/deterministic/schnieper.rs "src/deterministic/schnieper.rs") |
+| [Double chain ladder](#user-content-ref-double-chain-ladder) | Martínez-Miranda et al. (2012) | [View](../src/deterministic/double_chain_ladder.rs "src/deterministic/double_chain_ladder.rs") |
+| [Kalman filtering](#user-content-ref-kalman-filtering) | Verrall (1989) | [View](../src/stochastic/kalman_reserving.rs "src/stochastic/kalman_reserving.rs") |
+| [Log&shy;normal link ratios](#user-content-ref-lognormal-link-ratios) | Hertig (1985) | [View](../src/stochastic/hertig.rs "src/stochastic/hertig.rs") |
+| [Excess loss devel&shy;opment](#user-content-ref-excess-loss-development) | Pinto & Gogol (1987) | [View](../src/excess/excess_development.rs "src/excess/excess_development.rs") |
+| [Indi&shy;vidual claims](#user-content-ref-individual-claims) | Antonio & Plat (2014) | [View](../src/stochastic/micro_reserving.rs "src/stochastic/micro_reserving.rs") |
+
+<details>
+<summary>Browse all 11 references</summary>
 
 <blockquote>
 
 <details>
 <summary><a name="murphy-1994"></a><strong>Weighted regression</strong> · Murphy (1994)</summary>
+
+<a name="ref-weighted-regression"></a>
 
 D. M. Murphy, *"Unbiased Loss Development Factors"*, *PCAS*, Vol. LXXXI (1994), pp. 154–222.
 
@@ -535,6 +695,8 @@ D. M. Murphy, *"Unbiased Loss Development Factors"*, *PCAS*, Vol. LXXXI (1994), 
 <details>
 <summary><a name="taylor-1977"></a><strong>Inflation and delay</strong> · Taylor (1977)</summary>
 
+<a name="ref-inflation-and-delay"></a>
+
 G. C. Taylor, *"Separation of Inflation and Other Effects from the Distribution of Non-Life Insurance Claim Delays"*, *ASTIN Bulletin*, Vol. 9, No. 1–2 (1977), pp. 219–230.
 
 **Implementation** · [`src/deterministic/separation.rs`](../src/deterministic/separation.rs)
@@ -548,6 +710,8 @@ G. C. Taylor, *"Separation of Inflation and Other Effects from the Distribution 
 <details>
 <summary><a name="gisler--wüthrich-2008"></a><strong>Credibility chain ladder</strong> · Gisler &amp; Wüthrich (2008)</summary>
 
+<a name="ref-credibility-chain-ladder"></a>
+
 A. Gisler & M. V. Wüthrich, *"Credibility for the Chain Ladder Reserving Method"*, *ASTIN Bulletin*, Vol. 38, No. 2 (2008), pp. 565–600.
 
 **Implementation** · [`src/deterministic/credibility_cl.rs`](../src/deterministic/credibility_cl.rs)
@@ -560,6 +724,8 @@ A. Gisler & M. V. Wüthrich, *"Credibility for the Chain Ladder Reserving Method
 
 <details>
 <summary><a name="braun-2004--merz--wüthrich-2008"></a><strong>Multivariate Mack</strong> · Braun (2004) / Merz &amp; Wüthrich (2008)</summary>
+
+<a name="ref-multivariate-mack"></a>
 
 - C. Braun, *"The Prediction Error of the Chain Ladder Method Applied to Correlated Run-Off Triangles"*, *ASTIN Bulletin*, Vol. 34, No. 2 (2004), pp. 399–423.
 - M. Merz & M. V. Wüthrich, *"Prediction Error of the Multivariate Chain Ladder Reserving Method"*, *North American Actuarial Journal (NAAJ)*, Vol. 12, No. 2 (2008), pp. 175–197.
@@ -575,6 +741,8 @@ A. Gisler & M. V. Wüthrich, *"Credibility for the Chain Ladder Reserving Method
 <details>
 <summary><a name="pröhl--schmidt-2005--zhang-2010"></a><strong>Multivariate chain ladder</strong> · Pröhl &amp; Schmidt (2005) / Zhang (2010)</summary>
 
+<a name="ref-multivariate-chain-ladder"></a>
+
 - C. Pröhl & K. D. Schmidt, *"Multivariate Chain-Ladder"*, *Dresdner Schriften zu Versicherungsmathematik* (2005).
 - Y. Zhang, *"A General Multivariate Chain Ladder Model"*, *Insurance: Mathematics and Economics*, Vol. 46, No. 3 (2010), pp. 588–599.
 
@@ -588,6 +756,8 @@ A. Gisler & M. V. Wüthrich, *"Credibility for the Chain Ladder Reserving Method
 
 <details>
 <summary><a name="schnieper-1991--liu--verrall-2009"></a><strong>IBNR and IBNER</strong> · Schnieper (1991) / Liu &amp; Verrall (2009)</summary>
+
+<a name="ref-ibnr-and-ibner"></a>
 
 - R. Schnieper, *"Separating True IBNR and IBNER Claims"*, *ASTIN Bulletin*, Vol. 21, No. 1 (1991), pp. 111–127.
 - H. Liu & R. Verrall, *"A Stochastic Model for Separating True IBNR and IBNER Claims"*, *ASTIN Bulletin*, Vol. 39, No. 1 (2009), pp. 199–225.
@@ -603,6 +773,8 @@ A. Gisler & M. V. Wüthrich, *"Credibility for the Chain Ladder Reserving Method
 <details>
 <summary><a name="martínez-miranda-nielsen--verrall-2012"></a><strong>Double chain ladder</strong> · Martínez-Miranda, Nielsen &amp; Verrall (2012)</summary>
 
+<a name="ref-double-chain-ladder"></a>
+
 M. D. Martínez-Miranda, J. P. Nielsen & R. J. Verrall, *"Double Chain Ladder"*, *ASTIN Bulletin*, Vol. 42, No. 1 (2012), pp. 59–76.
 
 **Implementation** · [`src/deterministic/double_chain_ladder.rs`](../src/deterministic/double_chain_ladder.rs)
@@ -615,6 +787,8 @@ M. D. Martínez-Miranda, J. P. Nielsen & R. J. Verrall, *"Double Chain Ladder"*,
 
 <details>
 <summary><a name="de-jong--zehnwirth-1983--verrall-1989"></a><strong>Kalman filtering</strong> · De Jong &amp; Zehnwirth (1983) / Verrall (1989)</summary>
+
+<a name="ref-kalman-filtering"></a>
 
 - P. de Jong & B. Zehnwirth, *"Claims Reserving, State-Space Models and the Kalman Filter"*, *Journal of the Institute of Actuaries (JIA)*, Vol. 110, No. 1 (1983), pp. 157–181.
 - R. J. Verrall, *"A State Space Representation of the Chain Ladder Linear Model"*, *JIA*, Vol. 116, No. 3 (1989), pp. 589–609.
@@ -630,6 +804,8 @@ M. D. Martínez-Miranda, J. P. Nielsen & R. J. Verrall, *"Double Chain Ladder"*,
 <details>
 <summary><a name="hertig-1985"></a><strong>Lognormal link ratios</strong> · Hertig (1985)</summary>
 
+<a name="ref-lognormal-link-ratios"></a>
+
 J. Hertig, *"A Statistical Approach to IBNR-Reserves in Marine Reinsurance"*, *ASTIN Bulletin*, Vol. 15, No. 2 (1985), pp. 171–183.
 
 **Implementation** · [`src/stochastic/hertig.rs`](../src/stochastic/hertig.rs)
@@ -642,6 +818,8 @@ J. Hertig, *"A Statistical Approach to IBNR-Reserves in Marine Reinsurance"*, *A
 
 <details>
 <summary><a name="pinto--gogol-1987--siewert-1996"></a><strong>Excess loss development</strong> · Pinto &amp; Gogol (1987) / Siewert (1996)</summary>
+
+<a name="ref-excess-loss-development"></a>
 
 - J. Pinto & D. F. Gogol, *"An Analysis of Excess Loss Development"*, *PCAS*, Vol. LXXIV (1987), pp. 227–255.
 - J. P. Siewert, *"A Model for Reserving Workers Compensation High Deductibles"*, *CAS Forum* (1996), pp. 217–244.
@@ -657,6 +835,8 @@ J. Hertig, *"A Statistical Approach to IBNR-Reserves in Marine Reinsurance"*, *A
 <details>
 <summary><a name="antonio--plat-2014"></a><strong>Individual claims</strong> · Antonio &amp; Plat (2014)</summary>
 
+<a name="ref-individual-claims"></a>
+
 K. Antonio & R. Plat, *"Micro-Level Stochastic Loss Reserving for General Insurance"*, *Scandinavian Actuarial Journal*, Vol. 2014, No. 7 (2014), pp. 649–669.
 
 **Implementation** · [`src/stochastic/micro_reserving.rs`](../src/stochastic/micro_reserving.rs)
@@ -671,13 +851,29 @@ K. Antonio & R. Plat, *"Micro-Level Stochastic Loss Reserving for General Insura
 
 </details>
 
+</details>
+
 <details>
 <summary><a name="8-sub-annual-development-asymmetric-grids--pre-12-month-stub-periods"></a><strong>Interim valuations</strong> · Sub-annual development, interpolation and stub periods</summary>
+
+| Method | Source | Rust |
+| --- | --- | --- |
+| [Interim es&shy;timates](#user-content-ref-interim-estimates) | Friedland (2010) | [View](../src/subannual/reserving.rs "src/subannual/reserving.rs") |
+| [Expo&shy;nential curve](#user-content-ref-exponential-interpolation) | Bloom (2015) | [View](../src/subannual/interp.rs "src/subannual/interp.rs") |
+| [Annual patterns](#user-content-ref-annual-pattern-interpolation) | Robbin (2018) | [View](../src/subannual/interp.rs "src/subannual/interp.rs") |
+| [Inverse power curve](#user-content-ref-inverse-power-curve) | Sherman (1984) | [View](../src/subannual/interp.rs "src/subannual/interp.rs") |
+| [Exact claim ages](#user-content-ref-exact-claim-ages) | Clark (2003) | [View](../src/subannual/clark_exact.rs "src/subannual/clark_exact.rs") |
+| [Asym&shy;metric grids](#user-content-ref-asymmetric-grids) | Shapland (2016) | [View](../src/subannual/odp_asymmetric.rs "src/subannual/odp_asymmetric.rs") |
+
+<details>
+<summary>Browse all 6 references</summary>
 
 <blockquote>
 
 <details>
 <summary><a name="friedland-2010--interim-estimates"></a><strong>Interim estimates</strong> · Friedland (2010)</summary>
+
+<a name="ref-interim-estimates"></a>
 
 J. Friedland, *Estimating Unpaid Claims Using Basic Techniques*, Casualty Actuarial Society (2010), Ch. 7–10.
 
@@ -693,6 +889,8 @@ J. Friedland, *Estimating Unpaid Claims Using Basic Techniques*, Casualty Actuar
 <details>
 <summary><a name="bloom-2015--exponential-interpolation"></a><strong>Exponential interpolation</strong> · Bloom (2015)</summary>
 
+<a name="ref-exponential-interpolation"></a>
+
 A. Bloom, *"Interpolation and Extrapolation of Loss Development Factors for Interim Valuations"*, Casualty Actuarial Society (2015).
 
 **Implementation** · [`src/subannual/interp.rs`](../src/subannual/interp.rs) (`interp_exponential`), [`src/subannual/stub.rs`](../src/subannual/stub.rs) (`stub_plus12`, `stub_power_ratio`, `stub_natural_log`, `stub_exposure_scale`), [`src/subannual/grid.rs`](../src/subannual/grid.rs) (`stub_average_age`)
@@ -704,6 +902,8 @@ A. Bloom, *"Interpolation and Extrapolation of Loss Development Factors for Inte
 <details>
 <summary><a name="robbin-2018--annual-pattern-interpolation"></a><strong>Annual pattern interpolation</strong> · Robbin (2018)</summary>
 
+<a name="ref-annual-pattern-interpolation"></a>
+
 I. Robbin, *"Interpolation of Annual Development Patterns"* (SWIMON, Spliced Weibull, IVF12, Equilibrium IBNR test), Casualty Actuarial Society (2018).
 
 **Implementation** · [`src/subannual/interp.rs`](../src/subannual/interp.rs) (`interp_swimon`, `interp_spliced_weibull`, `interp_ivf12`), [`src/subannual/diagnostics.rs`](../src/subannual/diagnostics.rs) (`equilibrium_ibnr_check`, `subannual_product_parity`)
@@ -714,6 +914,8 @@ I. Robbin, *"Interpolation of Annual Development Patterns"* (SWIMON, Spliced Wei
 
 <details>
 <summary><a name="sherman-1984--inverse-power-curve"></a><strong>Inverse power curve</strong> · Sherman (1984)</summary>
+
+<a name="ref-inverse-power-curve"></a>
 
 R. E. Sherman, *"Extrapolating, Smoothing, and Interpolating Development Factors"*, *PCAS*, Vol. LXXI (1984), pp. 122–155.
 
@@ -728,6 +930,8 @@ R. E. Sherman, *"Extrapolating, Smoothing, and Interpolating Development Factors
 <details>
 <summary><a name="clark-2003--exact-claim-ages"></a><strong>Exact claim ages</strong> · Clark (2003)</summary>
 
+<a name="ref-exact-claim-ages"></a>
+
 D. R. Clark, *"LDF Curve-Fitting and Stochastic Reserving: A Maximum Likelihood Approach"*, *CAS Fall Forum* (2003), pp. 41–92.
 
 **Implementation** · [`src/subannual/clark_exact.rs`](../src/subannual/clark_exact.rs) (`clark_mle_exact_age`, `fit_clark_ldf_exact_age`, `fit_clark_cape_cod_exact_age`)
@@ -741,6 +945,8 @@ D. R. Clark, *"LDF Curve-Fitting and Stochastic Reserving: A Maximum Likelihood 
 <details>
 <summary><a name="shapland-2016--asymmetric-grids"></a><strong>Asymmetric grids</strong> · Shapland (2016)</summary>
 
+<a name="ref-asymmetric-grids"></a>
+
 M. R. Shapland, *Using the ODP Bootstrap Model: A Practitioner's Guide*, Casualty Actuarial Society Monograph No. 4 (2016).
 
 **Implementation** · [`src/subannual/grid.rs`](../src/subannual/grid.rs) (`calendar_diagonal_index`), [`src/subannual/odp_asymmetric.rs`](../src/subannual/odp_asymmetric.rs) (`fit_asymmetric_odp`, `asymmetric_odp_bootstrap`)
@@ -753,13 +959,26 @@ M. R. Shapland, *Using the ODP Bootstrap Model: A Practitioner's Guide*, Casualt
 
 </details>
 
+</details>
+
 <details>
 <summary><a name="9-reserve-risk-forecast-identification--validation"></a><strong>Forecast validation</strong> · Reserve runoff, calendar effects and scoring rules</summary>
+
+| Method | Source | Rust |
+| --- | --- | --- |
+| [Reserve runoff](#user-content-ref-one-year-and-lifetime-reserve-risk) | England et al. (2019) | [View](../src/stochastic/reserve_runoff.rs "src/stochastic/reserve_runoff.rs") |
+| [Calendar effects](#user-content-ref-calendar-effects) | Kuang et al. (2008) | [View](../src/stochastic/ptf_regression.rs "src/stochastic/ptf_regression.rs") |
+| [Forecast scoring](#user-content-ref-forecast-scoring) | Gneiting & Raftery (2007) | [View](../src/capital/reserve_distribution.rs "src/capital/reserve_distribution.rs") |
+
+<details>
+<summary>Browse all 3 references</summary>
 
 <blockquote>
 
 <details>
 <summary><a name="england-verrall--wüthrich-2019"></a><strong>One-year and lifetime reserve risk</strong> · England, Verrall &amp; Wüthrich (2019)</summary>
+
+<a name="ref-one-year-and-lifetime-reserve-risk"></a>
 
 P. D. England, R. J. Verrall & M. V. Wüthrich, *"On the Lifetime and One-Year Views of Reserve Risk, with Application to IFRS 17 and Solvency II Risk Margins"*, *Insurance: Mathematics and Economics*, Vol. 85 (2019), pp. 74–88, §§3–4.
 
@@ -777,6 +996,8 @@ P. D. England, R. J. Verrall & M. V. Wüthrich, *"On the Lifetime and One-Year V
 <details>
 <summary><a name="kuang-nielsen--nielsen-2008a-2008b"></a><strong>Calendar effects</strong> · Kuang, Nielsen &amp; Nielsen (2008a, 2008b)</summary>
 
+<a name="ref-calendar-effects"></a>
+
 D. Kuang, B. Nielsen & J. P. Nielsen, *"Identification of the Age-Period-Cohort Model and the Extended Chain-Ladder Model"*, *Biometrika*, Vol. 95, No. 4 (2008), pp. 979–984; *"Forecasting with the Age-Period-Cohort Model and the Extended Chain-Ladder Model"*, *Biometrika*, Vol. 95, No. 4 (2008), pp. 985–991.
 
 **Implementation** · [`src/stochastic/ptf_regression.rs`](../src/stochastic/ptf_regression.rs) (`CalendarSpec::ChangePointsOnly`, `PtfOptions::future_calendar_rate`)
@@ -790,6 +1011,8 @@ D. Kuang, B. Nielsen & J. P. Nielsen, *"Identification of the Age-Period-Cohort 
 <details>
 <summary><a name="gneiting--raftery-2007"></a><strong>Forecast scoring</strong> · Gneiting &amp; Raftery (2007)</summary>
 
+<a name="ref-forecast-scoring"></a>
+
 T. Gneiting & A. E. Raftery, *"Strictly Proper Scoring Rules, Prediction, and Estimation"*, *Journal of the American Statistical Association*, Vol. 102, No. 477 (2007), pp. 359–378.
 
 **Implementation** · [`src/capital/reserve_distribution.rs`](../src/capital/reserve_distribution.rs) (`crps_empirical`, `pit_empirical`, `interval_score`)
@@ -801,6 +1024,8 @@ T. Gneiting & A. E. Raftery, *"Strictly Proper Scoring Rules, Prediction, and Es
 </details>
 
 </blockquote>
+
+</details>
 
 </details>
 
@@ -871,7 +1096,7 @@ cargo nextest run --all-features
 
 The 51 entries cover nine domains and 53 Rust source files. Verification includes published reproductions, analytical identities, cross-implementation parity, synthetic recovery and smoke checks.
 
-| Abbreviation | Full Publication / Organization |
+| Term | Publication or organization |
 | :--- | :--- |
 | **ASTIN** | Actuarial Studies in Non-Life Insurance (International Actuarial Association) |
 | **CAS** | Casualty Actuarial Society |
